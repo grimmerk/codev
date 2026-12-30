@@ -50,21 +50,22 @@ const targetFrom = (v: any): OpenTarget | null => {
 };
 
 export const registerRexLiveIpc = (deps: RexLiveIpcDeps): void => {
-  const claudeOf = async (pids: number[]): Promise<PaneSession | null> => {
-    if (!pids.length) return null;
+  const readClaudes = () => {
     const registrations = readAllRegistrations(getScannableAccounts());
-    for (const pid of pids) {
-      const r = registrations.find((x) => x.pid === pid);
-      if (!r || !runs(pid)) continue;
-      const title = (!r.nameDerived && r.name) || (await deps.titleOf(r.sessionId, r.cwd, r.accountLabel).catch(() => ''));
-      return { sessionId: r.sessionId, title: title || r.sessionId.slice(0, 8) };
-    }
-    return null;
+    return async (pids: number[]): Promise<PaneSession | null> => {
+      for (const pid of pids) {
+        const r = registrations.find((x) => x.pid === pid);
+        if (!r || !runs(pid)) continue;
+        const title = (!r.nameDerived && r.name) || (await deps.titleOf(r.sessionId, r.cwd, r.accountLabel).catch(() => ''));
+        return { sessionId: r.sessionId, title: title || r.sessionId.slice(0, 8) };
+      }
+      return null;
+    };
   };
   const service = createLiveService({
     endpoint: rexTerminal.endpoint,
     paneOf: rexTerminal.paneOf,
-    claudeOf,
+    readClaudes,
     send: (view, messages: LiveMessage[]) => {
       const page = deps.page();
       if (page && !page.isDestroyed()) page.send('rex-live', view, messages);

@@ -31,8 +31,11 @@ export interface LiveServiceDeps {
   /** Rex's own address; rejects when no server runs. */
   endpoint: () => Promise<string>;
   paneOf: (pid: number) => Promise<RexPaneAddress | { message: string }>;
-  /** The Claude session that is the first of these processes that is one, and runs. */
-  claudeOf: (pids: number[]) => Promise<PaneSession | null>;
+  /**
+   * Reads which processes are Claude sessions, once. The answer finds the session that is the first of some processes
+   * that is one, and runs.
+   */
+  readClaudes: () => (pids: number[]) => Promise<PaneSession | null>;
   send: (view: number, messages: LiveMessage[]) => void;
   /** How long to wait for more changes before the pane is asked what it is now. */
   settleMs?: number;
@@ -73,11 +76,13 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       const endpoint = await deps.endpoint();
       control = await connectControl(pathOf(endpoint));
       const found = await listPanes(control);
+      // One reading for all panes: it is a file for each session.
+      const claudeOf = deps.readClaudes();
       return {
         ok: true,
         panes: await Promise.all(
           found.map(async ({ session, block, name, about, pid }) => {
-            const claude = pid ? await deps.claudeOf([pid]).catch((): null => null) : null;
+            const claude = pid ? await claudeOf([pid]).catch((): null => null) : null;
             return { endpoint, session, block, name, about, ...(claude ? { claude } : {}) };
           }),
         ),
@@ -117,7 +122,7 @@ export const createLiveService = (deps: LiveServiceDeps) => {
         const [name, process] = await Promise.all([nameOfPane(control, address), processOf(control, address)]);
         // The program in front, else the session it was opened for: a tool of it can be in front for a while.
         const pids = [...pidsOf(process), ...('pid' in target ? [target.pid] : [])];
-        return { name: name ?? is?.name ?? 'a pane without a tab', claude: await deps.claudeOf(pids) };
+        return { name: name ?? is?.name ?? 'a pane without a tab', claude: await deps.readClaudes()(pids) };
       };
 
       const view = await openPane(

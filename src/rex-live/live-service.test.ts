@@ -111,7 +111,7 @@ const setup = async (opts: Parameters<typeof fakeRex>[0] = {}) => {
   const service = createLiveService({
     endpoint: async () => rex.endpoint,
     paneOf: async (pid) => (pid === 501 ? at(1) : { message: 'Rex did not confirm which pane the session is in.' }),
-    claudeOf: async (pids) => pids.map((p) => claude[p]).find(Boolean) ?? null,
+    readClaudes: () => async (pids) => pids.map((p) => claude[p]).find(Boolean) ?? null,
     send: (view, messages) => (sent[view] ??= []).push(...messages),
     settleMs: 5,
   });
