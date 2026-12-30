@@ -57,6 +57,7 @@ const config: ForgeConfig = {
           'src/cli/codev-account.ts',
           'src/cli/codev-session.ts',
           'src/cli/codev-suggest.ts',
+          'src/cli/codev-queue.ts',
           // An import from outside src/cli would move every file one folder down
           // (resources/cli/cli/…), and nothing would find the CLI. With this, tsc fails.
           '--rootDir',

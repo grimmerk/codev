@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // A stand-in for the codev-index binary: what it does depends on the query,
 // its last argument. The process handling is what is under test, so it is a
 // real process.
-const SCRIPT = `#!/bin/sh
+const SCRIPT = `#!/bin/bash
 for q; do :; done
 case "$q" in
   slow) exec sleep 30 ;;

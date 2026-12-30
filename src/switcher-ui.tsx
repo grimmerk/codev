@@ -12,8 +12,11 @@ import { IdleSeen } from './idle-refresh';
 import type { LiveRowInfo } from './session-list-view';
 import {
   buildSessionListView,
+  BuildListViewArgs,
+  isClaudeRow,
   ListViewSession,
   mergeSessionsById,
+  searchesEverySession,
 } from './session-list-view';
 import {
   hasFullText,
@@ -49,7 +52,7 @@ import {
   SHOW_PROJECTS_TAB_EVENT,
   startTab,
 } from './tab-order';
-import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, RADIUS, SURFACE } from './ui-tokens';
+import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, SURFACE } from './ui-tokens';
 import {
   terminalBadgeOf,
   terminalsDiffer,
@@ -61,12 +64,31 @@ import { useCodexRows } from './switcher/use-codex-rows';
 import { receiverOfRow } from './multi-reply/multi-reply';
 import { MultiReplyBar } from './multi-reply/MultiReplyBar';
 import { useMultiReply } from './multi-reply/use-multi-reply';
-import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
+import { AwayHeader, AwayHeading } from './away-view/AwayHeader';
+import { awayDots, AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
+import { awayEmptyMessage, useAwayView } from './away-view/use-away-view';
+import { usePullStates } from './pull-state/use-pull-states';
+import { BeforeRestartNotice } from './before-restart/BeforeRestartNotice';
+import { useBeforeRestart } from './before-restart/use-before-restart';
+import { useWaitingView, WaitingApi, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
+import { LoadHeader } from './session-load/LoadHeader';
+import { orderRows } from './session-load/load-view';
+import { PausedLines } from './session-load/MemoryLines';
+import { pauseMenuItems } from './session-load/pause-menu';
+import { useMemory } from './session-load/use-memory';
+import { useSessionLoad } from './session-load/use-session-load';
+import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking, whoIsHere } from './session-room/room-people';
+import { RoomRow } from './session-room/RoomRow';
+import { SessionRoom } from './session-room/SessionRoom';
+import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { useWhoRuns } from './session-room/use-who-runs';
+import { moveDots } from './dot-motion';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
+import { UsageLine, useLimitStops, useUsageReadings } from './usage-line/UsageLine';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import {
@@ -96,8 +118,11 @@ import { TooltipLayer } from './switcher/TooltipLayer';
 import type {
   SwitcherMode,
 } from './switcher/types';
+import type { SendToSource } from './send-to/send-to';
+import { useSendTo } from './send-to/use-send-to';
+import { useDecide } from './decide/use-decide';
 import { SessionPanel } from './session-panel/SessionPanel';
-import { useSessionPanel } from './session-panel/use-session-panel';
+import { isRowOf, useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
@@ -148,9 +173,11 @@ import {
 } from './switcher/use-session-lists';
 import { useListChecklist } from './switcher/use-list-checklist';
 import {
+  useQuickReplyGivesWay,
   useRowSelection,
   useWaitingReanchor,
 } from './switcher/use-row-selection';
+import { useOrderReanchor } from './switcher/use-order-reanchor';
 import { createRowActions } from './switcher/row-actions';
 import { useCommandPalette } from './switcher/use-command-palette';
 import { useKeyboardLayers } from './switcher/use-keyboard-layers';
@@ -345,7 +372,8 @@ function SwitcherApp() {
     archivedSessions,
     applyEnrichment,
   } = useSessionEnrichment();
-  useLiveNames({ active: mode === 'sessions', applyEnrichment });
+  const registered = useRegistered();
+  useLiveNames({ active: mode === 'sessions', applyEnrichment, onRead: registered.onRead });
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
   const {
     sessionStatuses,
@@ -409,6 +437,8 @@ function SwitcherApp() {
     liveOnly,
     setLiveOnly,
     liveOnlyRef,
+    liveFromSetting,
+    setLiveFromSetting,
     liveStats,
     setLiveStats,
     liveReport,
@@ -506,10 +536,11 @@ function SwitcherApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
-  const flashBanner = useCallback((msg: string) => {
+  /** Three seconds; one that `stays` is there until its x, or the next one. */
+  const flashBanner = useCallback((msg: string, stays = false) => {
     if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
     setModeBanner(msg);
-    bannerTimeoutRef.current = setTimeout(() => setModeBanner(null), 3000);
+    bannerTimeoutRef.current = stays ? null : setTimeout(() => setModeBanner(null), 3000);
   }, []);
   // Pin-group items for the row menu. Through a ref: the hook runs here, above
   // the pin state and handlers it needs, so it reads the latest assignment
@@ -521,11 +552,14 @@ function SwitcherApp() {
   const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // Pause and continue what the session started (src/session-load).
+  const pauseMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   const keepPanelSessionRef = useRef<() => boolean>(() => false);
   // ⇧⌘P in the ⌘O view: on to the side panel.
   const conversationToPanelRef = useRef<() => void>(() => undefined);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
+  const sendToRef = useRef<(text: string, source: SendToSource) => void>(() => undefined);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
@@ -534,9 +568,11 @@ function SwitcherApp() {
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
       ...backgroundMenuItemsRef.current(target),
+      ...pauseMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
     onToPanel: () => conversationToPanelRef.current(),
+    onSendTo: (text, source) => sendToRef.current(text, source),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -686,13 +722,6 @@ function SwitcherApp() {
     const info: LiveRowInfo | undefined = s.__live || liveBySession[s.sessionId];
     return info?.background ? info.pid : undefined;
   };
-  // A live session older than the loaded window is only in the by-id fetch;
-  // widen the browse list so the live scope can see it (search widens its
-  // own candidates the same way).
-  const scopedSessions =
-    liveOnly && !viewingList && !isSearchingSessions
-      ? mergeSessionsById(sessions, extraScopeSessions)
-      : sessions;
   // Codex threads join here, as the last step before the list is composed
   // (src/codex-rows.ts): nothing that works on Claude Code sessions sees them.
   const { rows: codexRows, counted: codexCounted } = useCodexRows({
@@ -716,12 +745,16 @@ function SwitcherApp() {
   const rowStatuses = codexById.size
     ? { ...sessionStatuses, ...Object.fromEntries([...codexById].flatMap(([id, c]) => (c.status ? [[id, c.status]] : []))) }
     : sessionStatuses;
+  // The accounts near a usage limit (src/usage-line).
+  const usageReadings = useUsageReadings(() => window.electronAPI.usageReadings(), mode === 'sessions');
+  const limitStops = useLimitStops((asked) => window.electronAPI.limitStops(asked), allSessions, assistantResponses, sessionStatuses, sessionFetches);
   // "Waiting for you" (src/waiting-view): a scope of its own while it is open.
+  const waitingApi: WaitingApi = {
+    scan: () => window.electronAPI.waitingList(),
+    setAway: (item, on) => window.electronAPI.setWaitingAway(item, on),
+  };
   const waitingView = useWaitingView(
-    {
-      scan: () => window.electronAPI.waitingList(),
-      setAway: (item, on) => window.electronAPI.setWaitingAway(item, on),
-    },
+    waitingApi,
     {
       onSessionsTab: mode === 'sessions',
       changeKey: JSON.stringify([loopsAsked, sessionStatuses]),
@@ -729,67 +762,165 @@ function SwitcherApp() {
       searching: isSearchingSessions,
     },
   );
+  // "Since you were away" (src/away-view): the same, and only one of the two is open.
+  const awayView = useAwayView(
+    {
+      sessions: (since) => window.electronAPI.awaySessions(since),
+      pulls: (since) => window.electronAPI.awayPulls(since),
+    },
+    {
+      onSessionsTab: mode === 'sessions',
+      shownKey: loopsAsked,
+      scopeKey: JSON.stringify([liveOnly, pinnedOnly, viewingListId, listsExpanded]),
+      searching: isSearchingSessions,
+    },
+  );
+  const pullMarkOf = usePullStates((since) => window.electronAPI.awayPulls(since), { onSessionsTab: mode === 'sessions', shownKey: loopsAsked });
+  // The room (src/session-room): the running sessions as animals. A scope of
+  // its own as well, over the rows of the live scope.
+  const [underPalette, setUnderPalette] = useState(false);
+  const roomCovered = identityUi.conversationOpen || underPalette;
+  const room = useSessionRoom(waitingApi, {
+    onSessionsTab: mode === 'sessions',
+    changeKey: String(loopsAsked),
+    covered: roomCovered,
+    stops: stopsOf(sessionStatuses, statusEntries, registered.last.current.names),
+    otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting', awayView.active && 'away'].filter(Boolean),
+  });
+  /** The room, or its thin row above the list: who runs, and what each one does. */
+  const withPeople = room.active || room.row;
+  registered.wanted.current = withPeople;
+  registered.awaited.current = withPeople && awaitsRead(statusEntries, registered.last.current.names, registered.last.current.at);
+  const switchRoom = (open: boolean) => () => {
+    if (open) {
+      // The scopes above the live one would hide it.
+      waitingView.leave();
+      awayView.leave();
+      setViewingListId(null);
+      room.show();
+    } else room.leave();
+    resetSelection();
+  };
+  // A live session older than the loaded window is only in the by-id fetch;
+  // widen the browse list so the live scope can see it (search widens its
+  // own candidates the same way).
+  const scopedSessions =
+    (liveOnly || room.active) && !viewingList && !isSearchingSessions
+      ? mergeSessionsById(sessions, extraScopeSessions)
+      : sessions;
+  // A search that looks at every session shows no figures: nothing to measure for it.
+  const lookingPastLive = searchesEverySession({ liveOnly, liveFromSetting, isSearching: isSearchingSessions });
+  // `stats` in the live scope (src/session-load): what each session uses, with all it started.
+  const sessionLoad = useSessionLoad(
+    () => window.electronAPI.sessionLoad(),
+    mode === 'sessions' && liveOnly && !lookingPastLive && liveStats && !viewingListId && !waitingView.active && !awayView.active && !room.active,
+    () => paletteOpenRef.current || !!identityUi.conversationRef.current,
+  );
+  const loadTitleOf = (id: string) => customTitles[id] || allSessions.find((s) => s.sessionId === id)?.projectName || id.slice(0, 8);
+  const memoryState = useMemory(
+    {
+      users: () => window.electronAPI.memoryUsers(),
+      paused: () => window.electronAPI.pausedPrograms(),
+      pause: (pid, sessionId) => window.electronAPI.pauseSession(pid, sessionId),
+      unpause: (pid, start) => window.electronAPI.unpauseSession(pid, start),
+      onPausedChanged: (callback) => window.electronAPI.onPausedProgramsChanged(callback),
+      onUsersChanged: (callback) => window.electronAPI.onMemoryUsersChanged(callback),
+    },
+    { onSessionsTab: mode === 'sessions', memory: sessionLoad.reading?.memory ?? null, titleOf: loadTitleOf, say: flashBanner },
+  );
+  pauseMenuItemsRef.current = (target) => pauseMenuItems(target.sessionId, liveReport?.live ?? [], memoryState);
+  // A search has its own order: its first row is the best match, and Enter opens it.
+  const loadOrder = isSearchingSessions ? null : sessionLoad.order;
   const steppedOnRef = useRef(false);
   const putWaitingAway = (item: WaitingItem, on: boolean) => {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
     suppressHoverSelection();
     waitingView.setAway(item, on);
+    room.markAway(item, on); // the thin row is on screen meanwhile
   };
   /** Another list is under the selection, as with every scope. */
   const switchWaiting = (act: () => void) => () => {
     act();
     resetSelection();
   };
+  const openWaiting = switchWaiting(() => {
+    awayView.leave();
+    waitingView.show();
+  });
+  const openAway = switchWaiting(() => {
+    waitingView.leave();
+    awayView.show();
+  });
+  const runningOf = (id: string, account: string) => ({
+    isActive: id in liveBySession || id in activeStateRef.current,
+    // Two accounts can run a session with one id: this account's process.
+    activePid:
+      liveReport?.live.find((p) => p.sessionId === id && p.accountLabel === account)?.pid ??
+      liveBySession[id]?.pid ??
+      activeStateRef.current[id],
+  });
   const waitingAll = waitingView.active
-    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], (id, account) => ({
-        isActive: id in liveBySession || id in activeStateRef.current,
-        // Two accounts can run a session with one id: this account's process.
-        activePid:
-          liveReport?.live.find((p) => p.sessionId === id && p.accountLabel === account)?.pid ??
-          liveBySession[id]?.pid ??
-          activeStateRef.current[id],
-      }))
+    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], runningOf)
     : null;
-  const foundIds = waitingAll && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
+  const awayAll = awayView.active
+    ? awayView.view
+      ? awayRows(awayView.view, [...allSessions, ...extraScopeSessions], runningOf)
+      : []
+    : null;
+  // With the account: two of them can have a session with one id.
+  const accountAndId = (s: ListViewSession) => `${s.accountLabel ?? ''}/${s.sessionId}`;
+  const foundIds = (waitingAll || awayAll) && isSearchingSessions ? new Set(sessions.map(accountAndId)) : null;
+  const matchFacts = (s: ListViewSession) => ({
+    isLive: !!s.isActive,
+    isPinned: s.sessionId in sessionMarks.pins,
+    status: effectiveStatus(sessionStatuses[s.sessionId], terminalGoneIds().has(s.sessionId)),
+    group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
+  });
+  const awayShown =
+    awayAll && foundIds
+      ? awayAll.filter((s) => foundIds.has(accountAndId(s)) || awayMatches(s.__away as AwayItem, sessionSearchValue, matchFacts(s)))
+      : awayAll;
   const waitingShown =
     waitingAll && foundIds
-      ? waitingAll.filter((s) => {
-          return foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, {
-            isLive: !!s.isActive,
-            isPinned: s.sessionId in sessionMarks.pins,
-            status: effectiveStatus(sessionStatuses[s.sessionId], terminalGoneIds().has(s.sessionId)),
-            group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
-          });
-        })
+      ? waitingAll.filter((s) => foundIds.has(accountAndId(s)) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, matchFacts(s)))
       : waitingAll;
-  /** Titles of waiting sessions the loaded list does not have. */
+  const scopeRows = awayShown ?? waitingShown;
+  /** Titles of the sessions in these two that the loaded list does not have. */
   const waitingTitles = Object.fromEntries(
-    (waitingShown ?? []).flatMap((s) => {
-      const { title } = (s.__waiting as WaitingItem).session;
+    (scopeRows ?? []).flatMap((s) => {
+      const { title } = (s.__away as AwayItem) ?? (s.__waiting as WaitingItem).session;
       return title && !customTitles[s.sessionId] ? [[s.sessionId, title]] : [];
     }),
+  );
+  // Who is in the room and what each one does, from the same facts as the rows.
+  // Codex threads from all of them: a search leaves some out of the rows.
+  const roomFacts = {
+    titles: { ...Object.fromEntries(room.items.map((i) => [i.session.sessionId, i.session.title])), ...customTitles, ...Object.fromEntries(codexCounted.map((s) => [s.sessionId, (s.__codex as CodexRowData).title])) },
+    statuses: { ...sessionStatuses, ...codexStatusRef.current },
+    entries: statusEntries,
+    registered: registered.last.current.names,
+    registeredAt: registered.last.current.at,
+    liveBySession,
+    terminalGone: terminalGoneIds(),
+    items: room.items,
+    lookedAt: room.lookedAt,
+  };
+  /** The rows of everything that runs, whatever is searched for. */
+  const loadedRows = withPeople ? mergeSessionsById(allSessions, extraScopeSessions) : [];
+  const askingRows = withPeople ? stoppedButAsking(room.items, loadedRows, liveBySession, Date.now()) : [];
+  // Without a report (not read yet) the rows' own word counts.
+  const running = (rows: ListViewSession[]) => (liveReport ? onlyRunning(rows, liveBySession) : rows);
+  const runningRows = withPeople ? mergeCodexRows(running(loadedRows), codexCounted).filter((s) => s.isActive || s.sessionId in liveBySession) : [];
+  // ↑ ↓ go to those with a raised hand first, also when they ask in plain text.
+  const raisedHands = new Set(
+    (room.active ? roomPeople([...runningRows, ...askingRows], roomFacts, Date.now()) : []).filter((p) => p.is.pose === 'hand-up').map((p) => p.row.sessionId),
   );
   // Which rows appear, in which group, in which order — one pure function so
   // the browse-state matrix (search x scopes x grouped) is testable without
   // running the app. See src/session-list-view.ts.
-  const {
-    pinnedRows,
-    visiblePinnedRows,
-    pinSections,
-    minorSessions,
-    displayedSessions,
-    minorFoldHeaderIndex,
-    hiddenMinorCount,
-    pinnedOnlyActive,
-    liveOnlyActive,
-    listViewActive,
-    canGroupPins,
-    projectGroups,
-    listedCount,
-    foldedCount,
-  } = buildSessionListView({
+  const listArgs: BuildListViewArgs = {
     sessions: mergeCodexRows(
-      scopedSessions,
+      room.active ? running(scopedSessions) : scopedSessions,
       codexRows,
       isSearchingSessions
         ? {
@@ -803,7 +934,7 @@ function SwitcherApp() {
     extraPinnedSessions,
     pins: sessionMarks.pins,
     hidden: sessionMarks.hidden,
-    activePids: activeStateRef.current,
+    activePids: room.active && liveReport ? {} : activeStateRef.current,
     hasCustomTitle: (id: string) => !!rowTitles[id],
     hasPrLink: (id: string) => !!prLinks[id],
     isSearching: isSearchingSessions,
@@ -811,17 +942,39 @@ function SwitcherApp() {
     pinnedCollapsed,
     minorsExpanded,
     activeDetectionReady,
-    liveOnly,
-    isWaiting: (id: string) => isWaitingId(id),
+    liveOnly: liveOnly || room.active,
+    // The room is a scope of its own: a search in it stays in it.
+    liveFromSetting: liveFromSetting && !room.active,
+    searchOrdered: sortByMatch || isFullTextSearch,
+    isWaiting: (id: string) => isWaitingId(id) || raisedHands.has(id),
     liveBySession,
-    liveOrphans,
+    liveOrphans: room.active ? [...liveOrphans, ...askingRows] : liveOrphans,
     collapsedPinGroups,
-    viewingList: waitingShown ? null : viewingList,
-    waitingRows: waitingShown,
+    viewingList: scopeRows || room.active ? null : viewingList,
+    waitingRows: scopeRows,
     extraListSessions: extraScopeSessions,
-    groupByProject,
+    // By load there is one list: the heaviest is on top whatever its project.
+    groupByProject: groupByProject && !room.active && !loadOrder,
     collapsedProjects,
-  });
+  };
+  const {
+    pinnedRows,
+    visiblePinnedRows,
+    pinSections,
+    minorSessions,
+    displayedSessions: rowsByTime,
+    minorFoldHeaderIndex,
+    hiddenMinorCount,
+    pinnedOnlyActive,
+    liveOnlyActive,
+    searchesAll,
+    listViewActive,
+    canGroupPins,
+    projectGroups,
+    listedCount,
+    foldedCount,
+  } = buildSessionListView(listArgs);
+  const displayedSessions = orderRows(rowsByTime, loadOrder, (s) => (s.__live || liveBySession[s.sessionId])?.pid);
   const {
     checklist,
     loopsToRestart,
@@ -831,7 +984,7 @@ function SwitcherApp() {
   } = useListChecklist({
     displayedSessions,
     listViewActive,
-    viewingList: waitingView.active ? null : viewingList,
+    viewingList: waitingView.active || awayView.active || room.active ? null : viewingList,
     liveSessionIds,
     untickedMemberIds,
     isRunning,
@@ -855,6 +1008,16 @@ function SwitcherApp() {
   // The chip's own set: a compact row opens for exactly the sessions the
   // `N waiting` chip counts (the live report), not the detection cache.
   const waitingIdSet = new Set(waitingIds);
+  // Before the next one, which takes `steppedOnRef` back.
+  useOrderReanchor({
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, searchesAll, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
+    suppressHoverSelection,
+    stepOnRef: steppedOnRef,
+  });
   useWaitingReanchor({
     suppressHoverSelection,
     displayedSessions,
@@ -862,7 +1025,8 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${room.active ? whoIsHere([...runningRows, ...askingRows]) : ''}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${scopeRows?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${loadOrder?.join(',') ?? ''}`,
+    searchText: sessionSearchValue,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -873,12 +1037,12 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, searchesAll, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
     rowFor: (t) =>
-      allSessions.find((s) => s.sessionId === t.sessionId) ??
+      allSessions.find((s) => isRowOf(s, t)) ??
       ({
         sessionId: t.sessionId,
         project: t.project,
@@ -911,15 +1075,68 @@ function SwitcherApp() {
     }
     sessionPanel.requestReply();
   };
-  useEffect(() => {
-    if (sessionPanel.visible) setQuickReply(null);
-  }, [sessionPanel.visible]);
+  // Nor under a conversation: it would keep its old text there, and send it a second time.
+  useQuickReplyGivesWay(sessionPanel.visible || identityUi.conversationOpen, setQuickReply);
   // "Reply to several" (src/multi-reply): off until ⌥X, the menu or the palette.
   const multiReply = useMultiReply({
     preview: (target, text) => window.electronAPI.previewReply(target, text),
     deliver: (target, text) => window.electronAPI.deliverReply(target, text),
   });
   const receiverOf = (s: ListViewSession | null | undefined) => receiverOfRow(s, { ...waitingTitles, ...customTitles }, expiredSessions);
+  // "To…" beside selected text (src/send-to): into the reply of another session.
+  const sendTo = useSendTo({
+    targets: () =>
+      // What the list shows now can be older than the sessions read at start.
+      [...displayedSessions, ...allSessions].flatMap((s) => {
+        const r = receiverOf(s);
+        return r ? [{ ...r, running: !!(s.isActive || liveBySession[s.sessionId]), lastTimestamp: s.lastTimestamp }] : [];
+      }),
+    showAccounts: isMultiAccountUI,
+    goTo: (t) => {
+      setQuickReply(null);
+      if (sessionPanel.visible && !identityUi.conversationOpen) return sessionPanel.replyTo(t);
+      const row =
+        allSessions.find((s) => s.sessionId === t.sessionId && (s.accountLabel ?? undefined) === t.accountLabel) ??
+        ({ sessionId: t.sessionId, project: t.project, accountLabel: t.accountLabel } as ListViewSession);
+      identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession));
+    },
+    restoreFocus: () => refocusRespectingLayers(),
+  });
+  sendToRef.current = sendTo.start;
+  // "Waiting for you", one card at a time (src/decide).
+  const decide = useDecide({
+    rows: waitingShown?.filter(isClaudeRow) ?? null,
+    items: waitingView.active ? waitingView.items : null,
+    warnings: waitingView.warnings,
+    rowFor: (item) => {
+      const id = item.session.sessionId;
+      return waitingRows([item], [...allSessions, ...extraScopeSessions], () => ({ isActive: id in liveBySession, activePid: liveBySession[id]?.pid }))[0];
+    },
+    loading: waitingView.loading,
+    error: waitingView.view ? null : waitingView.error,
+    openList: () => {
+      setQuickReply(null);
+      if (!waitingView.active) openWaiting();
+    },
+    infoOf: (row) => {
+      const title = customTitles[row.sessionId] || waitingTitles[row.sessionId] || row.firstUserMessage || row.projectName || row.sessionId.slice(0, 8);
+      const { fallbackTitle: _, ...target } = identityTargetOf(row, customTitles, expiredSessions, liveBySession)!;
+      return {
+        target: { ...target, title },
+        title,
+        projectName: row.projectName ?? '',
+        accountLabel: isMultiAccountUI ? target.accountLabel : undefined,
+        branch: branches[row.sessionId],
+        pr: prLinks[row.sessionId],
+        working: sessionStatuses[row.sessionId] === 'working',
+        lastPrompt: row.lastUserMessage,
+      };
+    },
+    setAway: (item, on) => waitingView.setAway(item, on),
+    openSession: (row) => openSessionRow(row),
+    openConversation: (row) => identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession)),
+    restoreFocus: () => refocusRespectingLayers(),
+  });
   const startMultiReply = (s?: ListViewSession | null) => {
     setQuickReply(null);
     multiReply.start(receiverOf(s) ?? undefined);
@@ -978,7 +1195,7 @@ function SwitcherApp() {
   const displayedRssKb = liveOnlyActive
     ? displayedSessions.reduce((sum, s) => {
         const live = s.__live || liveBySession[s.sessionId];
-        return sum + (live?.rssKb ?? 0);
+        return sum + (sessionLoad.byPid?.get(live?.pid)?.rssKb ?? live?.rssKb ?? 0);
       }, 0)
     : 0;
   // Manually hidden sessions may be titled/long — keep the fold label honest.
@@ -1071,6 +1288,8 @@ function SwitcherApp() {
       liveOnly,
       liveOnlyRef,
       setLiveOnly,
+      setLiveFromSetting,
+      searchesAll,
       setViewingListId,
       resetSelection,
       viewingListId,
@@ -1078,6 +1297,21 @@ function SwitcherApp() {
       mode,
       modeRef,
     });
+  /** The live chip. From the room, or a list that lies above that scope, it leads to the running sessions as rows, also when the scope was on under it. */
+  const toggleLive = () => {
+    const above = room.active || waitingView.active || awayView.active;
+    waitingView.leave();
+    awayView.leave();
+    if (room.active) room.leave();
+    if (above) resetSelection();
+    if (above && liveOnly) refreshLiveReport();
+    else toggleLiveOnly();
+  };
+  useWhoRuns(refreshLiveReport, {
+    on: withPeople,
+    covered: roomCovered,
+    key: `${room.lookedAt} ${withPeople ? Object.keys(registered.last.current.names).sort().join(' ') : ''}`,
+  });
 
   const {
     openList,
@@ -1120,6 +1354,15 @@ function SwitcherApp() {
     sessionSearchRef,
     saveListPrompt,
     setListsExpanded,
+  });
+
+  // After a restart of the Mac: what ran before it (src/before-restart).
+  const beforeRestart = useBeforeRestart(() => window.electronAPI.getRestart(), {
+    lists: sessionLists,
+    running: liveReport ? liveSessionIds() : null,
+    usedAt: (id) => allSessions.find((s) => s.sessionId === id)?.lastTimestamp ?? 0,
+    shownKey: loopsAsked,
+    expired: expiredSessions,
   });
 
   useSessionListsSync({
@@ -1363,6 +1606,7 @@ function SwitcherApp() {
     setInputValue,
     forceFocusOnInput,
   });
+  useEffect(() => setUnderPalette(!!palette), [!!palette]);
   const { layerOwnsKeyboard, focusOpenLayer, refocusRespectingLayers } =
     useKeyboardLayers({
       identityUi,
@@ -1370,6 +1614,8 @@ function SwitcherApp() {
       saveListPrompt,
       launchPicker,
       settingsOpen,
+      sendToOpen: sendTo.isOpen,
+      decideOpen: decide.isOpen,
       paletteOpenRef,
       paletteInputRef,
       forceFocusOnInput,
@@ -1386,6 +1632,7 @@ function SwitcherApp() {
     expiredSessions,
     backgroundPidOf,
     liveOnlyActive,
+    roomActive: room.active,
     pinnedOnlyActive,
     isSearchingSessions,
     listViewActive,
@@ -1409,7 +1656,7 @@ function SwitcherApp() {
     openGroupPicker,
     unpinAll,
     openSaveListPrompt,
-    toggleLiveOnly,
+    toggleLiveOnly: toggleLive,
     togglePinnedOnly,
     sessionSearchRef2,
     setSessionSearchText,
@@ -1417,8 +1664,23 @@ function SwitcherApp() {
     setSearchHelpOpen,
     toggleSidePanel: sessionPanel.toggleFromPalette,
     replyToSeveral: () => startMultiReply(paletteSession),
-    showWaiting: switchWaiting(waitingView.show),
+    showWaiting: openWaiting,
+    showAway: openAway,
+    showRoom: switchRoom(true),
+    decide: () => decide.start(),
   });
+
+  // A click on the warning that memory runs out: the live view with `stats`, whatever was open.
+  const showLoadRef = useRef<() => void>(() => undefined);
+  showLoadRef.current = () => {
+    commandActions.switchTab('sessions');
+    if (waitingView.active) waitingView.leave();
+    if (sessionSearchRef2.current) setSessionSearchText('');
+    setViewingListId(null);
+    if (!liveOnly) toggleLiveOnly();
+    setLiveStats(true);
+  };
+  useEffect(() => window.electronAPI.onShowSessionLoad(() => showLoadRef.current()), []);
 
   const rowContext: SessionRowContext = {
     identityUi,
@@ -1440,7 +1702,7 @@ function SwitcherApp() {
     parsedSearch,
     jumpableMatches,
     statusEntries,
-    sessionStatuses: rowStatuses,
+    sessionStatuses: awayShown ? { ...rowStatuses, ...awayDots(awayShown) } : rowStatuses,
     sessionMarks,
     hiddenSet,
     searchHighlightWords,
@@ -1454,6 +1716,7 @@ function SwitcherApp() {
     archivedSessions,
     liveOnlyActive,
     liveStats,
+    loadByPid: sessionLoad.byPid,
     isSearchingSessions,
     prLinks,
     terminalApps,
@@ -1467,9 +1730,64 @@ function SwitcherApp() {
     setExpandedHits,
     recaps,
     assistantResponses,
+    limitStops,
     rowDensity,
     setWaitingAway: putWaitingAway,
+    awayPulls: awayView.view?.pulls ? awayView.pulls : null,
+    pullMarkOf,
   };
+
+  // The room shows everybody, also those a search leaves out of the rows.
+  const roomRows =
+    room.active && !isSearchingSessions
+      ? displayedSessions
+      : withPeople
+        ? buildSessionListView({
+            ...listArgs,
+            sessions: runningRows,
+            liveOrphans: [...liveOrphans, ...askingRows],
+            activePids: liveReport ? {} : activeStateRef.current,
+            isSearching: false,
+            liveOnly: true,
+            viewingList: null,
+            waitingRows: null,
+            groupByProject: false,
+          }).displayedSessions
+        : [];
+  const roomKeyAt = (index: number) => (displayedSessions[index] ? personKey(displayedSessions[index]) : null);
+  const roomIndexes = new Map(withPeople ? displayedSessions.map((s, i) => [personKey(s), i] as const) : []);
+  // What the list opens under a row, whichever row it was: its details, its reply box.
+  const roomDetails = !room.active
+    ? null
+    : displayedSessions.map((s) => identityUi.inlineFor(identityTargetOf(s, customTitles, expiredSessions, liveBySession))).find(Boolean) ?? null;
+  const roomReply =
+    room.active && quickReply && displayedSessions.some((s) => sessionRowKey(s) === quickReply.rowKey) && (quickReplyShownRef.current = true) ? (
+      <QuickReply
+        // One box for each session, as under the rows: an answer on its way must not land in the next one's.
+        key={quickReply.rowKey}
+        notify={flashBanner}
+        target={{ ...quickReply, title: quickReply.fallbackTitle }}
+        onClose={() => {
+          setQuickReply(null);
+          forceFocusOnInput();
+        }}
+      />
+    ) : null;
+  /** A click on an animal is a click on its row (SessionRow). */
+  const openPerson = (e: { metaKey: boolean; detail: number }, p: RoomPerson) => {
+    const index = roomIndexes.get(p.key) ?? -1;
+    if (e.metaKey) openSessionRowModified(p.row, 'click');
+    else if (selectRowForPanel && e.detail < 2) {
+      if (index >= 0) {
+        selectRowForPanel(index);
+        revealRow(index);
+      } else flashBanner('That session is not in the rows now; a double click opens it');
+    } else if (multiReplyRows) multiReplyRows.toggle(p.row);
+    else openSessionRowByClick(p.row);
+  };
+  const openPersonMenu = (e: { preventDefault: () => void; clientX: number; clientY: number }, p: RoomPerson) =>
+    identityUi.openMenu(e, identityTargetOf(p.row, customTitles, expiredSessions, liveBySession));
+  const roomOnDesk = roomDetails || roomReply ? <>{roomDetails}{roomReply}</> : null;
 
   const projectSelectContext: ProjectSelectContext = {
     filterOptions,
@@ -1539,7 +1857,11 @@ function SwitcherApp() {
     liveOnlyActive,
     pinnedOnlyActive,
     listViewActive,
-    waiting: waitingView.active ? { setAway: putWaitingAway, leave: switchWaiting(waitingView.leave) } : undefined,
+    waiting:
+      waitingView.active || awayView.active
+        ? { setAway: putWaitingAway, decide: (from) => decide.start(from), leave: switchWaiting(awayView.active ? awayView.leave : waitingView.leave) }
+        : undefined,
+    leaveRoom: room.active ? switchRoom(false) : undefined,
   };
 
   return (
@@ -1626,7 +1948,9 @@ function SwitcherApp() {
         />
       ) : mode !== 'terminal' && (mode === 'sessions' ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 15px 0' }}>
+          {/* The chips that find no room go on a second line: with all of them on, a
+              narrow window would leave the search box no width at all. */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 8px', margin: '10px 15px 0' }}>
             {/* The box keeps one width (review P6): `by match` and
                 `save list…` sit INSIDE its right end while they apply,
                 instead of reserving width beside it — which made the
@@ -1638,16 +1962,23 @@ function SwitcherApp() {
             <SessionScopeChips
               searchHelpOpen={searchHelpOpen}
               setSearchHelpOpen={setSearchHelpOpen}
-              groupByProject={groupByProject}
-              toggleGroupByProject={toggleGroupByProject}
-              liveOnlyActive={liveOnlyActive}
+              // One list by load has no groups: the chip says so, and brings them back.
+              groupByProject={groupByProject && !loadOrder}
+              toggleGroupByProject={() => {
+                if (loadOrder) sessionLoad.setHeaviestFirst(false);
+                if (!loadOrder || !groupByProject) toggleGroupByProject();
+              }}
+              liveOnlyActive={liveOnlyActive && !room.active}
+              searchesAll={searchesAll}
               liveReport={liveReport}
               memorySummary={memorySummary}
               staleCount={staleCount}
-              toggleLiveOnly={toggleLiveOnly}
+              toggleLiveOnly={toggleLive}
               liveCount={liveCount}
               waitingCount={waitingCount}
-              waitingView={{ ...waitingView, toggle: switchWaiting(waitingView.toggle) }}
+              waitingView={{ ...waitingView, toggle: waitingView.active ? switchWaiting(waitingView.leave) : openWaiting }}
+              awayView={{ ...awayView, toggle: awayView.active ? switchWaiting(awayView.leave) : openAway }}
+              room={{ shown: room.showChip, active: room.active, toggle: switchRoom(!room.active) }}
               sessionSearchValue={sessionSearchValue}
               toggleWaitingScope={toggleWaitingScope}
               memoryWarning={memoryWarning}
@@ -1682,15 +2013,95 @@ function SwitcherApp() {
             pinsUndo={pinsUndo}
             undoUnpinAll={undoUnpinAll}
           />
+          {beforeRestart.offer && !listViewActive && !room.active && !isSearchingSessions && (
+            <BeforeRestartNotice
+              offer={beforeRestart.offer}
+              // The list comes up as well: its rows turn green one by one, and it says what could not be opened.
+              reopen={() => {
+                const { list, missing } = beforeRestart.offer;
+                openList(list.id);
+                // Refused as a whole (the Term tab holds one session), they are offered again.
+                void openListMembers(missing, []).then((launched) => launched && beforeRestart.markOpened(missing.map((m) => m.sessionId)));
+              }}
+              look={() => openList(beforeRestart.offer.list.id)}
+              dismiss={beforeRestart.dismiss}
+            />
+          )}
+          {room.row && (
+            <RoomRow
+              people={roomPeople(roomRows, roomFacts, Date.now())}
+              covered={identityUi.conversationOpen || decide.isOpen}
+              selectedKey={roomKeyAt(selectedSessionIndex)}
+              looked={room.lookedAt > 0 && !room.warnings.length && !stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
+              trouble={room.error ?? room.warnings[0] ?? null}
+              chosen={multiReplyRows ? (p) => multiReplyRows.has(p.row) : undefined}
+              onOpen={openPerson}
+              onMenu={openPersonMenu}
+              onMinute={refreshLiveReport}
+            />
+          )}
           {/* `contents` without the panel: this box is then not there at all.
               Always the same element, so the list keeps its scroll position
               when the panel comes and goes. */}
           <div style={sessionPanel.visible ? { display: 'flex', flex: 1, minHeight: 0 } : { display: 'contents' }}>
-          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
+          {room.active && (
+            <SessionRoom
+              people={roomPeople(roomRows, roomFacts, Date.now())}
+              counted={!!liveReport}
+              covered={identityUi.conversationOpen}
+              indexOf={(p) => roomIndexes.get(p.key) ?? -1}
+              selectedKey={roomKeyAt(selectedSessionIndex)}
+              pickedKey={expandedIndex === selectedSessionIndex ? roomKeyAt(expandedIndex) : null}
+              lookedAt={room.lookedAt}
+              unlooked={stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
+              error={room.error}
+              warnings={room.warnings}
+              onHover={rowContext.hoverSelectRow}
+              onOpen={openPerson}
+              onMenu={openPersonMenu}
+              onLeave={switchRoom(false)}
+              onMinute={refreshLiveReport}
+              chosen={multiReplyRows ? (p) => multiReplyRows.has(p.row) : undefined}
+            >
+              {roomOnDesk}
+            </SessionRoom>
+          )}
+          {!room.active && <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
+            {/* "Waiting for you" has a line of its own for each account at its limit. */}
+            {!waitingView.active && <UsageLine readings={usageReadings} />}
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
-            {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
+            {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} onDecide={() => decide.start()} />}
+            {(memoryState.paused.length > 0 || memoryState.problem) && !(sessionLoad.looking && liveOnlyActive) && (
+              <div style={{ padding: '1px 10px 5px', borderBottom: `1px solid ${LINE.default}`, fontSize: FONT.sm }}>
+                <PausedLines state={memoryState} titleOf={loadTitleOf} />
+              </div>
+            )}
+            {sessionLoad.looking && liveOnlyActive && (
+              <LoadHeader
+                load={{ ...sessionLoad, order: loadOrder }}
+                memory={memoryState}
+                titleOf={loadTitleOf}
+                onShow={(pid) => {
+                  const index = displayedSessions.findIndex((s) => (s.__live || liveBySession[s.sessionId])?.pid === pid);
+                  if (index < 0) {
+                    flashBanner('That session is not in the list now — clear the search, or unfold its project');
+                    return;
+                  }
+                  keyboardIndexRef.current = index;
+                  setSelectedSessionIndex(index);
+                  revealRow(index);
+                }}
+              />
+            )}
+            {awayView.active && (
+              <AwayHeader
+                away={{ ...awayView, leave: switchWaiting(awayView.leave) }}
+                showWaiting={openWaiting}
+                openUrl={(url) => window.electronAPI.openExternal(url)}
+              />
+            )}
             {listViewActive && viewingList && checklist && (
               <ListViewHeader
                 viewingList={viewingList}
@@ -1749,7 +2160,7 @@ function SwitcherApp() {
             )}
             {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
-                {waitingView.active ? waitingEmptyMessage(waitingView, isSearchingSessions) : sessionsEmptyMessage({
+                {awayView.active ? awayEmptyMessage(awayView, isSearchingSessions) : waitingView.active ? waitingEmptyMessage(waitingView, isSearchingSessions) : sessionsEmptyMessage({
                   loaded: sessionsLoaded,
                   query: sessionSearchValue,
                   viewingList: listViewActive,
@@ -1771,6 +2182,7 @@ function SwitcherApp() {
                 // share one sessionId (a resumed copy, a /branch parent and
                 // child), and duplicate keys leave stale rows on screen.
                 <Fragment key={sessionRowKey(session)}>
+                {awayShown && headingAt(displayedSessions, index) && <AwayHeading {...headingAt(displayedSessions, index)} />}
                 {pinSections
                   .filter((sec) => sec.group !== null && sec.headerIndex === index)
                   .map(renderPinGroupHeader)}
@@ -1808,6 +2220,7 @@ function SwitcherApp() {
                 {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                 {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
                   <QuickReply
+                    notify={flashBanner}
                     target={{ ...quickReply, title: quickReply.fallbackTitle }}
                     onClose={() => {
                       setQuickReply(null);
@@ -1843,7 +2256,7 @@ function SwitcherApp() {
                 </div>
               )}
             </>)}
-          </div>
+          </div>}
           {sessionPanel.visible && (
             <SessionPanel
               width={sessionPanel.width}
@@ -1863,6 +2276,7 @@ function SwitcherApp() {
                     : undefined,
                   branch: branches[sessionPanel.row.sessionId] || sessionPanel.row.__listMember?.branch,
                   pr: prLinks[sessionPanel.row.sessionId],
+                  prMark: pullMarkOf(prLinks[sessionPanel.row.sessionId]?.prUrl),
                   status: sessionStatuses[sessionPanel.row.sessionId] ?? '',
                   running: !!(sessionPanel.row.isActive || liveBySession[sessionPanel.row.sessionId]),
                   background: backgroundPidOf(sessionPanel.row) !== undefined,
@@ -1870,7 +2284,7 @@ function SwitcherApp() {
                 }
               }
               held={sessionPanel.held}
-              covered={identityUi.conversationOpen}
+              covered={identityUi.conversationOpen || decide.isOpen}
               replyRequest={sessionPanel.replyRequest}
               onReplyFocused={sessionPanel.replyFocused}
               onEngaged={sessionPanel.engage}
@@ -1888,6 +2302,7 @@ function SwitcherApp() {
                 setSelectedSessionIndex(index);
                 revealRow(index);
               }}
+              onSendTo={sendTo.start}
               undelivered={sessionPanel.undelivered}
               setUndelivered={sessionPanel.setUndelivered}
               scrollerRef={sessionPanel.scrollerRef}
@@ -1935,6 +2350,8 @@ function SwitcherApp() {
       ))}
       {/* Session copy menu + details overlay (top level, like the dialog below). */}
       {identityUi.layer}
+      {decide.layer}
+      {sendTo.layer}
       {/* Save-list dialog. Top level, outside the mode branches: it is opened
           from the Sessions tab, and a modal nested inside the Projects branch
           never renders there (the first live test found exactly that). */}
@@ -1974,6 +2391,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <TooltipLayer />
     </>,
   );
+  moveDots(document, { onlyInFront: true });
 
   console.log('SwitcherApp rendered');
 });

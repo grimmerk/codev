@@ -8,6 +8,8 @@
  * unchanged; what it used to close over arrives as one typed parameter.
  */
 import Highlighter from 'react-highlight-words';
+import type { AwayItem } from '../away-view/away-view';
+import { AwayRowLines } from '../away-view/AwayRowLines';
 import { blockedLineOf, programStatusTip } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
 import { FONT, STATE, TEXT } from '../ui-tokens';
@@ -23,7 +25,7 @@ export interface SessionRowReplyProps {
   rowContext: SessionRowContext;
 }
 
-/** One line, or null. */
+/** One line, or null; a few in the two lists that are about these lines. */
 export const SessionRowReply = (props: SessionRowReplyProps) => {
   const { session, index, rowContext } = props;
   const {
@@ -35,6 +37,7 @@ export const SessionRowReply = (props: SessionRowReplyProps) => {
     assistantResponses,
   } = rowContext;
 
+  if (session.__away) return <AwayRowLines item={session.__away as AwayItem} pulls={rowContext.awayPulls ?? null} />;
   const waits = session.__waiting as WaitingItem | undefined;
   if (waits) {
     // The question itself, on every row and on up to three lines: it is what

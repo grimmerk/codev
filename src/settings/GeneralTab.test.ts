@@ -101,6 +101,15 @@ describe('GeneralTab', () => {
     expect(selected()).toContain(value);
   });
 
+  it('the launch terminal that is the IDE has the name of the chosen one', async () => {
+    const { pick, view } = await setup();
+    const label = () =>
+      findElement(view(), (el) => el.type === 'option' && el.props.value === 'vscode').props.children;
+    expect(label()).toBe('VS Code');
+    await pick('Cursor');
+    expect(label()).toBe('Cursor');
+  });
+
   it('hiding the Projects tab is stored and announced to the switcher', async () => {
     const { pick, stored, dispatchEvent, selected } = await setup();
     await pick('hidden');

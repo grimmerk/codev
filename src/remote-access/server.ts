@@ -49,7 +49,8 @@ export interface RemoteServerDeps {
    * Deliver a reply. `confirm` is what the person confirmed with the page's
    * second tap; empty on the first.
    */
-  reply: (id: string, text: string, confirm: RemoteReplyConfirm) => Promise<RemoteReplyResult>;
+  /** `typed`: the page says that nothing long came into its box at once. */
+  reply: (id: string, text: string, confirm: RemoteReplyConfirm, typed: boolean) => Promise<RemoteReplyResult>;
   replyAvailable: () => boolean;
   now?: () => number;
   log?: (msg: string) => void;
@@ -197,7 +198,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       }
       const body = await readBody(req, MAX_BODY_BYTES);
       if (body === null) return sendJson(res, 413, { error: 'body too large' });
-      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown };
+      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown; typed?: unknown };
       try {
         parsed = JSON.parse(body);
       } catch {
@@ -214,7 +215,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       if (!allowReply(now())) {
         return sendJson(res, 429, { error: 'too many replies; wait a minute' });
       }
-      const result = await deps.reply(id, text, confirm);
+      const result = await deps.reply(id, text, confirm, parsed?.typed === true);
       return sendJson(res, result.ok ? 200 : 409, result);
     }
     return sendJson(res, 404, { error: 'not found' });

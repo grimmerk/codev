@@ -28,12 +28,21 @@ The Sessions tab can show the selected session's conversation beside the list, w
 | `↑` / `↓` in an empty reply box | Goes on in the list, as from the search box |
 | `Esc` in the reply box | Back to the list; the text is kept as a draft |
 | `⌥↑` / `⌥↓` | Scrolls the panel from the list |
+| `q` with text selected in the conversation | Quotes it in the reply box ([`quote-reply-design.md`](quote-reply-design.md)) |
 | `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on). In a window that is too narrow it says how much is missing |
 | `⇧⌘P` in the `⌘O` view | Closes that view and goes on in the panel: same session, same place in the text, same draft. Also when the panel was hidden |
 
 The key is written in the panel's header, in its empty state and in the header of the `⌘O` view: in a tooltip only, it was found days later by accident.
 
 **A click selects instead of opening** because reading is what the panel is for. **Passing the mouse over a row no longer selects it** because the way from the list to the panel crosses other rows, and each would replace what you were about to read. Both apply only while the panel is shown.
+
+## Model, effort, context
+
+`EngineLine` shows what `engineOf` (`src/cli/reply-engine.ts`) finds in the newest reply on the page: `message.model`, the record's `effort`, and the tokens that reply had to read (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`), which is the context in use. The page and the tail poll carry it along, so it costs no extra look at the file. After a compaction it is the size that the compaction's own record names (`compactMetadata.postTokens`), until the next reply. A subagent's record and a message Claude Code wrote itself (`<synthetic>`) do not count.
+
+It is not a percentage: neither `model` nor `requestedModel` in the transcript says how large the context window is (in the transcripts looked at, Claude Code 2.1.35x).
+
+**Prompt cache.** `cacheUntil` counts from the reply, since each use of a cache entry begins its time anew. The lifetime is the one of what that reply wrote (`usage.cache_creation`: five minutes or an hour), else the one that was asked for (`promptCacheRequested`); of two the shorter. *Cold* is said only an hour after the reply, whatever its lifetime: what a reply with the short one read may be kept by a reply before it, so between the two nothing is claimed. No lifetime in the record, or nothing cached: nothing is shown. It is a fixed time and not a count of minutes, so nothing has to run and nobody is hurried; the line draws itself once more when the time is over. After a compaction or a `/model` nothing is claimed until the next reply.
 
 ## Which session is shown
 

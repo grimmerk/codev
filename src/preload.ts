@@ -1,7 +1,7 @@
 // See the Electron documentation for details on how to use preload scripts:
 // https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // The local NestJS server's URL. Asked once, synchronously, so renderer
@@ -163,10 +163,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   keepSessionList: (id: string) => ipcRenderer.invoke('keep-session-list', id),
   getSessionAutoBackupEnabled: () => ipcRenderer.invoke('get-session-auto-backup-enabled'),
+  getRestart: () => ipcRenderer.invoke('get-restart'),
   setSessionAutoBackupEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
   getSessionNames: () => ipcRenderer.invoke('get-session-names'),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
+  sessionLoad: () => ipcRenderer.invoke('session-load'),
+  memoryUsers: () => ipcRenderer.invoke('memory-users'),
+  pauseSession: (pid: number, sessionId: string) => ipcRenderer.invoke('pause-session', pid, sessionId),
+  unpauseSession: (sessionPid: number, sessionStart: string) => ipcRenderer.invoke('unpause-session', sessionPid, sessionStart),
+  pausedPrograms: () => ipcRenderer.invoke('paused-programs'),
+  onPausedProgramsChanged: (callback: () => void) => ipcRenderer.on('paused-programs-changed', () => callback()),
+  onMemoryUsersChanged: (callback: () => void) => ipcRenderer.on('memory-users-changed', () => callback()),
+  onShowSessionLoad: (callback: () => void) => ipcRenderer.on('show-session-load', () => callback()),
+  getMemoryWarningEnabled: () => ipcRenderer.invoke('get-memory-warning-enabled'),
+  setMemoryWarningEnabled: (enabled: boolean) => ipcRenderer.invoke('set-memory-warning-enabled', enabled),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
   attachBackgroundSession: (sessionId: string, pid: number) =>
@@ -177,7 +188,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openCodexSession: (sessionId: string, home: string) => ipcRenderer.send('open-codex-session', sessionId, home),
   // "Waiting for you" (src/waiting-view)
   waitingList: () => ipcRenderer.invoke('waiting-list'),
+  usageReadings: () => ipcRenderer.invoke('usage-readings'),
+  limitStops: (sessions: unknown) => ipcRenderer.invoke('limit-stops', sessions),
   setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
+  // "Since you were away" (src/away-view)
+  awaySessions: (since: string | null) => ipcRenderer.invoke('away-report', 'sessions', since),
+  awayPulls: (since: string | null) => ipcRenderer.invoke('away-report', 'prs', since),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
@@ -262,10 +278,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
   sessionTurn: (sessionId: string, file: string) => ipcRenderer.invoke('session-turn', sessionId, file),
+  countUse: (name: string) => ipcRenderer.send('count-use', name),
+  getFeatureUse: () => ipcRenderer.invoke('get-feature-use'),
+  setFeatureUse: (on: boolean) => ipcRenderer.invoke('set-feature-use', on),
+  showFeatureUse: () => ipcRenderer.invoke('show-feature-use'),
+  openQuestions: (file: string) => ipcRenderer.invoke('open-questions', file),
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
+  saveReplyImage: (bytes: Uint8Array) => ipcRenderer.invoke('save-reply-image', bytes),
   transcriptTail: (file: string, after: number, maxGap?: number) =>
     ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
+  replyWentAlong: (target: unknown, text: string, sentAt: number) =>
+    ipcRenderer.invoke('reply-went-along', target, text, sentAt),
   previewReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('preview-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),
@@ -302,6 +327,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string) => ipcRenderer.send('open-external', url),
   onFocusWindow: (callback: any) => ipcRenderer.on('window-focus', callback),
   onSwitcherOpened: (callback: any) => ipcRenderer.on('switcher-opened', callback),
+  onWindowSeen: (callback: any) => ipcRenderer.on('window-seen', callback),
   onSwitchToTerminal: (callback: any) => ipcRenderer.on('switch-to-terminal', callback),
   onSwitchNotice: (callback: any) => ipcRenderer.on('switch-notice', callback),
   onQuickSwitcherLeaveTerminal: (callback: any) => ipcRenderer.on('quick-switcher-leave-terminal', callback),

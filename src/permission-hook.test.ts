@@ -86,6 +86,8 @@ const runHook = (sock: string, input = hookInput()) =>
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.on('exit', (code) => resolve({ code, out, ms: Date.now() - t0 }));
+    // The hook may end before it has read this: EPIPE then, and that is fine.
+    p.stdin.on('error', () => undefined);
     p.stdin.end(input);
   });
 

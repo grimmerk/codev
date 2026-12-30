@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { writeStoreFile } from './atomic-json-store';
-import { itemKey, WaitingAnswer, WaitingItem, WaitingRaw } from './waiting-view/waiting-view';
+import { askOf, itemKey, WaitingAnswer, WaitingItem, WaitingRaw } from './waiting-view/waiting-view';
 
 /** What was put away: by account and session, the `since` of what it asked then. */
 export type AwayStore = Record<string, { since: string; kind: string; at: string }>;
@@ -34,9 +34,9 @@ export const readAway = (file: string): AwayStore => {
  * error has another time. One without a time cannot be put away: nothing
  * would tell the next one from it.
  */
-export const isAway = (item: Pick<WaitingRaw, 'kind' | 'since' | 'session'>, away: AwayStore): boolean => {
+export const isAway = (item: Pick<WaitingRaw, 'kind' | 'text' | 'detail' | 'since' | 'session'>, away: AwayStore): boolean => {
   const a = away[itemKey(item)];
-  return !!a && !!item.since && a.kind === item.kind && a.since === item.since;
+  return !!a && !!item.since && a.kind === askOf(item) && a.since === item.since;
 };
 
 /** Put one item away, or take it back; entries nobody needs any more are dropped. */
@@ -78,8 +78,8 @@ export const readWaiting = async (deps: WaitingDeps): Promise<WaitingAnswer> => 
   }
 };
 
-/** The shipped CLI through this app's own binary, as Node. */
-export const runWaitingCli = (execPath: string, script: string): Promise<string> =>
+/** A `codev session` command of the shipped CLI through this app's own binary, as Node; its stdout. */
+export const runShippedCli = (execPath: string, script: string, args: string[]): Promise<string> =>
   new Promise((resolve, reject) => {
     if (!fs.existsSync(script)) {
       reject(new Error('this build has no codev command beside it'));
@@ -87,7 +87,7 @@ export const runWaitingCli = (execPath: string, script: string): Promise<string>
     }
     execFile(
       execPath,
-      [script, 'waiting'],
+      [script, ...args],
       {
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         encoding: 'utf-8',
@@ -97,7 +97,9 @@ export const runWaitingCli = (execPath: string, script: string): Promise<string>
       (error, stdout) => {
         // A warning (an account that did not answer) goes to stderr; the answer still counts.
         if (!error) resolve(stdout);
-        else reject(new Error(error.killed ? 'it took more than a minute' : `codev session waiting failed (${path.basename(script)})`));
+        else reject(new Error(error.killed ? 'it took more than a minute' : `codev session ${args[0]} failed (${path.basename(script)})`));
       },
     );
   });
+
+export const runWaitingCli = (execPath: string, script: string): Promise<string> => runShippedCli(execPath, script, ['waiting']);

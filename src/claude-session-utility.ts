@@ -7,8 +7,13 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
-import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
-import { parseCmuxTree } from './cmux-tree';
+import { IDEMode } from './ide-enum';
+import { getCurrentIDEMode, IDE_APPS } from './vscode-based-ide-utility';
+import {
+  CmuxPlace,
+  findCmuxSurfaceByTty,
+  findSessionSurface,
+} from './cmux-tree';
 import { lastTimestampOfLines } from './idle-refresh';
 import {
   CodevAccount,
@@ -33,11 +38,13 @@ import {
   RegisteredSession,
   resolveSessionIdentity,
   createHistoryScanner,
+  HistorySession,
   sessionFromRegistration,
   SessionIdentity,
   shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
+import { addBackgroundSessions, createBackgroundJobReader } from './cli/background-jobs';
 import {
   ArchiveIndex,
   createArchiveIndex,
@@ -65,12 +72,14 @@ import {
   QueryTarget,
   titleMatchesFirst,
 } from './session-search';
+import { withoutRecapHint } from './cli/transcript-record';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
   readAllRegistrations,
   readProcessesAsync,
   readRegistrations,
   Registration,
+  runProcessListing,
   sharedProcessListing,
 } from './cli/session-self';
 import {
@@ -113,7 +122,10 @@ import {
   scriptTimeoutS,
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
+  CMUX_NOT_SHOWN_MESSAGE,
+  IDE_NOT_KNOWN_MESSAGE,
   noteSwitchNotice,
+  switchKilledMessage,
   switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
@@ -132,6 +144,7 @@ const reportSwitchMiss = (terminal: string): void => {
     .catch(() => noteSwitchMissed(terminal, null));
 };
 import type { SwitchTiming } from './switch-timing';
+import { appAncestorPid, parseProcessTable } from './process-tree';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { launchTerminalLabel } from './launch-terminals';
@@ -140,6 +153,9 @@ import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
+import { shellAnswer } from './cli/patience';
+import { execLine } from './cli/shell-line';
+import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
 import { loopLaunch, MemberLoop, stoppedLoopOf } from './member-loops';
@@ -152,7 +168,7 @@ export interface ClaudeSession {
   lastUserMessage: string;
   lastAssistantMessage?: string; // only loaded for active sessions
   lastTimestamp: number;    // unix ms
-  messageCount: number;
+  messageCount?: number;   // unknown for a background session read from its job
   isActive: boolean;       // whether a claude process is running for this session
   activePid?: number;
   terminalApp?: string;    // detected terminal: 'iterm2', 'cmux', 'ghostty', 'vscode', etc.
@@ -165,6 +181,9 @@ export interface ClaudeSession {
   // child, a /clear, nothing typed yet), listed from its registration and
   // transcript. It lives only while its process does.
   fromRegistration?: boolean;
+  // A `claude --bg` session: never in history.jsonl, listed from its job's
+  // file and its transcript, running or ended (cli/background-jobs.ts).
+  fromBackgroundJob?: boolean;
 }
 
 export interface ActiveSessionResult {
@@ -173,6 +192,10 @@ export interface ActiveSessionResult {
   // (never in history), and CLI sessions with no prompt there yet (#149).
   vscodeSessions: ClaudeSession[];
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
+  /** The look failed; this is an older one, or a part. A session missing here may well run. */
+  incomplete?: true;
+  /** When the look began (ms): what started since is not in it. */
+  lookedAt?: number;
 }
 
 // Cache for parsed sessions to avoid re-reading history.jsonl on every keystroke
@@ -203,10 +226,18 @@ let cachedVSCodeSessions: ClaudeSession[] | null = null;
 let cachedEntrypoints: Map<string, string> | null = null;
 let activeCacheTimestamp = 0;
 const ACTIVE_CACHE_TTL_MS = 5000;
+/** The last look that saw everything; `invalidateSessionCache` does not clear it. */
+let lastGoodActive: (ActiveSessionResult & { guessed: Set<number> }) | null = null;
+let cachedIncomplete = false;
+let cachedLookedAt = 0;
+/** The look that is under way: whoever asks meanwhile waits for it, instead of a second one beside it. */
+let activeLook: Promise<ActiveSessionResult> | null = null;
 
 // The history files as last read: a window open folds in only the lines
 // appended since (session-identity.ts), not every account's whole file.
 const historyScanner = createHistoryScanner();
+// The background sessions the history does not have, read the same way.
+const backgroundJobs = createBackgroundJobReader();
 
 // The last assistant text per transcript, kept until the file changes.
 const lastAssistantReader = createLastAssistantReader();
@@ -223,6 +254,7 @@ export const invalidateSessionCache = () => {
   flushEnrichmentCache();
   cachedSessions = null;
   cachedActiveMap = null;
+  activeLook = null; // whoever asks next wants the state after this
   cachedGuessedPids = new Set();
   cachedVSCodeSessions = null;
   cachedEntrypoints = null;
@@ -235,6 +267,7 @@ export const invalidateSessionCache = () => {
   enrichedFileState.clear();
   prRefBytes.clear();
   historyScanner.clear();
+  backgroundJobs.clear();
   // The disk cache is still valid (freshness is per file, by mtime+size);
   // reload it on the next scan rather than paying a cold scan.
   enrichmentLoadedFromDisk = false;
@@ -253,31 +286,35 @@ export const readClaudeSessions = (limit = 100): ClaudeSession[] => {
 
   // Multi-account: scan every configured account's history.jsonl and merge.
   // The scan itself is shared with the `codev session` CLI.
-  const {
-    sessions: bySession,
-    prompts,
-    promptTimes,
-  } = historyScanner.scan(getScannableAccounts(), (label, error) => {
+  const accounts = getScannableAccounts();
+  const scan = historyScanner.scan(accounts, (label, error) => {
     console.error(`Error reading Claude sessions for ${label}:`, error);
   });
+  addBackgroundSessions(
+    scan,
+    backgroundJobs.read(accounts, (id) => scan.sessions.has(id)),
+  );
+  const { sessions: bySession, prompts, promptTimes } = scan;
 
   // Unified timeline: sort the MERGED set by recency (newest first) so both
   // accounts interleave by lastTimestamp. The account badge disambiguates.
+  const lastTime = (s: HistorySession) => s.lastTimestamp || s.background?.lastActivityMs || 0;
   const allSessions = Array.from(bySession.values())
-    .sort((a, b) => b.lastTimestamp - a.lastTimestamp)
+    .sort((a, b) => lastTime(b) - lastTime(a))
     .map((s) => ({
       sessionId: s.sessionId,
       project: s.project,
       projectName: path.basename(s.project) || s.project,
       firstUserMessage: s.firstDisplay,
       lastUserMessage: s.lastDisplay,
-      lastTimestamp: s.lastTimestamp,
-      messageCount: s.promptCount,
+      lastTimestamp: lastTime(s),
+      messageCount: s.background ? undefined : s.promptCount,
       isActive: false,
       accountLabel: s.accountLabel,
       accountDir: s.accountDir,
       accountConfigDirEnv: s.accountConfigDirEnv,
       accountIsAnchor: s.accountIsAnchor,
+      ...(s.background ? { fromBackgroundJob: true } : {}),
     }));
 
   cachedSessions = allSessions;
@@ -653,19 +690,28 @@ export const isTranscriptOnlyEntrypoint = (entrypoint?: string): entrypoint is s
 export const entrypointIn = (text: string): string | undefined =>
   /"entrypoint":\s*"([^"]+)"/.exec(text)?.[1];
 
+/** What each transcript said last time: shown while a read of it gets no answer. */
+const lastTranscriptInfo = new Map<string, Awaited<ReturnType<typeof readVSCodeSessionFromJSONL>>>();
+
+/** The lines of a transcript that hold a prompt or a tool result. */
+const countUserLines = createLineCounter('"type":"user"');
+
+/** Null when the file could not be read: that is not an empty one. */
+const orNull = <T>(read: Promise<T>): Promise<T | null> => read.catch((): null => null);
+
 /**
- * Read VS Code / Claude Desktop session info using head/tail (async, parallel).
- * Single tail read extracts both last user prompt AND last assistant message,
+ * Read VS Code / Claude Desktop session info from both ends of the transcript,
+ * in this process (transcript-ends.ts: a busy Mac starts programs slowly).
+ * One read of the end gives both last user prompt AND last assistant message,
  * avoiding duplicate reads with loadLastAssistantResponses().
  */
 const readVSCodeSessionFromJSONL = async (
   sessionId: string,
   cwdOrJsonlPath: string,
-  execPromise: (cmd: string) => Promise<string>,
   isJsonlPath = false,
   projectsDir = getProjectsDir(),
-  // `messageCount` costs a whole-file `grep -c`; a caller that does not use
-  // it passes false and gets 0.
+  // `messageCount` reads the whole file the first time; a caller that does not
+  // use it passes false and gets 0.
   countUserRecords = true,
 ): Promise<{
   firstUserMessage: string;
@@ -686,27 +732,26 @@ const readVSCodeSessionFromJSONL = async (
 
   if (!fs.existsSync(jsonlPath)) return result;
 
-  // Parallel: head for first prompt, tail for last prompt + assistant, grep -c for count.
-  // Each read is capped in bytes under the callers' 1 MiB exec maxBuffer: a
-  // pasted image makes one line hundreds of KB, and an overflowing read
-  // returned nothing at all — no prompts, no cwd, and a timestamp of 0 that
-  // sorted the session out of the list. A line cut by the cap fails to parse
-  // and is skipped like any other bad line.
-  const [headOutput, tailOutput, countOutput] = await Promise.all([
-    execPromise(`head -n 20 "${jsonlPath}" | head -c 1000000`),
-    execPromise(`tail -n 100 "${jsonlPath}" | tail -c 1000000`),
-    countUserRecords
-      ? execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`)
-      : Promise.resolve(''),
+  // The start for the first prompt, the end for the last prompt and answer.
+  // Both are capped in bytes: a pasted image makes one line hundreds of KB. A
+  // line cut by the cap fails to parse and is skipped like any other bad line.
+  const [headOutput, tailOutput, count] = await Promise.all([
+    orNull(firstLines(jsonlPath, 20, 1_000_000)),
+    orNull(lastLines(jsonlPath, 100, 1_000_000)),
+    countUserRecords ? orNull(countUserLines(jsonlPath)) : Promise.resolve(0),
   ]);
 
-  const headLines = headOutput.split('\n').filter(Boolean);
-  const tailLines = tailOutput.split('\n').filter(Boolean);
+  // No answer from one of them is not an empty transcript: the row would lose
+  // its text, and with a time of 0 its place in the list.
+  const answered = headOutput !== null && tailOutput !== null && count !== null;
+  const known = lastTranscriptInfo.get(jsonlPath);
+  const headLines = (headOutput ?? '').split('\n').filter(Boolean);
+  const tailLines = (tailOutput ?? '').split('\n').filter(Boolean);
 
   result.firstUserMessage = parseUserMessageFromLines(headLines);
   result.lastUserMessage = parseUserMessageFromLines(tailLines, true);
   result.lastAssistantMessage = parseAssistantMessageFromLines(tailLines);
-  result.messageCount = parseInt(countOutput.trim(), 10) || 0;
+  result.messageCount = count ?? 0;
 
   // Extract actual cwd from JSONL entries (head lines have it in user/assistant messages)
   for (const line of headLines) {
@@ -729,6 +774,17 @@ const readVSCodeSessionFromJSONL = async (
       }
     } catch {}
   }
+  if (!answered && known) {
+    // What did answer is newer than what was known; the rest stays.
+    if (headOutput === null) Object.assign(result, { firstUserMessage: known.firstUserMessage, cwd: known.cwd });
+    if (tailOutput === null) {
+      const { lastUserMessage, lastAssistantMessage, lastTimestamp } = known;
+      Object.assign(result, { lastUserMessage, lastAssistantMessage, lastTimestamp });
+    }
+    if (count === null) result.messageCount = known.messageCount;
+  }
+  // Also a part of it: the next look may get no answer at all.
+  lastTranscriptInfo.set(jsonlPath, result);
   return result;
 };
 
@@ -746,7 +802,7 @@ const CLOSED_VSCODE_CACHE_TTL_MS = 30000; // 30s — less frequent than active d
 /**
  * Scan ~/.claude/projects/ for closed VS Code and Claude Desktop sessions —
  * the entrypoints that never reach history.jsonl.
- * Reads first 4KB of each JSONL to check entrypoint, then uses head/tail
+ * Reads first 4KB of each JSONL to check entrypoint, then both its ends
  * to extract first/last user prompt (shared algorithm with loadLastAssistantResponses).
  * A transcript whose first line outgrows 4KB (a pasted image) has no
  * entrypoint in that slice; those few are asked with `grep -m1` instead.
@@ -765,13 +821,7 @@ export const scanClosedVSCodeSessions = async (
     return cachedClosedVSCode.filter(s => !activeSessionIds.has(s.sessionId));
   }
 
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+  const execPromise = (cmd: string) => shellAnswer(cmd, 5000);
 
   const claudeDir = path.join(os.homedir(), '.claude', 'projects');
   if (!fs.existsSync(claudeDir)) return [];
@@ -827,20 +877,21 @@ export const scanClosedVSCodeSessions = async (
   }
   await runInBatches(unsniffed, 25, async ({ sessionId, jsonlPath }) => {
     const found = await execPromise(`grep -m1 -o '"entrypoint": *"[^"]*"' "${jsonlPath}"`);
-    const entrypoint = entrypointIn(found);
+    // Not answered: what it was before, since a session's entrypoint does not change.
+    const entrypoint = found === null ? knownTranscriptOnlyEntrypoints.get(sessionId) : entrypointIn(found);
     if (isTranscriptOnlyEntrypoint(entrypoint)) {
       vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
     }
   });
 
-  // Phase 2: Read first/last prompt + assistant for each session using head/tail (parallel)
+  // Phase 2: Read first/last prompt + assistant for each session (parallel)
   // Uses readVSCodeSessionFromJSONL (shared with active session detection)
   const sessions: ClaudeSession[] = [];
   const promises = vsCodeFiles.map(async ({ sessionId, cwd, jsonlPath, entrypoint }) => {
     // For scanned files (not from hooks index), pass jsonlPath directly to avoid lossy cwd decode
     const useJsonlPath = !vsCodeIndex.has(sessionId);
     const info = await readVSCodeSessionFromJSONL(
-      sessionId, useJsonlPath ? jsonlPath : cwd, execPromise, useJsonlPath,
+      sessionId, useJsonlPath ? jsonlPath : cwd, useJsonlPath,
     );
     // Use actual cwd from JSONL content, fall back to hooks index cwd
     const actualCwd = info.cwd || cwd;
@@ -863,7 +914,7 @@ export const scanClosedVSCodeSessions = async (
 
   cachedClosedVSCode = sessions;
   for (const s of sessions) knownTranscriptOnlyEntrypoints.set(s.sessionId, s.entrypoint as string);
-  closedVSCodeTimestamp = now;
+  closedVSCodeTimestamp = Date.now();
   return sessions.filter(s => !activeSessionIds.has(s.sessionId));
 };
 
@@ -891,7 +942,6 @@ const rowFromRegistration = async (
     updatedAt?: number;
   },
   account: CodevAccount,
-  execPromise: (cmd: string) => Promise<string>,
 ): Promise<ClaudeSession> => {
   const base = sessionFromRegistration(reg, account);
   // The shared resolver (#171): the cwd's own slug first, then any slug.
@@ -902,7 +952,6 @@ const rowFromRegistration = async (
     ? await readVSCodeSessionFromJSONL(
         reg.sessionId,
         transcript.path,
-        execPromise,
         true,
         undefined,
         // The row's count is `promptCount` (below), so the transcript's is
@@ -939,16 +988,35 @@ const rowFromRegistration = async (
   };
 };
 
-export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
-  const now = Date.now();
-  if (cachedActiveMap && (now - activeCacheTimestamp) < ACTIVE_CACHE_TTL_MS) {
-    return {
+const pidExists = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const detectActiveSessions = (): Promise<ActiveSessionResult> => {
+  if (cachedActiveMap && Date.now() - activeCacheTimestamp < ACTIVE_CACHE_TTL_MS) {
+    return Promise.resolve({
       activeMap: cachedActiveMap,
       vscodeSessions: cachedVSCodeSessions || [],
       entrypoints: cachedEntrypoints || new Map(),
-    };
+      lookedAt: cachedLookedAt,
+      ...(cachedIncomplete ? { incomplete: true as const } : {}),
+    });
   }
+  if (activeLook) return activeLook;
+  const look = lookForActiveSessions().finally(() => {
+    if (activeLook === look) activeLook = null;
+  });
+  activeLook = look;
+  return look;
+};
 
+const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
+  const lookedAt = Date.now();
   const activeMap = new Map<string, number>();
   // Pids whose registration named a session we know: exact, not guessed.
   const exactPids = new Set<number>();
@@ -959,13 +1027,12 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   // one id (a resumed copy), and two rows with one id collide as React keys.
   const rowFromRegistrationIds = new Set<string>();
 
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+  let failed = false;
+  /** One transcript that cannot be read costs its row the text, not the whole look. */
+  const unreadable = (sessionId: string) => (err: unknown) => {
+    console.error('[detect-active] cannot read the transcript of', sessionId, err);
+    return { firstUserMessage: '', lastUserMessage: '', lastAssistantMessage: '', lastTimestamp: 0, messageCount: 0, cwd: '' };
+  };
 
   try {
     // Primary: read ~/.claude/sessions/<PID>.json for direct PID → sessionId mapping.
@@ -977,10 +1044,10 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => s.sessionId),
     );
     // Which registered processes run: the rule the live report and the
-    // `codev session` CLI use (#175) — the pid runs AND started when its file
-    // says — asked of one `ps` for every registered pid. When `ps` cannot
-    // answer, fall back to "the pid exists" (what this used before) rather
-    // than reporting every session stopped.
+    // `codev session` CLI use (#175) — the pid runs AND is the process that
+    // wrote the file — asked of one `ps` for every registered pid. When `ps`
+    // cannot answer, fall back to "the pid exists" (what this used before)
+    // rather than reporting every session stopped.
     const registeredPids: number[] = [];
     for (const account of getScannableAccounts()) {
       try {
@@ -995,16 +1062,15 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     if (!running && registeredPids.length > 0) {
       console.warn('[detect-active] process listing failed; using pid existence');
     }
-    const isRunning = (pid: number, procStart: unknown): boolean => {
+    const isRunning = (pid: number, file: { procStart?: unknown; startedAt?: unknown }): boolean => {
       if (running) {
-        return running({ pid, procStart: typeof procStart === 'string' ? procStart : '' });
+        return running({
+          pid,
+          procStart: typeof file.procStart === 'string' ? file.procStart : '',
+          startedAt: typeof file.startedAt === 'number' ? file.startedAt : 0,
+        });
       }
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
+      return pidExists(pid);
     };
 
     // Multi-account: scan every configured account's sessions/ dir for PID files.
@@ -1013,7 +1079,15 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       const sessionsDir = path.join(account.dir, 'sessions');
       if (!fs.existsSync(sessionsDir)) continue;
       anySessionsDir = true;
-      const files = fs.readdirSync(sessionsDir).filter(f => /^\d+\.json$/.test(f));
+      let files: string[];
+      try {
+        files = fs.readdirSync(sessionsDir).filter(f => /^\d+\.json$/.test(f));
+      } catch (err) {
+        // The other accounts' sessions are still worth knowing.
+        console.error('[detect-active] cannot read', sessionsDir, err);
+        failed = true;
+        continue;
+      }
 
       for (const file of files) {
         try {
@@ -1033,7 +1107,7 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
           }
 
           // Is this file's process the one running under the pid now?
-          if (!isRunning(pid, data.procStart)) {
+          if (!isRunning(pid, data)) {
             console.log(`[detect-active] PID ${pid} (${sessionId}) not running, skipping`);
             continue;
           }
@@ -1047,16 +1121,16 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
             // cwd guess handed its pid to an unrelated closed CLI session.
             activeMap.set(sessionId, pid);
             exactPids.add(pid);
-            // Queue async JSONL read (head/tail in parallel)
+            // Queue the read of its transcript
             const startedAt = data.startedAt;
             vscodeReadPromises.push(
               readVSCodeSessionFromJSONL(
-                sessionId, cwd, execPromise, false, getProjectsDir(account.dir),
-              ).then((info) => {
+                sessionId, cwd, false, getProjectsDir(account.dir),
+              ).catch(unreadable(sessionId)).then((info) => {
                 vscodeSessions.push({
                   sessionId,
-                  project: cwd,
-                  projectName: path.basename(cwd) || cwd,
+                  project: cwd || '',
+                  projectName: path.basename(cwd || '') || cwd || '',
                   firstUserMessage: info.firstUserMessage,
                   lastUserMessage: info.lastUserMessage,
                   lastAssistantMessage: info.lastAssistantMessage,
@@ -1095,10 +1169,12 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
                     updatedAt: data.updatedAt,
                   },
                   account,
-                  execPromise,
-                ).then((row) => {
-                  vscodeSessions.push(row);
-                }),
+                ).then(
+                  (row) => {
+                    vscodeSessions.push(row);
+                  },
+                  (err) => console.error('[detect-active] no row for', sessionId, err),
+                ),
               );
             }
           }
@@ -1108,18 +1184,40 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       }
     }
 
-    // Read VS Code session JSONLs in parallel (head/tail)
+    // Read VS Code session JSONLs in parallel
     if (vscodeReadPromises.length > 0) {
       await Promise.all(vscodeReadPromises);
     }
 
     // Fallback: if no account had a sessions/ dir (old Claude Code versions)
-    if (!anySessionsDir) {
-      await detectActiveSessionsLegacy(activeMap, exactPids);
-    }
+    if (!anySessionsDir && !(await detectActiveSessionsLegacy(activeMap, exactPids))) failed = true;
   } catch (err) {
+    failed = true;
     console.error('[detect-active] Error in detectActiveSessions:', err);
   }
+
+  // Half a look would show running sessions as stopped (and a stopped one can
+  // be resumed a second time): the last whole one stands, less what has ended,
+  // and with what this one did find. A process that named its session now runs
+  // that one: after a /clear or /branch it is another than before.
+  if (failed && lastGoodActive) {
+    console.warn('[detect-active] no answer; keeping the last one');
+    const { guessed, ...last } = lastGoodActive;
+    const kept = new Map([...last.activeMap].filter(([, pid]) => pidExists(pid) && !exactPids.has(pid)));
+    const keptPids = new Set(kept.values());
+    // A guess by the folder says less than what was known of that process or session.
+    const found = [...activeMap].filter(([id, pid]) => exactPids.has(pid) || (!keptPids.has(pid) && !kept.has(id)));
+    cachedActiveMap = new Map([...kept, ...found]);
+    cachedGuessedPids = new Set([...guessed, ...found.map(([, pid]) => pid)].filter((pid) => !exactPids.has(pid)));
+    const rows = new Map([...last.vscodeSessions, ...vscodeSessions].map((s) => [s.sessionId, s]));
+    cachedVSCodeSessions = [...rows.values()].filter((s) => cachedActiveMap?.has(s.sessionId));
+    cachedEntrypoints = new Map([...last.entrypoints, ...entrypoints]);
+    cachedLookedAt = lookedAt;
+    cachedIncomplete = true; // what began since is not in it
+    activeCacheTimestamp = Date.now();
+    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints, lookedAt, incomplete: true };
+  }
+  if (failed) return { activeMap, vscodeSessions, entrypoints, incomplete: true };
 
   cachedActiveMap = activeMap;
   // A resumed session that runs needs no guard any more: closed again, it can
@@ -1133,33 +1231,33 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   );
   cachedVSCodeSessions = vscodeSessions;
   cachedEntrypoints = entrypoints;
-  activeCacheTimestamp = now;
-  return { activeMap, vscodeSessions, entrypoints };
+  cachedIncomplete = false;
+  cachedLookedAt = lookedAt;
+  // From its end: under load one look can take longer than the cache lasts.
+  activeCacheTimestamp = Date.now();
+  lastGoodActive = { activeMap, vscodeSessions, entrypoints, guessed: cachedGuessedPids };
+  return { activeMap, vscodeSessions, entrypoints, lookedAt };
 };
 
 /**
  * Legacy detection for old Claude Code versions without ~/.claude/sessions/.
  * Uses ps aux (the live view's session rule, then `--resume <id>` from the
- * arguments), lsof for cwd matching.
+ * arguments), lsof for cwd matching. False when one of them gave no answer:
+ * `activeMap` is then not the whole truth.
  */
 const detectActiveSessionsLegacy = async (
   activeMap: Map<string, number>,
   exactPids: Set<number>,
-): Promise<void> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+): Promise<boolean> => {
+  const execPromise = (cmd: string) => shellAnswer(cmd, 3000);
 
   const claimedSessionIds = new Set<string>();
 
   const output = await execPromise(
     'ps aux | grep -E "[c]laude" | grep -v "Claude.app" | grep -v "claude-history" | grep -v "ClaudeHistory"'
   );
-  if (!output) return;
+  if (output === null) return false;
+  if (!output) return true;
 
   const cwdProcesses: { pid: number; line: string }[] = [];
   for (const line of output.split('\n')) {
@@ -1188,18 +1286,25 @@ const detectActiveSessionsLegacy = async (
   }
 
   const allSessions = readClaudeSessions(500);
+  let whole = true;
   for (const { pid } of cwdProcesses) {
     const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
+    if (cwdOutput === null) {
+      whole = false;
+      continue;
+    }
     const cwdMatch = cwdOutput.match(/^n(.+)$/m);
     if (cwdMatch) {
       const cwd = cwdMatch[1];
-      const match = allSessions.find((s) => s.project === cwd && !claimedSessionIds.has(s.sessionId));
+      // A background session is never the program in a terminal's folder.
+      const match = allSessions.find((s) => s.project === cwd && !s.fromBackgroundJob && !claimedSessionIds.has(s.sessionId));
       if (match) {
         activeMap.set(match.sessionId, pid);
         claimedSessionIds.add(match.sessionId);
       }
     }
   }
+  return whole;
 };
 
 const memoryArgFor = (
@@ -1354,6 +1459,19 @@ export const switchToTabOf = async (
     if (result.kind === 'switched') return 'switched';
     return result.found ? { message: result.message } : 'unreachable';
   }
+  if (terminal === 'cmux') {
+    // The tree first: a process that still has its tty after that had it all
+    // along. The other way round, its tab could close and a new one get the tty.
+    const { out } = await askCmux(CMUX_TREE);
+    const tty = out ? await ttyOf(pid) : null;
+    const at = tty && findCmuxSurfaceByTty(out, tty);
+    const error = at && (await showCmuxSurface(at)).error;
+    console.log(`[switch] pid ${pid} in cmux: ${!at ? 'not found' : error ? 'not shown' : 'switched'}`);
+    if (!at) return 'unreachable';
+    if (!error) return 'switched';
+    // Its tab is there, so it needs no second one.
+    return { message: error.killed ? switchKilledMessage('cmux') : CMUX_NOT_SHOWN_MESSAGE };
+  }
   const script =
     terminal === 'ghostty'
       ? buildGhosttySwitchScript(pid, undefined, 'tty-first', projectPath, false)
@@ -1410,17 +1528,30 @@ const viewerOpens = new ViewerOpenGuard(() => Date.now());
  * the tests need no real process.
  */
 export const terminalGoneSwitchDeps = {
-  psTty: (pid: number): Promise<string> =>
+  psTty: (pid: number, timeoutMs = 2000): Promise<string> =>
     new Promise((resolve) => {
       const { execFile } = require('child_process');
       execFile(
         'ps',
         ['-o', 'tty=', '-p', String(pid)],
-        { encoding: 'utf-8', timeout: 2000 },
+        { encoding: 'utf-8', timeout: timeoutMs },
         (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
       );
     }),
 };
+
+/**
+ * The tty of a process (`ttys004`), or null: it has none, or `ps` could not
+ * say. Without it a switch gives up, so it may take as long as a cmux command.
+ */
+const ttyOf = async (pid: number): Promise<string | null> => {
+  const tty = (await terminalGoneSwitchDeps.psTty(pid, scriptTimeoutS('cmux') * 1000)).trim();
+  return tty && tty !== '??' ? tty : null;
+};
+
+/** The registration of `pid` when it names this session; after a `/branch` the same process has another one. */
+const registrationOf = (sessionId: string, pid: number): Registration | undefined =>
+  readRegistrations(getScannableAccounts(), pid).find((r) => r.sessionId === sessionId);
 
 /**
  * True when `pid` is this terminal session's registered process and that
@@ -1435,9 +1566,7 @@ export const terminalGoneRegistrationOf = async (
   sessionId: string,
   pid: number,
 ): Promise<boolean> => {
-  const reg = readRegistrations(getScannableAccounts(), pid).find(
-    (r) => r.sessionId === sessionId,
-  );
+  const reg = registrationOf(sessionId, pid);
   if (!reg) return false;
   const shape = {
     registered: true,
@@ -1449,7 +1578,7 @@ export const terminalGoneRegistrationOf = async (
   if ((await terminalGoneSwitchDeps.psTty(pid)).trim() !== '??') return false;
   // Only a `??` pays for this second `ps`. Unanswered → not proven: switch as before.
   const running = await runningCheck([pid]);
-  return !!running && running({ pid, procStart: reg.procStart });
+  return !!running && running(reg);
 };
 
 export type AttachBackgroundResult =
@@ -1471,7 +1600,7 @@ export const attachBackgroundSession = async (
 ): Promise<AttachBackgroundResult> => {
   const bg = backgroundRegistrationOf(sessionId, pid);
   const running = bg ? await runningCheck([pid]) : null;
-  if (!bg || (running && !running({ pid, procStart: bg.procStart }))) {
+  if (!bg || (running && !running(bg))) {
     return {
       ok: false,
       reason: 'not-background',
@@ -1523,23 +1652,42 @@ const resumeGuard = new ViewerOpenGuard(() => Date.now(), RESUME_START_MS);
 export const RESUME_OPENING_MESSAGE =
   'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
 
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** The registered process that runs this session now, whatever the list on screen says. */
 const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
   if (!regs.length) return undefined;
-  // From a listing run now, as in `runningSessionIds`.
+  // A listing of its own, as in `runningSessionIds`: one already under way can be
+  // older than a session that has just registered, and would not have it.
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
-    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+    readProcessesAsync(pids, undefined, { listing: runProcessListing }),
   );
-  return regs.find((r) => {
-    if (check) return check(r);
-    try {
-      process.kill(r.pid, 0); // `ps` did not answer
-      return true;
-    } catch {
-      return false;
-    }
-  })?.pid;
+  // Without a check `ps` did not answer.
+  return regs.find((r) => (check ? check(r) : isAlive(r.pid)))?.pid;
+};
+
+/**
+ * The process that runs this session now, for a switch that goes by it. The
+ * one of the row (`listed`) comes first, since a session can run twice, with
+ * a row for each. It does not count when its registration names another
+ * session (after a `/branch` the same process goes on as that one), or when
+ * it has none and was only guessed: without a registration its command line
+ * must have named the session.
+ */
+const processOf = async (sessionId: string, listed?: number): Promise<number | undefined> => {
+  const regs = listed ? readRegistrations(getScannableAccounts(), listed) : [];
+  const exact = regs.length
+    ? regs.some((r) => r.sessionId === sessionId)
+    : !!listed && !isGuessedPid(listed) && isAlive(listed);
+  return exact ? listed : runningPidOf(sessionId);
 };
 
 /**
@@ -1567,7 +1715,7 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
     const pid = await runningPidOf(sessionId);
     if (pid !== undefined) return goTo(pid);
     if (!isActive) return openSessionUnguarded(...args);
-    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp), null));
+    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp, getCurrentIDEMode()), null));
     return undefined;
   }
   const mine = resumeGuard.claim(sessionId);
@@ -1727,9 +1875,8 @@ const openSessionUnguarded = async (
   const entrypoint =
     cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
   if (isActive && entrypoint === 'claude-vscode') {
-    timing?.set({ terminal: 'vscode', tool: 'open', branch: 'deep-link' });
-    openSessionInVSCode(sessionId, projectPath, true);
-    return;
+    timing?.set({ terminal: 'vscode' });
+    return showInItsIDE(sessionId, projectPath, activePid, timing);
   }
   // A Claude Desktop Code-tab session, running or not, opens in Desktop: its
   // deep link names the session, so sessions sharing a directory cannot be
@@ -1749,6 +1896,9 @@ const openSessionUnguarded = async (
 
   switch (effectiveTerminal) {
     case 'vscode':
+      // Running after all (the row was older than its process), or in a
+      // terminal nobody could name: only ever shown where it runs.
+      if (isActive) return showInItsIDE(sessionId, projectPath, activePid, timing);
       // User selected VS Code as launch terminal — open project first, then resume
       timing?.set({ tool: 'open', branch: 'deep-link' });
       openSessionInVSCode(sessionId, projectPath);
@@ -1811,21 +1961,13 @@ const openSessionUnguarded = async (
  * Otherwise, open a new tab and run claude --resume
  */
 /**
- * Refresh session preview: reads tail -n 100 to extract both last user message
+ * Refresh session preview: reads the last 100 lines to extract both last user message
  * and last assistant message in a single read. Used by status handler for
  * real-time updates without duplicate file reads.
  */
 export const refreshSessionPreview = async (
   sessions: { sessionId: string; project: string; accountDir?: string }[]
 ): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>();
   const promises = sessions.map(async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
@@ -1836,8 +1978,9 @@ export const refreshSessionPreview = async (
     );
     if (!fs.existsSync(jsonlPath)) return;
 
-    const output = await execPromise(`tail -n 100 "${jsonlPath}"`);
-    if (!output.trim()) return;
+    // No answer: the row keeps what it shows.
+    const output = await orNull(lastLines(jsonlPath, 100, 10 * 1024 * 1024));
+    if (!output?.trim()) return;
 
     const lines = output.split('\n').filter(Boolean);
     const lastUserMessage = parseUserMessageFromLines(lines, true);
@@ -1896,7 +2039,7 @@ export const runCommandInTerminal = (
   terminalMode: string = 'tab',
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
   // One osascript launch as a promise: the script file is removed either
   // way, and an error REJECTS, so a caller that counts launches (`open N`)
   // learns about a failure instead of counting it as opened.
@@ -2088,6 +2231,16 @@ end tell`;
 };
 
 /**
+ * The link that shows a Claude Code tab in an IDE: a session's, or a new one.
+ * The extension reads its path and query only, so VS Code and Cursor differ in
+ * the scheme alone.
+ */
+const claudeTabLink = (ide: IDEMode, sessionId?: string): string =>
+  `${IDE_APPS[ide].scheme}://anthropic.claude-code/open${
+    sessionId ? `?session=${sessionId}` : ''
+  }`;
+
+/**
  * Launch a new Claude Code session (not resume) in the specified terminal.
  * Fire-and-forget: opens terminal, cd's to project, runs `claude`.
  */
@@ -2099,20 +2252,21 @@ export const launchNewClaudeSession = (
 ): void => {
   if (terminalApp === 'vscode') {
     const { execFile } = require('child_process');
-    if (isVSCodeProjectOpen(projectPath)) {
+    const ide = getCurrentIDEMode();
+    if (isProjectOpenIn(ide, projectPath)) {
       // Project already open → instant
-      execFile('open', ['vscode://anthropic.claude-code/open']);
+      execFile('open', [claudeTabLink(ide)]);
       return;
     }
     // Launch VS Code, poll for extension ready, then open new session
-    const bundleId = getCurrentIDEBundleId();
+    const { bundleId } = IDE_APPS[ide];
     execFile('open', ['-b', bundleId, projectPath], (error: any) => {
       if (error) {
         console.error('[launchNewClaudeSession] failed to open VS Code:', error);
         return;
       }
-      waitForVSCodeExtensionReady(projectPath).then(() => {
-        execFile('open', ['vscode://anthropic.claude-code/open']);
+      waitForVSCodeExtensionReady(ide, projectPath).then(() => {
+        execFile('open', [claudeTabLink(ide)]);
       });
     });
     return;
@@ -2170,11 +2324,11 @@ export const launchNewClaudeSession = (
 };
 
 /**
- * Check if VS Code has a specific project open by reading IDE lock files.
- * Lock files are created by Claude Code extension per VS Code window.
+ * Check if an IDE has a specific project open by reading IDE lock files.
+ * Lock files are created by Claude Code extension per VS Code or Cursor window.
  * Returns true if a lock file with matching workspaceFolders + alive PID exists.
  */
-const isVSCodeProjectOpen = (projectPath: string): boolean => {
+const isProjectOpenIn = (ide: IDEMode, projectPath: string): boolean => {
   const ideDir = path.join(os.homedir(), '.claude', 'ide');
   if (!fs.existsSync(ideDir)) return false;
   try {
@@ -2185,6 +2339,9 @@ const isVSCodeProjectOpen = (projectPath: string): boolean => {
         if (!content.pid || !content.workspaceFolders) continue;
         const hasFolder = content.workspaceFolders.some((f: string) => f === projectPath);
         if (!hasFolder) continue;
+        // The app's name. All but Cursor count as VS Code (Insiders, a fork).
+        const isCursor = /^cursor\b/i.test(content.ideName ?? '');
+        if (isCursor !== (ide === IDEMode.Cursor)) continue;
         // Verify PID is alive
         try { process.kill(content.pid, 0); return true; } catch { /* dead PID */ }
       } catch {}
@@ -2198,10 +2355,18 @@ const isVSCodeProjectOpen = (projectPath: string): boolean => {
  * Resolves when lock file with matching workspaceFolders + alive PID is found,
  * or after timeout (fallback).
  */
-const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, intervalMs = 250): Promise<void> => {
+const waitForVSCodeExtensionReady = (
+  ide: IDEMode,
+  projectPath: string,
+  timeoutMs = 5000,
+  intervalMs = 250,
+): Promise<void> => {
   return new Promise((resolve) => {
     // Quick check — maybe it's already ready
-    if (isVSCodeProjectOpen(projectPath)) { resolve(); return; }
+    if (isProjectOpenIn(ide, projectPath)) {
+      resolve();
+      return;
+    }
 
     // If IDE lock dir doesn't exist, lock file mechanism may not be available
     // Fall back to fixed 2s delay instead of waiting 8s
@@ -2213,7 +2378,10 @@ const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, inte
 
     const startTime = Date.now();
     const timer = setInterval(() => {
-      if (isVSCodeProjectOpen(projectPath) || Date.now() - startTime > timeoutMs) {
+      if (
+        isProjectOpenIn(ide, projectPath) ||
+        Date.now() - startTime > timeoutMs
+      ) {
         clearInterval(timer);
         resolve();
       }
@@ -2222,16 +2390,69 @@ const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, inte
 };
 
 /**
- * Open a Claude Code session in VS Code via URI handler.
+ * The IDE a process runs in, by the app it runs under; null when that is not
+ * known (`ps` did not answer, the process is gone) or is neither of the two
+ * whose links CodeV can open (a terminal, VS Code Insiders, a fork).
+ */
+const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
+  // As long as the running check waits (`readProcessesAsync`): without an
+  // answer nothing is opened, and `ps` is slow on a busy Mac.
+  // A listing of its own, as in `runningPidOf`: one already under way can be
+  // older than the process, and says nothing about it.
+  const ran = await runProcessListing(10_000);
+  const table = parseProcessTable(ran.error ? '' : ran.stdout);
+  const app = table.get(appAncestorPid(table, pid))?.comm ?? '';
+  // Finder names a second copy `Cursor 2.app`.
+  if (/\/Cursor( \d+)?\.app\//.test(app)) return IDEMode.Cursor;
+  if (/\/Visual Studio Code( \d+)?\.app\//.test(app)) return IDEMode.VSCode;
+  return null;
+};
+
+/**
+ * Show a running session in the IDE it runs in, also when Settings name the
+ * other one. The link resumes a session that the extension there does not
+ * run, so it would start a second process on the transcript in the wrong IDE,
+ * and for a session in the IDE's own terminal. Where nobody can say which IDE
+ * it is, nothing is opened: Settings are no answer to that.
+ */
+const showInItsIDE = async (
+  sessionId: string,
+  projectPath: string,
+  activePid?: number,
+  timing?: SwitchTiming,
+): Promise<void> => {
+  const pid = await processOf(sessionId, activePid);
+  const ide = pid ? await ideOfProcess(pid) : null;
+  const linked = !!ide && registrationOf(sessionId, pid)?.entrypoint === 'claude-vscode';
+  timing?.set({ tool: 'open', branch: linked ? 'deep-link' : null });
+  if (!ide) {
+    noteSwitchNotice(IDE_NOT_KNOWN_MESSAGE, { late: true });
+  } else if (linked) {
+    openSessionInVSCode(sessionId, projectPath, true, ide);
+  } else {
+    // In the IDE's own terminal: only its window.
+    const { execFile } = require('child_process');
+    execFile('open', ['-b', IDE_APPS[ide].bundleId, projectPath]);
+  }
+};
+
+/**
+ * Open a Claude Code session in VS Code, or in Cursor, via URI handler.
  * - Active sessions: instant switch via URI handler.
  * - Active + project open: focus window + URI handler (instant switch).
  * - Active + project not open: just open -b (let VS Code restore handle the session tab).
  * - Closed + project open: focus window + 500ms delay + URI handler.
  * - Closed + project not open: open -b + poll extension ready + 500ms delay + URI handler.
  */
-export const openSessionInVSCode = (sessionId: string, projectPath?: string, isActiveSession = false): void => {
+export const openSessionInVSCode = (
+  sessionId: string,
+  projectPath?: string,
+  isActiveSession = false,
+  ide = getCurrentIDEMode(),
+): void => {
   const { execFile } = require('child_process');
-  const uri = `vscode://anthropic.claude-code/open?session=${sessionId}`;
+  const { bundleId } = IDE_APPS[ide];
+  const uri = claudeTabLink(ide, sessionId);
 
   if (!projectPath) {
     execFile('open', [uri], (error: any) => {
@@ -2241,9 +2462,8 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
   }
 
   // Check if VS Code already has this project open (extension ready)
-  if (isVSCodeProjectOpen(projectPath)) {
+  if (isProjectOpenIn(ide, projectPath)) {
     // Focus the correct window, then URI handler after short delay
-    const bundleId = getCurrentIDEBundleId();
     execFile('open', ['-b', bundleId, projectPath], () => {
       setTimeout(() => {
         execFile('open', [uri]);
@@ -2253,7 +2473,6 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
   }
 
   // Project not open → need to open it
-  const bundleId = getCurrentIDEBundleId();
   execFile('open', ['-b', bundleId, projectPath], (error: any) => {
     if (error) {
       console.error('[openSessionInVSCode] failed to open project:', error);
@@ -2269,7 +2488,7 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
     // Closed session: poll for extension ready, then URI handler to resume
     // Extra 1.5s delay after extension ready to let VS Code finish restoring
     // session tabs (avoids duplicate if tab was restored by VS Code)
-    waitForVSCodeExtensionReady(projectPath).then(() => {
+    waitForVSCodeExtensionReady(ide, projectPath).then(() => {
       setTimeout(() => {
         execFile('open', [uri]);
       }, 1500);
@@ -2366,7 +2585,7 @@ export const openSessionInITerm2 = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // tty and title, in the order the pid's provenance calls for (see
@@ -2806,8 +3025,7 @@ export const loadSessionEnrichment = async (
           try {
             const parsed = JSON.parse(lastLine(recapOutput));
             // The line ends with a UI hint that is not part of the summary.
-            const text = String(parsed.content || '')
-              .replace(/\s*\(disable recaps in \/config\)\s*$/, '')
+            const text = withoutRecapHint(String(parsed.content || ''))
               .trim();
             if (text) {
               recaps.set(session.sessionId, {
@@ -3238,10 +3456,10 @@ const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
   const regs = readSessionRegistrations();
   // The shared rule (#175); when `ps` cannot answer, "the pid exists".
-  // Asked right before launching, so from a listing run now, not the shared
-  // one a window open may have run a moment ago.
+  // Asked right before launching, so from a listing begun now: neither the one
+  // a window open has run a moment ago nor one that is under way.
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
-    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+    readProcessesAsync(pids, undefined, { listing: runProcessListing }),
   );
   for (const reg of regs) {
     if (check) {
@@ -3435,7 +3653,7 @@ export const openSessionInGhostty = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive) {
     // tty and title in the order the pid's provenance calls for (see
@@ -3486,7 +3704,7 @@ export const openSessionInTerminalApp = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // Same two keys and the same provenance rule as the iTerm2 switch.
@@ -3517,6 +3735,44 @@ export const openSessionInTerminalApp = async (
   }
 };
 
+const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
+/** Every window's workspaces and surfaces, with title and tty (cmux-tree.ts). */
+const CMUX_TREE = 'tree --all 2>/dev/null';
+
+/** What a command gave. With an `error` (it failed, or was cut short) `out` is '', never a part of an answer. */
+interface CmuxAnswer {
+  out: string;
+  error: { killed?: unknown } | null;
+}
+
+const runForCmux = (command: string): Promise<CmuxAnswer> =>
+  new Promise((resolve) => {
+    execLine(
+      command,
+      // The limit the banner names (`noteSwitchKilled`).
+      { encoding: 'utf-8', timeout: scriptTimeoutS('cmux') * 1000, maxBuffer: 1024 * 1024 },
+      (error: any, out: string) =>
+        resolve({ out: error ? '' : out || '', error: error ?? null }),
+    );
+  });
+
+const askCmux = (args: string): Promise<CmuxAnswer> => runForCmux(`${CMUX_CLI} ${args}`);
+
+const activateCmux = (): Promise<CmuxAnswer> =>
+  runForCmux('osascript -e \'tell application "cmux" to activate\'');
+
+/**
+ * Go to a surface, and bring cmux forward once it has confirmed that. The
+ * first step that fails ends it, and its `error` is the answer.
+ */
+const showCmuxSurface = async ({ workspace, surface }: CmuxPlace): Promise<CmuxAnswer> => {
+  // select-workspace must come first — focus-panel only works on the active workspace
+  const selected = await askCmux(`select-workspace --workspace ${workspace}`);
+  if (selected.error) return selected;
+  const focused = await askCmux(`focus-panel --panel ${surface} --workspace ${workspace}`);
+  return focused.error ? focused : activateCmux();
+};
+
 /**
  * Open a Claude Code session in cmux.
  * Requires cmux socket mode set to 'automation' or 'allowAll'. When cmux
@@ -3524,8 +3780,6 @@ export const openSessionInTerminalApp = async (
  * never copies a resume command: that would be a second process on the
  * running session's transcript).
  */
-const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
-
 export const openSessionInCmux = async (
   sessionId: string,
   projectPath: string,
@@ -3535,124 +3789,40 @@ export const openSessionInCmux = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
-
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
-    // NOTE: cmux has AppleScript dictionary with terminal.workingDirectory and focus,
-    // but testing shows count windows returns 0 — AppleScript interface may be buggy.
-    // Using CLI (sidebar-state + tree) approach instead.
-    //
-    // Three-layer matching (same concept as iTerm2):
-    // Layer 1: Title matching — match /rename custom title against surface titles in tree output
-    // Layer 2: TTY matching — match process TTY against surface tty= field (requires cmux v0.63+)
-    // Layer 3: CWD fallback — sidebar-state cwd/focused_cwd, then project name in surface title
-    const execPromise = (cmd: string): Promise<string> =>
-      new Promise((resolve) => {
-        exec(cmd, { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 }, (_e: any, out: string) => resolve(out || ''));
-      });
-
-    const selectAndActivate = async (wsId: string, surfaceId?: string) => {
-      // select-workspace must come first — focus-panel only works on the active workspace
-      await execPromise(`${CMUX_CLI} select-workspace --workspace ${wsId}`);
-      if (surfaceId) {
-        await execPromise(`${CMUX_CLI} focus-panel --panel ${surfaceId} --workspace ${wsId}`);
-      }
-      exec('osascript -e \'tell application "cmux" to activate\'');
-    };
-
-    // cmux is driven through its CLI, not a script: the matching below runs
-    // in JS, so each layer names itself, and "exited" is the last awaited
-    // CLI call (the closing `activate` is fired and not waited for).
+    // Through cmux's CLI: it has an AppleScript dictionary too, but testing
+    // shows `count windows` returns 0. So the tab is looked up here, which
+    // names the branch itself, and "exited" is the end of the last command,
+    // which is the closing `activate` (until 1.0.105 the CLI call before it).
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', hasTitle: !!customTitle });
     timing?.spawned();
     (async () => {
-      // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
-      const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-      if (!treeOutput) {
+      const tree = await askCmux(CMUX_TREE);
+      if (tree.error?.killed) {
+        // Too slow, which says nothing about its settings.
+        noteSwitchKilled(tree.error, 'cmux');
+        return;
+      }
+      if (!tree.out) {
         // cmux did not answer (socket access denied, or not running). No
         // resume command: the session may still be running, and a second
         // process must not write its transcript. Say what to check instead.
         noteSwitchNotice(CMUX_NO_ANSWER_MESSAGE);
-        exec('osascript -e \'tell application "cmux" to activate\'');
+        activateCmux();
         return;
       }
-
-      // Parse tree into workspace→surface structure for precise matching
-      // (cmux-tree.ts: ids from the line start, tty only after the title).
-      const parsedTree = parseCmuxTree(treeOutput);
-
-      // Layer 1: Title matching (most precise for same-cwd + multi-tab)
-      if (customTitle) {
-        const titleLower = customTitle.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(titleLower)) {
-              console.log('[cmux] matched surface by title:', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'title' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      // Layer 2: TTY matching (precise, even without /rename — requires cmux v0.63+ with tty= in tree)
-      if (activePid) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${activePid} 2>/dev/null`)).trim();
-        if (ttyOutput) {
-          for (const ws of parsedTree) {
-            for (const surface of ws.surfaces) {
-              if (surface.tty && surface.tty.replace(/^\/dev\//, '') === ttyOutput.replace(/^\/dev\//, '')) {
-                console.log('[cmux] matched surface by TTY:', surface.surfaceId, 'in', ws.wsId, 'tty=', surface.tty);
-                timing?.set({ branch: 'tty' });
-                await selectAndActivate(ws.wsId, surface.surfaceId);
-                return;
-              }
-            }
-          }
-        }
-      }
-
-      // Layer 3a: CWD matching via sidebar-state (parallel)
-      const wsIds = parsedTree.map(w => w.wsId);
-      if (wsIds.length > 0) {
-        const cwdResults = await Promise.all(wsIds.map(async (wsId: string) => {
-          const state = await execPromise(`${CMUX_CLI} sidebar-state --workspace ${wsId} 2>/dev/null`);
-          const cwdMatch = state.match(/^cwd=(.+)$/m);
-          const focusedCwdMatch = state.match(/^focused_cwd=(.+)$/m);
-          return { wsId, cwd: cwdMatch?.[1], focusedCwd: focusedCwdMatch?.[1] };
-        }));
-
-        const cwdHit = cwdResults.find((r: any) => r.cwd === projectPath || r.focusedCwd === projectPath);
-        if (cwdHit) {
-          console.log('[cmux] matched workspace by cwd:', cwdHit.wsId);
-          timing?.set({ branch: 'cwd' });
-          await selectAndActivate(cwdHit.wsId);
-          return;
-        }
-      }
-
-      // Layer 3b: Project name fallback from parsed tree (surface title contains folder name)
-      const projectName = path.basename(projectPath);
-      if (projectName && projectName !== path.basename(os.homedir())) {
-        const projectNameLower = projectName.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(projectNameLower)) {
-              console.log('[cmux] matched by surface title (project name):', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'project-name' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      console.log('[cmux] no match found, activating cmux');
-      timing?.set({ branch: 'none' });
-      exec('osascript -e \'tell application "cmux" to activate\'');
+      const pid = await processOf(sessionId, activePid);
+      const tty = pid ? await ttyOf(pid) : null;
+      const at = findSessionSurface(tree.out, tty, customTitle);
+      const error = at && (await showCmuxSurface(at)).error;
+      console.log('[cmux] switch:', { tty, found: at, error });
+      timing?.set({ branch: !at ? 'none' : error ? null : at.by });
+      // Not found: nothing is brought forward, as in the other terminals.
+      if (!at) noteSwitchMissed('cmux', null);
+      else if (error?.killed) noteSwitchKilled(error, 'cmux');
+      else if (error) noteSwitchNotice(CMUX_NOT_SHOWN_MESSAGE);
     })().finally(() => timing?.exited());
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
@@ -3730,7 +3900,7 @@ export const hiddenResumeLine = (
  * (`cd <project> && <resume command> '<prompt>'`, the resume command from
  * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
  * a fresh private temp directory, and the terminal is given only
- * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `bash '<that file>'`. The script deletes its directory before it resumes.
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
@@ -3751,7 +3921,7 @@ const resumeWithPromptUnguarded = async (
     return {
       ok: false,
       via: 'unsupported',
-      message: 'Resuming with a message needs a terminal app; the session terminal setting is VS Code.',
+      message: `Resuming with a message needs a terminal app; the session terminal setting is ${launchTerminalLabel(terminalApp, getCurrentIDEMode())}.`,
     };
   }
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
@@ -3778,10 +3948,10 @@ const resumeWithPromptUnguarded = async (
   }
   fs.writeFileSync(
     file,
-    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    `#!/bin/bash\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
     { mode: 0o600 },
   );
-  const command = `sh ${shellQuote(file)}`;
+  const command = `bash ${shellQuote(file)}`;
   try {
     if (terminalApp === 'codev') {
       if (!runInCodev || !(await runInCodev(command))) {

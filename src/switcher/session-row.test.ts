@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PROGRAM_STATUS_SOURCE } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
+import { RowLoad } from '../session-load/RowLoad';
 import { parseQuery } from '../session-search';
 import { SessionRow } from './SessionRow';
+import { StopBadge } from '../usage-line/UsageLine';
 import { SessionRowBadges } from './SessionRowBadges';
 import type { SessionRowContext } from './session-row-context';
 import { SessionRowDot } from './SessionRowDot';
@@ -158,15 +160,19 @@ describe('SessionRowDot', () => {
   it('is still when the terminal is gone, whatever the hook last said', () => {
     const running = row({ isActive: true });
     const sessionStatuses = { s1: 'needs-attention' };
-    expect(dot(running, { sessionStatuses }).props.style.animation).toContain(
-      'statusBlink',
-    );
+    expect(dot(running, { sessionStatuses }).props['data-moves']).toBe('waiting');
     const gone = dot(running, {
       sessionStatuses,
       liveBySession: { s1: live({ terminalGone: true }) },
     });
-    expect(gone.props.style.animation).toBeUndefined();
+    expect(gone.props['data-moves']).toBeUndefined();
     expect(gone.props['data-tip']).toContain('its terminal is closed');
+  });
+
+  it('moves while it works or waits, and is another element once it is idle', () => {
+    const at = (status: string) => dot(row({ isActive: true }), { sessionStatuses: { s1: status } });
+    expect(['working', 'needs-attention', 'idle'].map((s) => at(s).props['data-moves'])).toEqual(['working', 'waiting', undefined]);
+    expect(new Set(['working', 'needs-attention', 'idle'].map((s) => at(s).key)).size).toBe(3);
   });
 });
 
@@ -225,6 +231,22 @@ describe('SessionRowBadges', () => {
     expect(shown({ liveOnlyActive: true, liveStats: true })).toBe(true);
     expect(shown({ liveOnlyActive: true, liveStats: false })).toBe(false);
     expect(shown({ liveOnlyActive: false, liveStats: true })).toBe(false);
+  });
+
+  it('shows what the session uses with all it started, and never another session’s figures', () => {
+    const load = (sessionId: string) => ({
+      pid: 7, sessionId, cpu: 243, rssKb: 2900 * 1024, processes: 9, adopted: 0, own: { cpu: 3, rssKb: 2048 },
+      programs: [{ name: 'vitest', processes: 8, cpu: 240, rssKb: 2600 * 1024 }],
+    });
+    const text = (sessionId: string) => {
+      const { tree } = badges(row({ isActive: true }), {
+        liveOnlyActive: true, liveStats: true, liveBySession: { s1: live() }, loadByPid: new Map([[7, load(sessionId)]]),
+      });
+      return { load: elementsOf(tree).some((e) => e.type === RowLoad), own: textOf(tree).includes('2MB') };
+    };
+    expect(text('s1')).toEqual({ load: true, own: false });
+    // The number of the process that ended is another session's now, and this list is older than the figures.
+    expect(text('s2')).toEqual({ load: false, own: true });
   });
 
   it('warns about an unregistered process even with stats off', () => {
@@ -361,5 +383,15 @@ describe('SessionRowReply', () => {
     expect(textOf(reply(over, row({ __listMember: recap } as any)))).toContain(
       'where we are',
     );
+  });
+
+  it('stopped by a usage limit: a mark, until it works again; not in "Waiting for you"', () => {
+    const stop = { text: "You've hit your weekly limit", at: 1_000_000, resetAt: null as number | null };
+    const marked = (over: Record<string, unknown>, status?: string, second = 0) =>
+      elementsOf(SessionRowBadges({ index: 0, session: row(over), rowContext: ctx({ limitStops: { s1: stop }, statusEntries: status ? { s1: { status, timestamp: second } } : {} }) })).some((e) => e.type === StopBadge);
+    // No hook fires at a limit, so the file still says what was before it.
+    expect([marked({}), marked({}, 'working', 990), marked({}, 'needs-attention', 1010), marked({}, 'idle', 1010)]).toEqual([true, true, true, true]);
+    expect(marked({}, 'working', 1010)).toBe(false);
+    expect(marked({ sessionId: 's2' })).toBe(false);
   });
 });

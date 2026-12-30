@@ -6,7 +6,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
+import { CliDeps, runArchiveCli, runSessionCli, startAccount } from './codev-session';
 import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 import { AgentsResult } from './waiting';
@@ -181,6 +181,16 @@ describe('codev session resume', () => {
     }
   });
 
+  it('load, pause and unpause run elsewhere, but their help is printed here', () => {
+    for (const cmd of ['load', 'pause', 'unpause']) {
+      for (const flag of ['--help', '-h']) {
+        const r = run(cmd, flag);
+        expect(r.code).toBe(0);
+        expect(r.out.join('\n')).toContain(`codev session ${cmd}`);
+      }
+    }
+  });
+
   it('keeps even its help off stdout', () => {
     const r = run('resume', '--help');
     expect([r.code, r.out]).toEqual([0, []]);
@@ -200,7 +210,7 @@ describe('codev session resume, run by the codev() shell function', () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      '#!/bin/sh\necho "CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-<unset>} PWD=$PWD ARGS=$*"\n',
+      '#!/bin/bash\necho "CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-<unset>} PWD=$PWD ARGS=$*"\n',
       { mode: 0o755 },
     );
     // Stands in for the app binary: hands back what the real CLI printed.
@@ -209,7 +219,7 @@ describe('codev session resume, run by the codev() shell function', () => {
     fs.writeFileSync(
       appExec,
       [
-        '#!/bin/sh',
+        '#!/bin/bash',
         'cli=$(basename "$1"); shift',
         '[ "$cli $1" = "codev-session.js resume" ] && cat "$RESUME_FILE"',
       ].join('\n') + '\n',
@@ -584,6 +594,26 @@ describe('live sessions and last activity', () => {
     expect(listed().every((r) => r.live === false)).toBe(true);
   });
 
+  it('lists and shows a running session whose file has no procStart and that no history has', () => {
+    // A `claude --bg` session in a process that had waited 40 minutes as a spare.
+    const over = { kind: 'bg', name: 'night build', procStart: undefined, startedAt: 1793527200000 + 40 * 60_000 };
+    register(work, 703, ID_E, over);
+    const dir = path.join(work.dir, 'projects', transcriptSlug(app));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${ID_E}.jsonl`),
+      JSON.stringify({ type: 'custom-title', customTitle: 'night build', sessionId: ID_E }) + '\n',
+    );
+    live(ps(703));
+    expect(listed('--live')).toMatchObject([{ sessionId: ID_E, live: true, pid: 703, account: 'work' }]);
+    for (const query of ['night build', ID_E]) {
+      expect(JSON.parse(run('show', query).stdout).sessions[0]).toMatchObject({ sessionId: ID_E, live: true });
+    }
+    // The pid belongs to a later process: a leftover file.
+    live(ps(703, 'Sun Nov 1 11:00:00 2026'));
+    expect(listed('--live')).toEqual([]);
+  });
+
   it('--live / --not-live filter on it, and --live lists a running session history has never seen', () => {
     register(main, 700, ID_A);
     // ID_E: running, never prompted — in no history.jsonl. Its transcript
@@ -611,6 +641,44 @@ describe('live sessions and last activity', () => {
     // …and show finds it by its title.
     expect(JSON.parse(run('show', 'fresh branch').stdout).sessions[0].sessionId).toBe(ID_E);
     expect(run('list', '--live', '--not-live').code).toBe(2);
+  });
+
+  it('an ended background session is listed, found by title and resumed; a running one is there once', () => {
+    // ID_E: a `claude --bg` session — in no history.jsonl, known from its job.
+    const job = path.join(work.dir, 'jobs', ID_E.slice(0, 8));
+    fs.mkdirSync(job, { recursive: true });
+    fs.writeFileSync(
+      path.join(job, 'state.json'),
+      JSON.stringify({ template: 'bg', state: 'done', sessionId: ID_E, resumeSessionId: ID_E, cwd: api, intent: 'draw it' }),
+    );
+    const dir = path.join(work.dir, 'projects', transcriptSlug(api));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${ID_E}.jsonl`),
+      [
+        JSON.stringify({ type: 'user', message: { role: 'user', content: 'draw it' }, timestamp: '2030-01-01T10:00:00.000Z', cwd: api, sessionId: ID_E }),
+        JSON.stringify({ type: 'custom-title', customTitle: 'picture book', sessionId: ID_E }),
+      ].join('\n') + '\n',
+    );
+    // Newest by what it last did; its last prompt's time is not known.
+    expect(idsOf(run('list').stdout)[0]).toBe(ID_E);
+    expect(listed('--not-live')[0]).toMatchObject({
+      title: 'picture book',
+      account: 'work',
+      projectPath: api,
+      live: false,
+      lastActive: null,
+      lastActivity: '2030-01-01T10:00:00.000Z',
+      firstPrompt: 'draw it',
+    });
+    expect(run('list', '--live').stdout).not.toContain(ID_E);
+    expect(run('resume', 'picture book').out).toEqual([
+      `cd '${api}' && CLAUDE_CONFIG_DIR='${work.dir}' command claude --resume ${ID_E}`,
+    ]);
+    register(work, 703, ID_E, { cwd: api, name: 'picture book', updatedAt: 5000, status: 'idle' });
+    live(ps(703));
+    expect(idsOf(run('list').stdout).filter((id) => id === ID_E)).toHaveLength(1);
+    expect(listed('--live')).toHaveLength(1);
   });
 
   it('lastActivity is the last timestamped transcript record; lastActive stays the last prompt', () => {
@@ -1179,7 +1247,7 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     const log = path.join(tmp, 'claude-args.txt');
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      `#!/bin/sh\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
+      `#!/bin/bash\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
       { mode: 0o755 },
     );
     const prompt = `it's "done"? $(echo no) \`no\` ; next`;
@@ -1566,5 +1634,24 @@ describe('codev session waiting', () => {
     }
     for (const a of [main, work]) fs.rmSync(path.join(a.dir, 'sessions'), { recursive: true });
     expect(waiting('--pretty')).toMatchObject({ code: 0, stdout: 'No session is waiting for you' });
+  });
+});
+
+describe('startAccount', () => {
+  const account = (label: string, isAnchor: boolean) => ({
+    label, dir: `/h/${label}`, configDirEnv: isAnchor ? null : `/h/${label}`, isAnchor, shareMemoryWithAnchor: false,
+  });
+  const both = [account('main', true), account('work', false)];
+  const of = (env: Record<string, string>) => startAccount(both, env, () => 'work');
+
+  it("the calling session's account; in a plain terminal the default one", () => {
+    expect(of({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/h/work' })).toBe('work');
+    // The anchor's sessions have the variable unset: that is no "default account".
+    expect(of({ CLAUDECODE: '1' })).toBe('main');
+    expect(of({})).toBe('work');
+  });
+
+  it('a folder CodeV does not know is no account at all, never the default', () => {
+    expect(of({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/h/else' })).toBeUndefined();
   });
 });

@@ -8,6 +8,8 @@ import type { LiveSession } from './live-sessions';
 import {
   appleScriptText,
   bracketedPaste,
+  pasteParts,
+  runsElsewhere,
   buildGhosttyEnterScript,
   buildGhosttyPasteScript,
   buildITerm2EnterScript,
@@ -17,9 +19,11 @@ import {
   clearLeftovers,
   codevPtyAccess,
   deliverReply,
+  isConfirmKey,
   isIdleBacked,
   planLiveReply,
   previewReply,
+  ProcessSays,
   ReplyDeps,
 } from './session-reply';
 
@@ -63,6 +67,88 @@ describe('checkReplyText', () => {
     expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
     expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
     expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('runsElsewhere', () => {
+  const run = (accountLabel?: string) => ({ pid: 1, accountLabel }) as any;
+
+  it('names the other account only when the target means its own, and nobody runs it there', () => {
+    const target = { accountLabel: 'main', exactAccount: true };
+    expect(runsElsewhere([run('side')], target)).toBe('side');
+    expect(runsElsewhere([run('side'), run('main')], target)).toBeNull();
+    expect(runsElsewhere([run(undefined)], target)).toBeNull();
+    expect(runsElsewhere([], target)).toBeNull();
+    // An old row of a session that has moved: the process counts.
+    expect(runsElsewhere([run('side')], { accountLabel: 'main' })).toBeNull();
+    expect(runsElsewhere([run('side')], { exactAccount: true })).toBeNull();
+  });
+});
+
+describe('pasteParts', () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. "point ${i + 1}" fine`).join('\n');
+  const LOG = ['12:00 connect to db-1', '12:01 refused', '12:02 retry in 5 s', '12:07 refused', '12:12 gave up'].join('\n');
+
+  it('is one paste when nobody says where the text comes from', () => {
+    expect(pasteParts(list(15))).toEqual([list(15)]);
+    expect(pasteParts('')).toEqual([]);
+  });
+
+  it('keeps typed text below what Claude Code marks as pasted, and loses nothing', () => {
+    expect(pasteParts('one\ntwo', [])).toEqual(['one\ntwo']);
+    expect(pasteParts('one\ntwo\nthree', [])).toEqual(['one\ntwo\n', 'three']);
+    for (const text of [list(15), `\n\n\n${list(4)}\n\n`, '這一句話比較長。'.repeat(200), 'z '.repeat(700), '  if (a) {\n\trun();\n  }\n']) {
+      const parts = pasteParts(text, []);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) {
+        expect(part.split('\n').length - 1).toBeLessThanOrEqual(2);
+        expect(part.length).toBeLessThanOrEqual(400);
+      }
+    }
+  });
+
+  it('leaves what came in at once in one paste, and takes the words around it apart', () => {
+    const text = `look at this:\n${LOG}\n${list(4)}`;
+    const from = text.indexOf(LOG);
+    expect(pasteParts(text, [[from, from + LOG.length]])).toEqual(['look at this:\n', LOG, '\n1. "point 1" fine\n', '2. "point 2" fine\n3. "point 3" fine\n', '4. "point 4" fine']);
+    const twice = `${LOG}\n\nand again\n${LOG}`;
+    expect(pasteParts(twice, [[0, LOG.length], [twice.length - LOG.length, twice.length]])).toEqual([LOG, '\n\n', 'and again\n', LOG]);
+  });
+
+  it('is one paste when what is said about the text does not fit it', () => {
+    for (const foreign of [[[0, 999]], [[5, 5]], [[-1, 4]], [[4, 2]], [[3, 9], [6, 12]], [[6, 9], [0, 3]]] as [number, number][][]) {
+      expect(pasteParts(list(4), foreign)).toEqual([list(4)]);
+    }
+  });
+
+  it('never pastes the path of a picture whole: Claude Code would take it for a dropped file, and lose the Enter', () => {
+    expect(pasteParts('Image: /a/b.png look', [])).toEqual(['Image: /a/b.pn', 'g look']);
+    expect(pasteParts('see\n/a/b.JPEG\n"/a/c.webp"', [])).toEqual(['see\n/a/b.JPE', 'G\n"/a/c.web', 'p"']);
+    // Not a path's end: nothing to cut.
+    expect(pasteParts('the .png files, a.pngx and .giff', [])).toEqual(['the .pn', 'g files, a.pngx and .giff']);
+    const path = '/Users/me/Desktop/a shot.png';
+    for (let n = 0; n <= 820; n++) {
+      const text = `${'x'.repeat(n)}\n${path}\nImage: ${path} `;
+      const parts = pasteParts(text, []);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) expect(part).not.toMatch(/\.png["']?(?:\s|$)/);
+    }
+  });
+
+  it('never cuts a character in half', () => {
+    const parts = pasteParts(`x${'😀'.repeat(500)}`, []);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+  });
+
+  it('is one paste for a text nobody typed', () => {
+    expect(pasteParts(list(300), [])).toEqual([list(300)]);
+  });
+
+  it('is one write for a terminal that takes bytes, and one command each for Ghostty', () => {
+    expect(bracketedPaste('a\nb\nc', [])).toBe('\x1b[200~a\nb\n\x1b[201~\x1b[200~c\x1b[201~');
+    const script = buildGhosttyPasteScript('ttys001', 'a\nb\nc', []);
+    expect(script).toContain('input text ("a" & (character id 10) & "b" & (character id 10)) to term\n          input text ("c") to term\n          return "pasted"');
   });
 });
 
@@ -560,6 +646,22 @@ describe('deliverReply', () => {
     expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
   });
 
+  it('Ghostty: a longer text goes in by several commands, and a failure between them makes the next reply ask', async () => {
+    let answer: () => Promise<string> = async () => {
+      throw new Error('timed out');
+    };
+    const deps = fakeDeps({ terminalOf: async () => 'ghostty', osascript: async (s) => (s.includes('input text') ? answer() : 'sent') });
+    const long = 'one\ntwo\nthree\nfour';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+    clearLeftovers();
+    // No such tab: nothing was pasted, and nothing is left.
+    answer = async () => 'not found';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ via: 'not-found' });
+    answer = async () => 'pasted';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: true });
+  });
+
   it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {
     const deps = fakeDeps({
       terminalOf: async () => 'rex',
@@ -618,9 +720,138 @@ describe('deliverReply', () => {
   it('sends nothing to a busy session until confirmed', async () => {
     const deps = fakeDeps({ statusOf: async () => ({ status: 'needs-attention', timestamp: 1_000_000 }) });
     const first = await deliverReply({ sessionId: SID }, 'yes', deps);
-    expect(first).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(first).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention+at-1000000000' });
+    expect(isConfirmKey(first.confirmKey)).toBe(true);
     expect(deps.calls).toEqual([]);
     expect(await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps)).toMatchObject({ ok: true });
+  });
+
+  it('a yes for one prompt does not answer the next', async () => {
+    let since = 1_000_000;
+    const deps = fakeDeps({ statusOf: async () => ({ status: 'needs-attention', timestamp: since }) });
+    const first = await deliverReply({ sessionId: SID }, 'yes', deps);
+    since += 7;
+    const second = await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps);
+    expect(second).toMatchObject({ ok: false, via: 'confirm-busy', message: expect.stringMatching(/changed since you confirmed.*permission prompt/) });
+    expect(second.confirmKey).not.toBe(first.confirmKey);
+    expect(deps.calls).toEqual([]);
+  });
+
+  const says = (...seq: Partial<ProcessSays>[]): Partial<ReplyDeps> => {
+    let n = 0;
+    return { registrationOf: async () => ({ sessionId: SID, status: 'idle', ...seq[Math.min(n++, seq.length - 1)] }) };
+  };
+
+  it('believes the process about a dialog that the hook does not know', async () => {
+    for (const status of ['working', 'idle'] as const) {
+      const deps = fakeDeps({ statusOf: async () => ({ status, timestamp: 1_000_000 }), ...says({ status: 'waiting', statusUpdatedAt: 42 }) });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'working' }, 'hi', deps)).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention+at-42' });
+      expect(deps.calls).toEqual([]);
+    }
+    // Its other words change nothing: the hook knows more about a turn.
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(says({ status: 'busy' })))).toMatchObject({ ok: true });
+    // An older Claude Code gives no time: the hook's.
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(says({ status: 'waiting' })))).toMatchObject({ confirmKey: 'needs-attention+at-1000000000' });
+    // No answer, or none at all: as before.
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ registrationOf: async () => null }))).toMatchObject({ ok: true });
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ registrationOf: async () => Promise.reject(new Error('x')) }))).toMatchObject({ ok: true });
+  });
+
+  it('asks before it follows an id into another account that has a session of its own', async () => {
+    const theirs = { liveProcesses: async () => [proc({ accountLabel: 'side' })] };
+    const target = { sessionId: SID, accountLabel: 'main' };
+    const own = { ownTranscript: async () => true };
+    const deps = fakeDeps({ ...theirs, ...own });
+    const asked = await deliverReply(target, 'hi', deps);
+    expect(asked).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'to-side', message: expect.stringMatching(/account “side”.*Send anyway\?/) });
+    expect(isConfirmKey(asked.confirmKey)).toBe(true);
+    expect(deps.calls).toEqual([]);
+    expect(await previewReply(target, 'hi', deps)).toEqual(asked);
+    expect(await deliverReply({ ...target, confirmBusy: 'to-side' }, 'hi', deps)).toMatchObject({ ok: true });
+    // Together with a state it is one question, and one yes.
+    const busy = fakeDeps({ ...theirs, ...own, ...statuses('working') });
+    const both = await deliverReply(target, 'hi', busy);
+    expect(both.confirmKey).toBe('working+to-side');
+    expect(await deliverReply({ ...target, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({ ok: false });
+    expect(await deliverReply({ ...target, confirmBusy: both.confirmKey }, 'hi', busy)).toMatchObject({ ok: true });
+    // A session that has moved, the account's own, and one that nobody can tell: as before.
+    for (const over of [{ ...theirs, ownTranscript: async () => false }, theirs, { ...own, liveProcesses: async () => [proc({ accountLabel: 'main' })] }, { ...own, liveProcesses: async () => [proc()] }]) {
+      expect(await deliverReply(target, 'hi', fakeDeps(over))).toMatchObject({ ok: true });
+    }
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ ...theirs, ...own }))).toMatchObject({ ok: true });
+    // No answer is not a no.
+    expect(await deliverReply(target, 'hi', fakeDeps({ ...theirs, ownTranscript: async () => Promise.reject(new Error('x')) }))).toMatchObject({ confirmKey: 'to-side' });
+    // In the background the text would go by the id alone: never, whatever was confirmed.
+    const handed: string[] = [];
+    const bg = fakeDeps({ ...own, liveProcesses: async () => [proc({ accountLabel: 'side', background: true })], sendToBackground: async () => { handed.push('x'); return { kind: 'sent', afterMs: 1 }; } });
+    expect(await deliverReply({ ...target, confirmBusy: 'to-side' }, 'hi', bg)).toMatchObject({ ok: false, via: 'other-account', message: expect.stringMatching(/its own row/) });
+    expect(handed).toEqual([]);
+  });
+
+  it('a dialog that opens between the paste and the Enter stops the Enter', async () => {
+    for (const { over, split } of ways) {
+      if (!split) continue; // one write: there is no moment between the two
+      const deps = fakeDeps({ ...over, ...says({}, {}, { status: 'waiting', statusUpdatedAt: 42 }) });
+      const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+      expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+      expect(writes(deps.calls)).toHaveLength(1);
+    }
+  });
+
+  it('asks when the process could be read before and cannot now', async () => {
+    for (const { over, split } of ways) {
+      let n = 0;
+      const until = (looks: number) => fakeDeps({ ...over, registrationOf: async () => (n++ < looks ? { sessionId: SID, status: 'idle' } : null) });
+      const before = until(1);
+      expect(await deliverReply({ sessionId: SID }, 'hi', before)).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'unknown' });
+      expect(writes(before.calls)).toEqual([]);
+      n = 0;
+      if (split) expect(await deliverReply({ sessionId: SID }, 'hi', until(2))).toMatchObject({ ok: false, via: 'pasted-not-sent' });
+    }
+  });
+
+  it('a prompt that the hook knows counts, also when the process cannot be read any more', async () => {
+    for (const { over, split } of ways) {
+      if (!split) continue;
+      let looks = 0;
+      const deps = fakeDeps({
+        ...over,
+        ...statuses('unknown', 'unknown', 'needs-attention'),
+        registrationOf: async () => (looks++ < 2 ? { sessionId: SID, status: 'busy' } : null),
+      });
+      // "Unknown" was confirmed; the prompt that opened after the paste was not.
+      const r = await deliverReply({ sessionId: SID, confirmBusy: 'unknown' }, 'hi', deps);
+      expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/waits for an answer/) });
+      expect(writes(deps.calls)).toHaveLength(1);
+    }
+  });
+
+  it('asks the process that gets the text, not another one with the same id', async () => {
+    const asked: number[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [proc({ pid: 77, tty: null }), proc()],
+      registrationOf: async (p) => {
+        asked.push(p.pid);
+        return { sessionId: SID, status: p.pid === 77 ? 'waiting' : 'idle' };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true });
+    expect([...new Set(asked)]).toEqual([4242]);
+  });
+
+  it('sends nothing to a tab that has gone on to another session', async () => {
+    const other = { sessionId: '11111111-2222-4333-8444-555555555555' };
+    for (const { over, split } of ways) {
+      const gone = fakeDeps({ ...over, ...says(other) });
+      expect(await deliverReply({ sessionId: SID }, 'hi', gone)).toMatchObject({ ok: false, via: 'other-session', message: expect.stringMatching(/nothing was sent/) });
+      expect(gone.calls).toEqual([]);
+      const between = fakeDeps({ ...over, ...says({}, other) });
+      expect(await deliverReply({ sessionId: SID }, 'hi', between)).toMatchObject({ ok: false, via: 'other-session' });
+      expect(writes(between.calls)).toEqual([]);
+      if (!split) continue;
+      const late = fakeDeps({ ...over, ...says({}, {}, other) });
+      expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/another session/) });
+    }
   });
 
   // Each way of typing: the deps that select it, whether a call is a write,
@@ -656,7 +887,7 @@ describe('deliverReply', () => {
       for (const status of ['working', 'needs-attention', 'unknown']) {
         const busy = fakeDeps({ ...over, ...statuses(status) });
         const preview = await previewReply({ sessionId: SID }, 'hi', busy);
-        expect(preview).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: status });
+        expect(preview).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: status === 'needs-attention' ? 'needs-attention+at-1000000000' : status });
         expect(busy.calls).toEqual([]);
         expect(await deliverReply({ sessionId: SID }, 'hi', busy)).toEqual(preview);
       }
@@ -750,7 +981,7 @@ describe('deliverReply', () => {
       expect(r).toMatchObject({
         ok: false,
         via: 'confirm-busy',
-        confirmKey: 'needs-attention',
+        confirmKey: 'needs-attention+at-1000000000',
         message: expect.stringMatching(/changed just before sending.*permission prompt/),
       });
       expect(writes(idle.calls)).toEqual([]);
@@ -758,7 +989,7 @@ describe('deliverReply', () => {
       const busy = fakeDeps({ ...over, ...statuses('working', 'needs-attention') });
       expect(await deliverReply({ sessionId: SID, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({
         via: 'confirm-busy',
-        confirmKey: 'needs-attention',
+        confirmKey: 'needs-attention+at-1000000000',
       });
       expect(writes(busy.calls)).toEqual([]);
     }
@@ -817,7 +1048,7 @@ describe('deliverReply', () => {
   it('a state that was confirmed, or became idle, does not stop the send', async () => {
     for (const { over, split } of ways) {
       for (const [seq, target] of [
-        [['needs-attention'], { confirmBusy: 'needs-attention' }],
+        [['needs-attention'], { confirmBusy: 'needs-attention+at-1000000000' }],
         [['working', 'working', 'idle'], { confirmBusy: 'working' }],
         [['working', 'idle'], { confirmBusy: 'working' }],
         [['working', 'idle'], { confirmBusy: 'working+command', confirmCommands: true }],
@@ -858,7 +1089,7 @@ describe('deliverReply', () => {
     expect(await deliverReply({ sessionId: SID.replace('0f4c', 'aaaa') }, 'hi', other)).toMatchObject({ ok: true });
     open();
     expect(await first).toMatchObject({ ok: true });
-    expect(await second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(await second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention+at-1000000000' });
     expect(log).toEqual(['look', 'paste', 'enter', 'look']);
   });
 
@@ -872,8 +1103,9 @@ describe('deliverReply', () => {
       deliverReply({ sessionId: SID }, 'one', bad),
       deliverReply({ sessionId: SID }, 'two', fakeDeps()),
     ]);
-    expect(a).toMatchObject({ ok: false, via: 'error' });
-    expect(b).toMatchObject({ ok: true });
+    // A script that was stopped may have typed the text: said, and the next one asks.
+    expect(a).toMatchObject({ ok: false, via: 'error', maybeDelivered: true, message: expect.stringMatching(/may have arrived/) });
+    expect(b).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
   });
 
   it('never writes to a Term tab that was respawned or closed after it was looked up', async () => {

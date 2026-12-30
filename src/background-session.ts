@@ -117,8 +117,11 @@ export interface ViewerNotShown {
  * a second on a quiet machine, over ten on one short of memory.
  */
 export const VIEWER_OPEN_MS = 30_000;
-/** Longer than any look at the running processes takes. */
-export const SEEN_MS = 5_000;
+/**
+ * Longer than a look at the running processes may take (`readProcessesAsync`:
+ * 10 s): one that began before the launch must still find the claim.
+ */
+export const SEEN_MS = 12_000;
 
 /**
  * Never two viewers from a double click: the first open of a session claims
@@ -158,11 +161,15 @@ export class ViewerOpenGuard {
 
   /**
    * Its process was seen: a claim is needed only by a caller that looked
-   * before that, so it ends soon and not at once. Never before its launch does.
+   * before that, so it ends soon and not at once. Never before its launch does;
+   * and later sightings do not make it longer, or a session that is quit and
+   * opened again at once would be refused.
    */
   seen(sessionId: string): void {
     if (this.at.get(sessionId) === null) this.early.add(sessionId);
-    else if (this.at.has(sessionId)) this.at.set(sessionId, this.now() - this.holdMs + SEEN_MS);
+    else if (this.at.has(sessionId)) {
+      this.at.set(sessionId, Math.min(this.at.get(sessionId) as number, this.now() - this.holdMs + SEEN_MS));
+    }
   }
 
   release(sessionId: string): void {

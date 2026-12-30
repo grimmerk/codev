@@ -49,6 +49,8 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+const recap = (content: string) => ({ type: 'system', subtype: 'away_summary', isSidechain: false, timestamp: AT, content });
+
 const end = (...records: object[]) => {
   const file = path.join(dir, 't.jsonl');
   fs.writeFileSync(
@@ -57,6 +59,18 @@ const end = (...records: object[]) => {
   );
   return readTurnEnd(file);
 };
+
+describe('the recap after the last turn', () => {
+  it('comes with the end, without Claude Code\'s hint; one from before the last turn does not', () => {
+    const now = recap('Two files are converted. Next: you decide on the third. (turn off recaps in /config)');
+    expect(end(typed('go'), said('Done.'), now)).toMatchObject({ kind: 'text', text: 'Done.', recap: 'Two files are converted. Next: you decide on the third.' });
+    expect(end(recap('Old news.'), typed('go'), said('Done.'))).not.toHaveProperty('recap');
+    // Two of them: the newer one.
+    expect(end(said('Done.'), recap('First.'), recap('Second.'))?.recap).toBe('Second.');
+    // A prompt after it: somebody was there.
+    expect(end(said('Done.'), now, typed('thanks'))).toMatchObject({ kind: 'open' });
+  });
+});
 
 describe('readTurnEnd', () => {
   it('the last message, all of it and nothing before it', () => {
@@ -240,6 +254,28 @@ describe('createEarlierTextsVisitor', () => {
     ]) {
       expect(run(says('1', 'asked?'), peer, says('2', 'last'))).toEqual([]);
     }
+  });
+
+  it('since the user wrote: the last text too, and past other sessions, marking what came before them', () => {
+    const v = createEarlierTextsVisitor(true);
+    const peer = { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'done' } };
+    const queued = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer' }, prompt: 'done' } };
+    const human = starts('human', 'human');
+    const records = [says('0', 'before'), human, says('1', 'first?'), peer, says('2', 'second?'), task, queued, says('3', 'last')];
+    for (const r of [...records].reverse()) if (v.visit(JSON.stringify(r))) break;
+    expect(v.result().map((e) => [e.text, !!e.peerSince])).toEqual([['last', false], ['second?', true], ['first?', true]]);
+  });
+
+  it('since the user wrote: a compaction in between is nobody writing', () => {
+    const summary = { type: 'user', isCompactSummary: true, message: { content: 'so far' } };
+    const human = starts('human', 'human');
+    const read = (sinceUser: boolean) => {
+      const v = createEarlierTextsVisitor(sinceUser);
+      for (const r of [says('0', 'before'), human, says('1', 'asked?'), summary, says('2', 'last')].reverse()) if (v.visit(JSON.stringify(r))) break;
+      return v.result().map((e) => e.text);
+    };
+    expect(read(true)).toEqual(['last', 'asked?']);
+    expect(read(false)).toEqual([]);
   });
 
   it('neither does it past what the person typed while a turn ran', () => {

@@ -3,10 +3,12 @@ import { PassThrough } from 'stream';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CODEX_LINE_LIMIT,
   CommandRun,
   handleMessage,
   MCP_TOOLS,
   McpDeps,
+  mcpInstructions,
   resolveCaller,
   sandboxFromMeta,
   serveLines,
@@ -112,6 +114,79 @@ describe('JSON-RPC', () => {
   it('a tool that throws becomes an isError result, not a dead server', async () => {
     const r = await handleMessage(call('sessions', {}), deps({ sessions: () => { throw new Error('boom'); } }));
     expect(resultOf(r)).toMatchObject({ isError: true, content: [{ text: 'codev: boom' }] });
+  });
+});
+
+describe('what Codex shows of the instructions: the first line, 250 characters', () => {
+  const seen = (text: string) => [...text.split('\n')[0].trim()];
+  const instructionsOf = async (over: Partial<McpDeps>) => {
+    const r = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, deps(over));
+    return (r as { result: { instructions: string } }).result.instructions;
+  };
+  const NOTES = '~/.claude/projects/-Users-someone-git-game-engine/memory/MEMORY.md';
+
+  it('says how to answer, whole', async () => {
+    const line = seen(await instructionsOf({}));
+    expect(line.length).toBeLessThanOrEqual(CODEX_LINE_LIMIT);
+    expect(line.join('')).toMatch(/\[codev message from .*`send`.*reply-to, unless it says no reply needed\.$/);
+  });
+
+  it('with notes: how to answer and the path, both whole', async () => {
+    const line = seen(await instructionsOf({ claudeNotes: () => NOTES }));
+    expect(line.length).toBeLessThanOrEqual(CODEX_LINE_LIMIT);
+    expect(line.join('')).toContain('unless it says no reply needed.');
+    expect(line.join('')).toContain(`read ${NOTES} (`);
+    expect(line.join('')).toMatch(/not orders\)\.$/);
+  });
+
+  it('a path that does not fit is left to whoami, which gives it', async () => {
+    const long = `~/.claude/projects/-Users-someone-${'deep-'.repeat(20)}repo/memory/MEMORY.md`;
+    const line = seen(mcpInstructions(long));
+    expect(line.length).toBeLessThanOrEqual(CODEX_LINE_LIMIT);
+    expect(line.join('')).toContain('call `whoami` and read the file claudeNotes');
+    const w = await handleMessage(
+      call('whoami', {}, codexMeta(ID_A)),
+      deps({ env: { CODEV_CODEX_HOME: '/h/main' }, claudeNotes: () => long }),
+    );
+    expect(resultOf(w).structuredContent?.claudeNotes).toBe(long);
+  });
+
+  it('notes that cannot be read do not stop the server', async () => {
+    const text = await instructionsOf({ claudeNotes: () => { throw new Error('boom'); } });
+    expect(text).toBe(mcpInstructions());
+  });
+});
+
+describe('the footer', () => {
+  const ask = (method: string, over: Partial<McpDeps>, params: Record<string, unknown> = {}) =>
+    handleMessage({ jsonrpc: '2.0', id: 1, method, params }, deps(over)) as Promise<any>;
+  const on = { footer: { account: 'work', onState: () => undefined }, env: { CODEV_CODEX_HOME: '/h/work' } };
+
+  it('off: no resources, and no entry for /statusline', async () => {
+    expect((await ask('initialize', {})).result.capabilities).toEqual({ tools: { listChanged: false } });
+    expect(JSON.stringify((await ask('tools/list', {})).result)).not.toContain('statusline');
+    expect((await ask('resources/read', {}, { uri: 'ui://codev/footer' })).error.code).toBe(-32601);
+  });
+
+  it('on: the same four tools, one of them with the entry, and the footer of the thread in the request', async () => {
+    expect((await ask('initialize', on)).result.capabilities.resources).toEqual({});
+    const { tools } = (await ask('tools/list', on)).result;
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(['send', 'sessions', 'threads', 'whoami']);
+    expect(tools.filter((t: { _meta?: unknown }) => t._meta)).toEqual([
+      expect.objectContaining({ name: 'whoami', _meta: { 'openai/ui': { entrypoints: [{ type: 'statusline', resourceUri: 'ui://codev/footer' }] } } }),
+    ]);
+    const state = { thread: { id: ID_A, name: 'invoice parser' } };
+    const { contents } = (await ask('resources/read', on, { uri: 'ui://codev/footer', _meta: { 'com.openai/codex-statusline-state': state } })).result;
+    expect(contents).toHaveLength(1);
+    expect(contents[0]).toMatchObject({ uri: 'ui://codev/footer', mimeType: 'application/json' });
+    expect(contents[0].text).toContain('invoice parser');
+    expect(contents[0].text).toContain('"work"');
+    expect((await ask('resources/read', on, { uri: 'ui://other' })).error.code).toBe(-32602);
+  });
+
+  it('limits that cannot be kept do not take the footer away; a snapshot without anything gives one too', async () => {
+    const broken = { ...on, footer: { account: 'work', onState: () => { throw new Error('disk full'); } } };
+    expect((await ask('resources/read', broken, { uri: 'ui://codev/footer' })).result.contents[0].text).toContain('"work"');
   });
 });
 

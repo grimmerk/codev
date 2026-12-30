@@ -1,10 +1,11 @@
 /**
  * Settings → Sessions: what the rows show, the status hook, the notch pill,
- * the transcript archive and the auto-backup.
+ * the transcript archive, the memory warning and the auto-backup.
  *
  * Split out of PopupDefaultExample (src/popup.tsx) by
  * scripts/split/split-component.ts (docs/refactor-split-plan.md).
  */
+import { BACKUP_SETTING_EVENT } from '../before-restart/use-before-restart';
 import { SessionPanelSetting } from '../session-panel/SessionPanelSetting';
 import { UserPromptPreview } from '../session-preview';
 import { hookHealthView } from '../status-hook-health-view';
@@ -16,7 +17,11 @@ import {
 } from '../sessions-open-scope';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
 import { CodexSessionsSetting } from './CodexSessionsSetting';
+import { AwaySetting } from '../away-view/AwaySetting';
+import { PullStateSetting } from '../pull-state/PullStateSetting';
+import { RoomSetting } from '../session-room/RoomSetting';
 import { WaitingSetting } from '../waiting-view/WaitingSetting';
+import { OpenQuestionsSetting } from '../open-questions/OpenQuestionsSetting';
 import {
   labelStyle,
   rowStyle,
@@ -54,6 +59,8 @@ export const SessionsTab = ({
   setPillPermissionError,
   autoBackup,
   setAutoBackup,
+  memoryWarning,
+  setMemoryWarning,
   transcriptArchive,
   setTranscriptArchive,
 }: Props) => {
@@ -113,6 +120,10 @@ export const SessionsTab = ({
       <SessionPanelSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <CodexSessionsSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <WaitingSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <OpenQuestionsSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <AwaySetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <PullStateSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <RoomSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
         Session Preview — the lines under each row's title
       </div>
@@ -471,6 +482,68 @@ export const SessionsTab = ({
       <div style={rowStyle}>
         <span
           style={labelStyle}
+          title="A notification when so much is swapped out that the Mac gets slow, and a second one before it can freeze. It names the session that uses most of the memory"
+        >
+          Warn before memory runs out
+        </span>
+        <label
+          style={{
+            position: 'relative',
+            display: 'inline-block',
+            width: '40px',
+            height: '22px',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            aria-label="Warn before memory runs out"
+            checked={memoryWarning}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              setMemoryWarning(enabled);
+              // A failed save leaves CodeV on the old value: show it.
+              window.electronAPI
+                .setMemoryWarningEnabled(enabled)
+                .then(setMemoryWarning)
+                .catch(() => setMemoryWarning(!enabled));
+            }}
+            style={{ opacity: 0, width: 0, height: 0 }}
+          />
+          <span
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: memoryWarning ? THEME.primary : LINE.strong,
+              borderRadius: RADIUS.round,
+              transition: 'background-color 0.2s',
+            }}
+          />
+          <span
+            style={{
+              position: 'absolute',
+              top: '2px',
+              left: memoryWarning ? '20px' : '2px',
+              width: '18px',
+              height: '18px',
+              backgroundColor: TEXT.bright,
+              borderRadius: '50%',
+              transition: 'left 0.2s',
+            }}
+          />
+        </label>
+      </div>
+      <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
+        One notification when macOS has swapped out 40% of the memory’s size, one more at 60%, with the session
+        that uses most and what it runs. A click opens the running sessions with their figures, where its heavy
+        programs can be paused and continued. Looks every 30 seconds; off, it does not look at all.
+      </div>
+      <div style={rowStyle}>
+        <span
+          style={labelStyle}
           title="A saved list of the sessions running now, written when that set changes, every 15 minutes and on quit"
         >
           Auto-backup the running sessions
@@ -494,7 +567,10 @@ export const SessionsTab = ({
               // A failed save leaves CodeV on the old value: show it.
               window.electronAPI
                 .setSessionAutoBackupEnabled(enabled)
-                .then(setAutoBackup)
+                .then((on) => {
+                  setAutoBackup(on);
+                  window.dispatchEvent(new Event(BACKUP_SETTING_EVENT));
+                })
                 .catch(() => setAutoBackup(!enabled));
             }}
             style={{ opacity: 0, width: 0, height: 0 }}
@@ -528,8 +604,8 @@ export const SessionsTab = ({
       <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
         Saves the running sessions (both accounts, background ones too) as a list under Sessions → 🗂 →
         Auto backups, a minute after the set changes, every 15 minutes and when CodeV quits. An unchanged set
-        is not saved again; the newest 10 are kept. Open one to reopen what was running after a crash or a
-        reboot; "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
+        is not saved again; the newest 10 are kept. After a restart of the Mac, a line above the list offers
+        to reopen what was running before it; after a crash, open one here. "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
         still edits your saved lists.
       </div>
     </div>

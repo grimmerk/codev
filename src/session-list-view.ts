@@ -68,6 +68,8 @@ export interface ListViewSession {
   __codex?: unknown;
   /** In "Waiting for you": what this session asks (waiting-view/waiting-view.ts). */
   __waiting?: unknown;
+  /** In "Since you were away": what it did (away-view/away-view.ts). */
+  __away?: unknown;
   /** Process facts carried by a synthetic live row (its own process, not a lookup by id). */
   __live?: LiveRowInfo;
   /** A second process on a session the list already shows (a resumed copy, a /branch pair). */
@@ -152,6 +154,14 @@ export interface BuildListViewArgs {
   /** Live scope (issue #94). Optional so existing callers and tests need no change. */
   liveOnly?: boolean;
   /**
+   * The live scope is on because of Settings → "When the window opens, show",
+   * not because of a click on the chip: a search then looks at every session
+   * (`searchesAll`).
+   */
+  liveFromSetting?: boolean;
+  /** The search has an order of its own (`by match`, `text:`): it is kept. */
+  searchOrdered?: boolean;
+  /**
    * Is this session waiting for you (status `needs-attention`)? In the live
    * scope, waiting sessions come first — the scope answers "what is running",
    * and the first thing to know about that is which of them needs you. Order
@@ -172,7 +182,7 @@ export interface BuildListViewArgs {
   /** Saved-list scope (issue #145). */
   viewingList?: SessionList | null;
   /**
-   * "Waiting for you" is open: its rows, already in order and filtered by the
+   * "Waiting for you" or "Since you were away" is open: its rows, already in order and filtered by the
    * search. It stands above every other scope and is composed like a saved
    * list: these rows and nothing else.
    */
@@ -206,6 +216,12 @@ export interface ListView {
   hiddenMinorCount: number;
   pinnedOnlyActive: boolean;
   liveOnlyActive: boolean;
+  /**
+   * The live scope steps aside for the search: every session is searched, and
+   * the running ones come first. `liveOnlyActive` is false meanwhile, so what
+   * the chip, the count and the empty message say is what is searched.
+   */
+  searchesAll: boolean;
   listViewActive: boolean;
   groupPinned: boolean;
   /** Grouping is meaningless while searching or inside any scope — the header hides its arrow. */
@@ -345,6 +361,16 @@ const resolveMemberRow = (
 };
 
 /**
+ * Does a search look at every session, past the live scope that Settings
+ * turned on? One rule for the list and for what measures the running ones.
+ */
+export const searchesEverySession = (s: {
+  liveOnly: boolean;
+  liveFromSetting: boolean;
+  isSearching: boolean;
+}): boolean => s.liveOnly && s.liveFromSetting && s.isSearching;
+
+/**
  * Arrange the pinned zone into sections (item 18): ungrouped pins first, then
  * each named group in name order; inside a section the rows keep the order
  * they came in (recency). A collapsed group keeps its section — header and
@@ -411,6 +437,8 @@ export const buildSessionListView = ({
   minorsExpanded,
   activeDetectionReady,
   liveOnly = false,
+  liveFromSetting = false,
+  searchOrdered = false,
   isWaiting,
   liveBySession = {},
   liveOrphans = [],
@@ -424,9 +452,13 @@ export const buildSessionListView = ({
   const hiddenSet = new Set(hidden);
   const hasPins = Object.keys(pins).length > 0;
   const listViewActive = !!viewingList || !!waitingRows;
-  const liveOnlyActive = !listViewActive && liveOnly;
+  const searchesAll =
+    !listViewActive &&
+    searchesEverySession({ liveOnly, liveFromSetting, isSearching });
+  const liveOnlyActive = !listViewActive && liveOnly && !searchesAll;
+  // The live scope had hidden a pinned-only one; "every session" means that too.
   const pinnedOnlyActive =
-    !listViewActive && !liveOnlyActive && pinnedOnly && hasPins;
+    !listViewActive && !liveOnlyActive && !searchesAll && pinnedOnly && hasPins;
   const inScope = listViewActive || liveOnlyActive || pinnedOnlyActive;
   const groupPinned = !isSearching && !inScope && !pinnedCollapsed;
   const canGroupPins = !isSearching && !inScope;
@@ -522,7 +554,14 @@ export const buildSessionListView = ({
     !groupPinned && !inScope && !isSearching
       ? pinnedRows.filter((s) => !timelineIds.has(s.sessionId))
       : [];
-  const timelineRows = [...majorSessions, ...ungroupedPins];
+  const foundRows =
+    searchesAll && !searchOrdered
+      ? [
+          ...majorSessions.filter(isLive),
+          ...majorSessions.filter((s) => !isLive(s)),
+        ]
+      : majorSessions;
+  const timelineRows = [...foundRows, ...ungroupedPins];
   // The timeline as rendered: grouped by project when the chip is on.
   let groupedTimeline = timelineRows;
 
@@ -605,6 +644,7 @@ export const buildSessionListView = ({
     hiddenMinorCount,
     pinnedOnlyActive,
     liveOnlyActive,
+    searchesAll,
     listViewActive,
     groupPinned,
     canGroupPins,

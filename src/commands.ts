@@ -60,6 +60,8 @@ export interface CommandState {
   projects: { path: string; name: string }[];
   /** The "Launch Terminal" setting, for the default choice's label. */
   defaultTerminal: string;
+  /** The IDE setting: the app the choice `vscode` opens. */
+  ide: string;
 }
 
 export interface CommandActions {
@@ -88,6 +90,10 @@ export interface CommandActions {
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
   showWaiting: () => void;
+  showAway: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
+  decide: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -201,10 +207,13 @@ const terminalArg: ArgSpec = {
   choices: (state) => [
     {
       value: '',
-      label: `Default (${launchTerminalLabel(state.defaultTerminal)})`,
+      label: `Default (${launchTerminalLabel(state.defaultTerminal, state.ide)})`,
       description: 'Settings → General → Launch Terminal',
     },
-    ...LAUNCH_TERMINALS.map((t) => ({ value: t.id, label: t.label })),
+    ...LAUNCH_TERMINALS.map((t) => ({
+      value: t.id,
+      label: launchTerminalLabel(t.id, state.ide),
+    })),
   ],
 };
 
@@ -229,7 +238,7 @@ export const COMMANDS: CommandDef[] = [
     sessionsOnly: true,
     // Names the terminal the resume goes to (the Launch Terminal setting).
     title: (state) =>
-      `Resume in ${launchTerminalLabel(state.defaultTerminal)} instead of Claude Desktop`,
+      `Resume in ${launchTerminalLabel(state.defaultTerminal, state.ide)} instead of Claude Desktop`,
     description:
       'A Claude Desktop session: claude --resume in the Launch Terminal (Settings → General)',
     // "in a terminal", not "terminal": a keyword that STARTS with the query
@@ -293,6 +302,20 @@ export const COMMANDS: CommandDef[] = [
     description: 'The sessions that ask you something, with the question, of every account',
     keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
     run: ({ actions }) => actions.showWaiting(),
+  },
+  {
+    id: 'sessions.decide',
+    title: 'Answer the open questions one at a time',
+    description: 'Each session that waits for you as a card: read, answer, and the next one comes',
+    keywords: ['decide', 'decisions', 'waiting', 'questions', 'answer', 'cards', 'inbox', 'triage'],
+    run: ({ actions }) => actions.decide(),
+  },
+  {
+    id: 'sessions.away',
+    title: 'Since you were away',
+    description: 'What finished, asks or stopped since your last break, and what became of your pull requests',
+    keywords: ['away', 'since', 'happened', 'finished', 'done', 'report', 'digest', 'status', 'pull requests', 'merged', 'now'],
+    run: ({ actions }) => actions.showAway(),
   },
   {
     id: 'session.details',
@@ -499,6 +522,14 @@ export const COMMANDS: CommandDef[] = [
             ? 'Its state could not be read'
             : null,
     run: ({ actions }) => actions.archiveNow(),
+  },
+  // Last: where two commands match a query as well, the older one stays first.
+  {
+    id: 'sessions.room',
+    title: 'Room',
+    description: 'Your running sessions as animals in a workshop: who works, who needs you',
+    keywords: ['workshop', 'office'],
+    run: ({ actions }) => actions.showRoom(),
   },
 ];
 

@@ -36,6 +36,39 @@ export const createDraftStore = (max = 50): DraftStore => {
 
 export const replyDrafts = createDraftStore();
 
+/** Boxes that show a draft, for a change that did not come from them. */
+const boxes = new Set<(sessionId: string) => void>();
+
+/** For a mounted box: `reread` is called when CodeV has added to a draft. Returns the way out. */
+export const onDraftAdded = (reread: (sessionId: string) => void): (() => void) => {
+  boxes.add(reread);
+  return () => void boxes.delete(reread);
+};
+
+/** CodeV added to the draft of a session that has no box here: one that is open somewhere else shows it. */
+export const draftAdded = (sessionId: string): void => boxes.forEach((reread) => reread(sessionId));
+
+/** What the person should know about a draft that CodeV put together, shown over its box (send-to/). */
+export const draftNotes = createDraftStore();
+
+/**
+ * The note after an edit of a box that held `was`. It is about the words, so
+ * it is over when new ones are typed into the empty box, and not when ⌘Z
+ * brings the old ones back.
+ */
+export const noteAfterEdit = (sessionId: string, was: string, inputType?: string): string => {
+  if (!was.trim()) {
+    if (inputType !== 'historyUndo' && inputType !== 'historyRedo') {
+      if (draftNotes.get(sessionId)) notesAside.set(sessionId, draftNotes.get(sessionId));
+      draftNotes.clear(sessionId);
+    } else if (inputType === 'historyUndo' && !draftNotes.get(sessionId)) draftNotes.set(sessionId, notesAside.get(sessionId));
+  }
+  return draftNotes.get(sessionId);
+};
+
+/** Notes of words that were deleted, while ⌘Z can still bring them back from behind newer ones. */
+const notesAside = createDraftStore();
+
 /**
  * Replies on their way, by session. A box can go away while its reply is
  * being sent (a background session takes up to a minute) and another one open

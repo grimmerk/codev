@@ -341,6 +341,8 @@ interface IElectronAPI {
   /** Turn an auto backup into a manual list (out of rotation). */
   keepSessionList: (id: string) => Promise<{ ok: boolean; error?: string; lists?: { lists: SessionListRecord[] } }>;
   getSessionAutoBackupEnabled: () => Promise<boolean>;
+  /** When this Mac started and was shut down before (src/before-restart); null with the backups off. */
+  getRestart: () => Promise<import('./before-restart/before-restart').Restart | null>;
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
@@ -376,6 +378,22 @@ interface IElectronAPI {
     memory?: { swapUsedMb: number; swapTotalMb: number; level: number };
   }>;
 
+  /** CPU and memory of each running session with all it started; takes two seconds the first time. */
+  sessionLoad: () => Promise<import('./session-load/load-view').LoadAnswer>;
+  /** Who uses the memory, by footprint; costs about a second of CPU, one answer serves a minute. */
+  memoryUsers: () => Promise<import('./session-load/use-memory').UsersAnswer>;
+  /** Stops the heavy programs that the session in this process started. */
+  pauseSession: (pid: number, sessionId: string) => Promise<import('./session-load/use-memory').ActionAnswer>;
+  unpauseSession: (sessionPid: number, sessionStart: string) => Promise<import('./session-load/use-memory').ActionAnswer>;
+  pausedPrograms: () => Promise<import('./session-load/use-memory').PausedAnswer>;
+  onPausedProgramsChanged: (callback: () => void) => void;
+  /** A memory warning has measured again who uses the memory. */
+  onMemoryUsersChanged: (callback: () => void) => void;
+  /** A click on the memory warning: show the live view with `stats` on. */
+  onShowSessionLoad: (callback: () => void) => void;
+  getMemoryWarningEnabled: () => Promise<boolean>;
+  setMemoryWarningEnabled: (enabled: boolean) => Promise<boolean>;
+
   /**
    * Stop a session whose terminal is gone (#94), after the user confirms in
    * a dialog the main process shows. Refuses anything else.
@@ -403,9 +421,18 @@ interface IElectronAPI {
   codexSessions: () => Promise<import('./codex-rows').CodexRowData[]>;
   /** Goes to its tab, or resumes it in a new one; a notice says why not. */
   openCodexSession: (sessionId: string, home: string) => void;
+  /** How much of each account's usage limits is used, when some program writes it down. */
+  usageReadings: () => Promise<import('./cli/usage-reading').UsageAnswer>;
+  /** Which of these sessions a usage limit has stopped, by id. */
+  limitStops: (
+    sessions: import('./usage-line/usage-line').LimitQuestion[],
+  ) => Promise<Record<string, import('./usage-line/usage-line').LimitStop>>;
   /** What `codev session waiting` finds, with what the user put away marked. */
   waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
   setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
+  /** What happened since a time (`8h`, `07:30`; null: the last break), from `codev session now`. */
+  awaySessions: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwaySessions>>;
+  awayPulls: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwayPulls>>;
   getClaudeSessions: (limit?: number) => Promise<any>;
   searchClaudeSessions: (query: string) => Promise<{
     sessions: any[];
@@ -539,6 +566,18 @@ interface IElectronAPI {
     sessionId: string,
     file: string,
   ) => Promise<import('./cli/session-turn').TurnState | null>;
+  /** One more use of a feature; nothing happens unless the person turned counting on (feature-use.ts). */
+  countUse: (name: import('./feature-use').Feature) => void;
+  getFeatureUse: () => Promise<boolean>;
+  setFeatureUse: (on: boolean) => Promise<void>;
+  /** Show the file in the Finder; false when nothing has been counted yet. */
+  showFeatureUse: () => Promise<boolean>;
+  /** What the session asked since the user last wrote to it, oldest first; null when refused or failed. */
+  openQuestions: (file: string) => Promise<import('./cli/open-questions').OpenQuestion[] | null>;
+  /** Where a pasted or dropped file is; empty when it is not a file on this Mac. */
+  pathForFile: (file: File) => string;
+  /** Save a picture from the clipboard for a reply that names it (reply-images/reply-image.ts). */
+  saveReplyImage: (bytes: Uint8Array) => Promise<import('./reply-images/reply-image').SavedImage>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,
@@ -550,6 +589,16 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /**
+   * Text that was waiting in the session's input box and went out with the
+   * reply sent at `sentAt`; '' when there was none, null when the message was
+   * not seen in time (reply-went-along.ts).
+   */
+  replyWentAlong: (
+    target: import('./session-reply').ReplyTarget,
+    text: string,
+    sentAt: number,
+  ) => Promise<string | null>;
   /** What `deliverReply` would answer now; nothing is typed, sent or started. */
   previewReply: (
     target: import('./session-reply').ReplyTarget,
@@ -605,6 +654,8 @@ interface IElectronAPI {
   onFocusWindow: (callback: IpcCallback) => void;
   /** The person asked for the window (a shortcut, the Dock, the tray), hidden or behind others. */
   onSwitcherOpened: (callback: IpcCallback) => void;
+  /** Whether the window can be seen (src/window-seen.ts). */
+  onWindowSeen: (callback: (event: unknown, seen: boolean) => void) => void;
   onSwitchToTerminal: (callback: IpcCallback) => void;
   /** A switch or launch script was killed by its timeout: text for the banner. */
   onSwitchNotice: (callback: IpcCallback) => void;

@@ -8,6 +8,7 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { ListViewSession } from '../session-list-view';
+import type { AwayViewState } from '../away-view/use-away-view';
 import type { WaitingViewState } from '../waiting-view/use-waiting-view';
 import type { SessionList } from '../session-lists';
 import { FONT, LINE, STATE, TEXT } from '../ui-tokens';
@@ -29,6 +30,8 @@ export interface SessionScopeChipsProps {
   groupByProject: boolean;
   toggleGroupByProject: () => void;
   liveOnlyActive: boolean;
+  /** The search looks past the live scope that Settings turned on. */
+  searchesAll: boolean;
   liveReport: LiveReport | null;
   memorySummary: string;
   staleCount: number;
@@ -36,6 +39,10 @@ export interface SessionScopeChipsProps {
   liveCount: number;
   waitingCount: number;
   waitingView: WaitingViewState;
+  /** "Since you were away" (src/away-view). */
+  awayView: Pick<AwayViewState, 'showChip' | 'active' | 'toggle'>;
+  /** The room (src/session-room): its chip is there when it was asked for in Settings, or while it is open. */
+  room: { shown: boolean; active: boolean; toggle: () => void };
   sessionSearchValue: string;
   toggleWaitingScope: () => void;
   memoryWarning: { critical: boolean; label: string; detail: string } | null;
@@ -70,6 +77,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     groupByProject,
     toggleGroupByProject,
     liveOnlyActive,
+    searchesAll,
     liveReport,
     memorySummary,
     staleCount,
@@ -77,6 +85,8 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     liveCount,
     waitingCount,
     waitingView,
+    awayView,
+    room,
     sessionSearchValue,
     toggleWaitingScope,
     memoryWarning,
@@ -161,7 +171,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
         data-tip={
           liveOnlyActive
             ? `Show every session again${liveReport ? ` · measured ${formatRelativeTime(liveReport.measuredAt)}; re-read on each open and on toggling${memorySummary ? ` · ${memorySummary}` : ''}` : ''}`
-            : `Show only sessions with a running process${staleCount ? ` · ${staleCount} stale registration${staleCount > 1 ? 's' : ''} in ~/.claude/sessions` : ''}${memorySummary ? ` · ${memorySummary}` : ''}`
+            : `${searchesAll ? 'Searching every session, running ones first — click to search only the running ones (is:live)' : 'Show only sessions with a running process'}${staleCount ? ` · ${staleCount} stale registration${staleCount > 1 ? 's' : ''} in ~/.claude/sessions` : ''}${memorySummary ? ` · ${memorySummary}` : ''}`
         }
         onMouseDown={(e) => e.preventDefault()}
         onClick={toggleLiveOnly}
@@ -192,6 +202,44 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
           style={waitingView.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
         >
           for you
+        </span>
+      )}
+      {awayView.showChip && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={awayView.active}
+          data-tip={awayView.active ? 'Show every session again' : 'What your sessions did since your last break, and what became of your pull requests'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={awayView.toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              awayView.toggle();
+            }
+          }}
+          style={awayView.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+        >
+          while away
+        </span>
+      )}
+      {room.shown && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={room.active}
+          data-tip={room.active ? 'Show the list again' : 'Your running sessions as animals in a workshop: a lit lamp works, a raised paw needs you'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={room.toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              room.toggle();
+            }
+          }}
+          style={room.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+        >
+          room
         </span>
       )}
       {/* Stays while its own filter is on, so the click that turned
@@ -255,8 +303,8 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
           aria-pressed={liveStats}
           data-tip={
             liveStats
-              ? 'Hide per-row memory and uptime'
-              : 'Show each running session’s memory and uptime (which one to close first)'
+              ? 'Hide what each session uses'
+              : 'Show what each running session uses: CPU and memory with all it started, and since when it runs'
           }
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setLiveStats((v) => !v)}
@@ -313,7 +361,9 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
             count next to a filtered list reads as a bug. */}
         {/* Rows folded under a project header count as listed (#153
             folds are a view, not a filter), and the fold is named. */}
-        {waitingView.active
+        {room.active
+          ? `${displayedSessions.length} in the room`
+          : waitingView.active || awayView.active
           ? `${displayedSessions.length} listed`
           : listViewActive && viewingList
           ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`

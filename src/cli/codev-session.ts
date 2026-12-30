@@ -35,10 +35,13 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { execFileSync } from 'child_process';
+import * as crypto from 'crypto';
 
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { CLAUDE_NOTES_VAR, claudeNotesFor } from './codex-claude-notes';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
+import { createUsageKeeper, FOOTER_VAR } from './codex-footer';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { isCodexCommand, runCodexSessionCli } from './codex-session-cli';
@@ -46,6 +49,7 @@ import { readRunningCodexThreads } from './codex-running';
 import { readCodexMessages, readCodexSessions } from './codex-sessions';
 import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { runSuggestMain } from './codev-suggest';
+import { memorySettingsPath } from './memory-dir';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -76,7 +80,9 @@ import {
   pidAlive,
   runScheduledCli,
   ScheduledSend,
+  writeJsonAtomic,
 } from './scheduled-send';
+import { usageDir } from './usage-reading';
 import {
   describeLoopReason,
   isOldLoop,
@@ -88,7 +94,14 @@ import {
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
+import { createBackgroundJobReader } from './background-jobs';
+import { runLoadCli } from './session-load-cli';
+import { runPauseCli } from './session-pause-cli';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
+import { readPulls } from './pr-github';
+import { holdsFile, readMachine } from './resources';
+import { readSessionFacts } from './session-facts';
+import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
@@ -96,6 +109,7 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatOneTurnCommand,
+  formatResumeCommand,
   HistorySession,
   IdentityAccount,
   isFullSessionId,
@@ -129,8 +143,12 @@ import {
   TRANSCRIPT_INDEX_DIR,
   updateArgs,
 } from './transcript-search';
+import { runCommand } from './run-command';
+import { runStartCli } from './session-start-cli';
+import { startsDir } from './session-starts';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
 import { readEarlierTexts, readTurnEnd } from './turn-end';
+import { readUsage } from './usage-reading';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
   ARCHIVE_MIN_AGE_DAYS,
@@ -183,6 +201,16 @@ Usage:
                                      no URL, included); anything else is a substring
                                      (--link slack, --link C0123ABCD).
   codev session self                 The session this command is being run from
+  codev session start --name <name> (--brief <file> | --prompt <text>)
+                     [--worktree <topic>] [--account <label>] [--dry-run] …
+                                     Start a background session that can work at once:
+                                     its own git worktree off the fresh default branch,
+                                     node_modules cloned in seconds, under the right
+                                     account. codev session start --help for all of it
+  codev session finish <name | id | worktree folder> [--dry-run]
+  codev session finish --list        What is left of a session's work, and its worktree
+                                     removed when nothing would be lost; --list: every
+                                     worktree of this repository
   codev session loops [<title | id>] [--pending]
                                      Sessions whose last /loop wake-up never continued,
                                      newest first; --pending = only the ones nothing
@@ -191,6 +219,17 @@ Usage:
                                      Sessions that wait for you: a prompt, a question in
                                      plain text, a usage limit, an error — see "Waiting"
                                      below
+  codev session load [--pretty]      What each running session costs this Mac: CPU and
+                                     memory of everything it started — see "Load" below
+  codev session now [--since <time>] [--only <parts>] [--no-network] [--pretty]
+                                     One look at everything: who waits for you, what
+                                     stopped, works or finished since your last break
+                                     and what it did, your pull requests, usage limits,
+                                     this machine. codev session now --help for more
+  codev session pause <title | id> [--dry-run]
+                                     Stop the heavy programs a session started, until
+                                     codev session unpause <title | id> (or --all) lets
+                                     them go on — see "Pausing" below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -244,9 +283,10 @@ function then runs — so it takes no --pretty.
 Which sessions: list, show, view and resume know the sessions in each account's
 history.jsonl, plus every session running now — those come from the process's
 own registration (<config dir>/sessions/<pid>.json), so a running session that
-has never been given a prompt (a fresh /branch copy) is there too. One that is
-neither — never prompted, or started from VS Code or Claude Desktop, and no
-longer running — is not. self reads the running process's own registration.
+has never been given a prompt (a fresh /branch copy) is there too — plus every
+background session (claude --bg) whose transcript is still there, also after it
+ended. One that is none of these — never prompted, or started from VS Code or
+Claude Desktop, and no longer running — is not. self reads the running process's own registration.
 
 Fields (list, show and self; view has none of them): live (with pid and
 status busy/idle) = the session's process is running now. lastActive = its last prompt (history.jsonl); lastActivity = the
@@ -310,12 +350,35 @@ Waiting (waiting): the running sessions of every account, and the background
   question     its last message asks in plain text (a text rule: of 100 it
                lists about 6 do not ask, and it misses about 1 question in 6).
                detail.laterTurns: it asked that many turns ago, and only turns
-               nobody started (a finished task, a wake-up) came after it
+               nobody started (a finished task, a wake-up) came after it;
+               detail.recap: its recap says so, not its last reply
   usage-limit  its last turn ended at a usage limit
   error        its last turn ended in another API error
   unsure       Claude Code reports it as blocked, its text does not say why
   Ignore a kind you do not know: more may be added. A question can be out of
   date (about a pull request merged since): look at since.
+
+Load (load): takes about two seconds: CPU is what the processes used between
+  two looks, 100 = one core. Per session its claude process (own) and all that
+  runs below it, by program, heaviest first; memoryMb adds up resident memory,
+  so pages that processes share count more than once. A process whose parent has
+  ended counts for a session only if its environment names it. leftBehind =
+  processes, with their pids, that a session started which does not run now;
+  rest = everything else on this Mac. What began and ended between the two looks
+  is not seen, so read the figures as "at least". Nothing is stopped or changed.
+
+Pausing (pause, unpause): for a Mac that runs out of memory. pause stops
+  (SIGSTOP) what the session started and weighs something: each part of its tree
+  with 300 MB together, or a whole core. Its claude process, any other session
+  below it and small helpers such as MCP servers go on; nothing is stopped that
+  is not proven to be the session's. A paused program keeps its memory, but macOS
+  can move it out to the disk, and it asks for no more. Claude Code's time limit
+  for a command goes on meanwhile: after it Claude is told that the command did
+  not finish in time, and may start it again. What is paused is written down
+  first (paused-programs.json, beside CodeV's other files), so the app shows it
+  too, also after a restart. --dry-run only says what would be done:
+  unpause --all --dry-run lists what is paused. memoryIs in the output:
+  footprint = with what macOS moved out, resident = without it, so at least.
 
 memoryChanges (show only, when memsaga is set up): how many commits memsaga
   made for the session in its data repository (memory files, CLAUDE.md,
@@ -508,6 +571,14 @@ const COMMANDS: Record<
   search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
+  // Run by runLoadCli (async, session-load-cli.ts); listed for help.
+  load: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runStartCli (async, session-start-cli.ts), which parses them; listed for help.
+  start: { value: [], bool: [], positional: true, pretty: true },
+  finish: { value: [], bool: [], positional: true, pretty: true },
+  // Run by runPauseCli (async, session-pause-cli.ts); listed for help.
+  pause: { value: [], bool: ['--dry-run'], positional: true, pretty: true },
+  unpause: { value: [], bool: ['--dry-run', '--all'], positional: true, pretty: true },
   // Run by runArchiveCli (async); listed here for parsing and help.
   archive: { value: [], bool: ['--dry-run'], positional: false, pretty: true },
   // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
@@ -516,6 +587,8 @@ const COMMANDS: Record<
   // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
   mcp: { value: [], bool: [], positional: false, pretty: false },
   scheduled: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runNowCli (session-now-cli.ts, which has its own help).
+  now: { value: [], bool: [], positional: false, pretty: true },
   // Run by runSuggestMain (codev-suggest.ts, which has its own help).
   suggest: { value: [], bool: [], positional: false, pretty: false },
 };
@@ -526,7 +599,7 @@ COMMANDS.ls = COMMANDS.list;
  * command does not have is an error, not something to skip: a mistyped
  * `--limt 5` would otherwise run as if it had not been given.
  */
-const parseArgs = (
+export const parseArgs = (
   args: string[],
   valueFlags: string[],
   boolFlags: string[],
@@ -627,13 +700,13 @@ const locatedFields = (
     ? { transcriptPath: loc.path, archived: null }
     : { transcriptPath: null, archived: loc };
 
-/** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed. */
+/** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed, or an ended background session last did anything. */
 const sortTime = (s: CliSession): number =>
-  s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || 0;
+  s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || s.background?.lastActivityMs || 0;
 
 /**
- * Every session in every account's history, plus every running one history
- * does not have, newest first, with its transcript located and whether it is
+ * Every session in every account's history, plus every running one and every
+ * ended background one history does not have, newest first, with its transcript located and whether it is
  * running — and no title yet: reading titles opens every transcript, so
  * `attachTitles` is called on as few as will do.
  */
@@ -660,7 +733,12 @@ const loadSessions = (
         accounts.find((a) => a.label === reg.accountLabel),
       ),
     );
-  return [...scan.sessions.values(), ...unprompted]
+  // Shared with the app too: a `claude --bg` session is never in the history.
+  const ended = createBackgroundJobReader().read(
+    accounts,
+    (id) => scan.sessions.has(id) || liveById.has(id),
+  );
+  return [...scan.sessions.values(), ...unprompted, ...ended]
     .map((s) => ({
       ...s,
       title: '',
@@ -1091,11 +1169,23 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
   }
+  if (cmd === 'start' || cmd === 'finish') {
+    return fail(2, `${cmd} runs asynchronously: call runStartMain`);
+  }
   if (cmd === 'suggest') {
     return fail(2, 'suggest reads stdin: call runSuggestMain');
   }
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
+  }
+  if (cmd === 'load' && !rest.includes('--help') && !rest.includes('-h')) {
+    return fail(2, 'load runs asynchronously: call runLoadCli');
+  }
+  if (cmd === 'now') {
+    return fail(2, 'now runs asynchronously: call runNowMain');
+  }
+  if ((cmd === 'pause' || cmd === 'unpause') && !rest.includes('--help') && !rest.includes('-h')) {
+    return fail(2, `${cmd} runs asynchronously: call runPauseCli`);
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -1451,7 +1541,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             for (const { s, w, background } of shown) {
               const row = [
                 w.since ? describeAge(now - w.since) : 'time unknown',
-                w.kind,
+                w.detail.recap ? `${w.kind}, says its recap` : w.kind,
                 clip(s.title || '(no title)', 60),
                 s.accountLabel,
                 background ? 'bg' : s.live ? '' : 'ended',
@@ -2042,8 +2132,8 @@ export const callerClaudeLabel = (): string | undefined => {
   }
 };
 
-/** `show`'s answer for a query, as the matches `send` needs — the one resolver. */
-const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
+/** `show`'s answer for a query, every session it could mean — the one resolver. */
+const showAll = (query: string): Record<string, unknown>[] => {
   const lines: string[] = [];
   // `--`: a title such as `--help` or `--pretty` is a query, not an option.
   const code = runSessionCli(['show', '--', query], {
@@ -2055,13 +2145,17 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
   });
   if (code !== 0 || !lines.length) return [];
   const parsed = JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] };
-  return (parsed.sessions || []).map((s) => ({
+  return parsed.sessions || [];
+};
+
+/** The same, as the matches `send` needs. */
+const resolveClaudeForSend = (query: string): ClaudeMatch[] =>
+  showAll(query).map((s) => ({
     sessionId: String(s.sessionId),
     title: typeof s.title === 'string' ? s.title : '',
     account: typeof s.account === 'string' ? s.account : '',
     sendTo: typeof s.sendTo === 'string' ? s.sendTo : null,
   }));
-};
 
 /**
  * The real `send` dependencies: resolver, live registrations, Codex homes and
@@ -2203,6 +2297,98 @@ export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promi
   return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
 };
 
+/**
+ * The account a new session gets when none is named: the calling session's.
+ * That one shows only in its environment: CLAUDE_CONFIG_DIR, and without it a
+ * session (CLAUDECODE) is the anchor's, while a plain terminal means the
+ * default account. Undefined: the variable names a folder CodeV does not know.
+ */
+export const startAccount = (
+  accounts: IdentityAccount[],
+  env: Record<string, string | undefined>,
+  defaultLabel: () => string | undefined = () => manager.resolveDefaultLabel(manager.readRegistry()),
+): string | undefined => {
+  if (env.CLAUDE_CONFIG_DIR) {
+    const want = realPathOrSelf(path.resolve(manager.expandHome(env.CLAUDE_CONFIG_DIR)));
+    return accounts.find((a) => realPathOrSelf(a.dir) === want)?.label;
+  }
+  if (env.CLAUDECODE) return accounts.find((a) => a.isAnchor)?.label;
+  const label = defaultLabel();
+  return accounts.find((a) => a.label === label)?.label ?? accounts[0]?.label;
+};
+
+/** `codev session start|finish …` as this process; resolves to the exit status. */
+export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<number> => {
+  const accounts = registryAccounts();
+  const running = () => {
+    const live = liveRegistrations(accounts, readProcesses, { includeOneShots: true });
+    // Codex's sandbox denies `ps`: an empty list is no answer then.
+    const failure = processListingFailure();
+    if (failure) throw new Error(`could not find out which sessions run: ${failure}`);
+    return live;
+  };
+  const agents = async () => {
+    const all = await readBackgroundAgents(accounts);
+    return { agents: all.agents.map((a) => ({ ...a, name: a.name ?? '' })), failed: all.failed };
+  };
+  const common = {
+    run: runCommand,
+    accounts,
+    running,
+    agents,
+    startsDir: startsDir(process.env, os.homedir()),
+    home: os.homedir(),
+    env: process.env,
+    sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
+    progress: () => undefined,
+  };
+  return runStartCli(cmd, args, {
+    out: (l) => process.stdout.write(l + '\n'),
+    err: (l) => process.stderr.write(l + '\n'),
+    cwd: process.cwd(),
+    parse: parseArgs,
+    start: () => ({
+      ...common,
+      defaultAccount: startAccount(accounts, process.env),
+      registered: (account, s) =>
+        readAllRegistrations([account]).find(
+          (r) =>
+            (s.id ? r.jobId === s.id : !!r.jobId && r.name === s.name && r.cwd === s.cwd) && pidAlive(r.pid),
+        ) ?? null,
+      sendToOf: (r) => messagingFields(r).sendTo,
+      memorySettings: (account, cwd) =>
+        memoryArgFor(account, registryAnchorDir(), cwd) ? memorySettingsPath(cwd) : '',
+      codexHome: codexHomeForLaunch,
+      now: () => new Date(),
+      pidAlive,
+    }),
+    finish: () => ({
+      ...common,
+      pid: process.pid,
+      cwd: process.cwd(),
+      find: (query) =>
+        showAll(query).map((s) => ({
+          sessionId: String(s.sessionId),
+          title: typeof s.title === 'string' ? s.title : '',
+          account: typeof s.account === 'string' ? s.account : '',
+          cwd: typeof s.projectPath === 'string' ? s.projectPath : '',
+        })),
+      resumeCommand: (label, sessionId, dir) => {
+        const account = accounts.find((a) => a.label === label);
+        return cdAndResume(
+          dir,
+          formatResumeCommand(
+            sessionId,
+            account?.configDirEnv ?? null,
+            memoryArgFor(account, registryAnchorDir(), dir),
+            codexHomeForLaunch(label, dir),
+          ),
+        );
+      },
+    }),
+  });
+};
+
 declare const CODEV_CLI_VERSION: string | undefined;
 
 /** Run one send/threads command with its output captured (never on stdout). */
@@ -2218,6 +2404,62 @@ const captureSend = async (
     ...(env ? { env } : {}),
   });
   return { code, out, err };
+};
+
+/** Claude's notes on this process's folder, for the Codex home it serves (codex-claude-notes.ts). */
+const claudeNotesHere = (log: (line: string) => void): string | null => {
+  let registry: ReturnType<typeof manager.readRegistry> | null = null;
+  try {
+    registry = manager.readRegistry();
+  } catch {
+    // claudeNotesFor says so
+  }
+  const notes = claudeNotesFor({
+    folder: process.cwd(),
+    home: process.env.CODEV_CODEX_HOME,
+    defaultHome: path.join(os.homedir(), '.codex'),
+    registry,
+    anchorDir: registryAnchorDir(),
+  });
+  if ('why' in notes) {
+    log(`Claude's notes are not named: ${notes.why}`);
+    return null;
+  }
+  const home = os.homedir() + path.sep;
+  return notes.file.startsWith(home) ? `~/${notes.file.slice(home.length)}` : notes.file;
+};
+
+/** The footer's account, and the keeper of the limits that come with it, where `usage-reading.ts` reads them. */
+const codexFooter = (log: (line: string) => void): NonNullable<McpDeps['footer']> => {
+  const home = process.env.CODEV_CODEX_HOME;
+  const configDir = home && resolveCodexHome(home);
+  const known = configDir && reachableCodexHomes(log).find((h) => h.home === configDir);
+  const account = known ? known.label : configDir ? path.basename(configDir) : 'codex';
+  if (!configDir) return { account, onState: () => undefined };
+  let file: string;
+  try {
+    // Two homes can have one name; the hash tells them apart.
+    const tag = crypto.createHash('sha256').update(configDir).digest('hex').slice(0, 8);
+    file = path.join(usageDir(process.env, os.homedir()), `codex-${path.basename(configDir).replace(/[^a-zA-Z0-9]+/g, '')}-${tag}.json`);
+  } catch (e) {
+    log(`the limits are not kept: ${(e as Error).message}`);
+    return { account, onState: () => undefined };
+  }
+  return {
+    account,
+    onState: createUsageKeeper({
+      configDir,
+      read: () => {
+        try {
+          return JSON.parse(fs.readFileSync(file, 'utf-8'));
+        } catch {
+          return null;
+        }
+      },
+      write: (usage) => writeJsonAtomic(file, usage),
+      now: Date.now,
+    }),
+  };
 };
 
 /**
@@ -2267,6 +2509,8 @@ export const runMcpMain = async (): Promise<number> => {
     realpath: realPathOrSelf,
     cwd: () => process.cwd(),
     env: process.env,
+    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: () => claudeNotesHere(log) } : {}),
+    ...(process.env[FOOTER_VAR] === '1' ? { footer: codexFooter(log) } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);
@@ -2276,6 +2520,127 @@ export const runMcpMain = async (): Promise<number> => {
 export const MCP_USAGE = `codev session mcp — a stdio MCP server (tools: send, sessions, threads, whoami).
 Codex starts it after: codev account codex mcp install <label>
 It reads JSON-RPC from stdin and writes it to stdout; it takes no options.`;
+
+const processIo: CliIo = {
+  out: (l) => process.stdout.write(l + '\n'),
+  err: (l) => process.stderr.write(l + '\n'),
+};
+
+/** `codev session list --codex …` and the `codex:` targets. Never rejects. */
+const runCodexMain = (argv: string[], io: CliIo): Promise<number> =>
+  runCodexSessionCli(argv, {
+    ...io,
+    cwd: () => process.cwd(),
+    homes: () => reachableCodexHomes(io.err),
+    read: (homes, opts) => readCodexSessions(homes, opts),
+    messages: (t, count) => readCodexMessages(t, count),
+    running: readRunningCodexThreads,
+  });
+
+/**
+ * `codev session waiting …`: Claude Code is asked first, every account at
+ * once; the rest is synchronous. A registry that cannot be read rejects. It is
+ * read once: the reports name their account by its label.
+ */
+const runWaitingMain = async (argv: string[], io: CliIo): Promise<number> => {
+  const accounts = registryAccounts();
+  const agents = await readBackgroundAgents(accounts);
+  return runSessionCli(argv, {
+    ...io,
+    accounts: () => accounts,
+    anchorDir: registryAnchorDir,
+    cwd: () => process.cwd(),
+    agents: () => agents,
+  });
+};
+
+/** The real sources of `codev session now` (session-now-cli.ts). */
+const nowDeps = (io: CliIo): NowCliDeps => {
+  const accounts = registryAccounts();
+  const index = createTranscriptIndex();
+  return {
+    ...io,
+    now: () => Date.now(),
+    ask: async (argv) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const captured: CliIo = { out: (l) => out.push(l), err: (l) => err.push(l) };
+      const code = isCodexCommand(argv)
+        ? await runCodexMain(argv, captured)
+        : argv[0] === 'waiting'
+          ? await runWaitingMain(argv, captured)
+          : runSessionCli(argv, { ...captured, accounts: () => accounts, anchorDir: registryAnchorDir, cwd: () => process.cwd() });
+      // `list --live` answers with an empty list then, as it always has.
+      if (argv[0] === 'list' && argv[1] === '--live' && processListingFailure()) {
+        throw new Error(`could not list the running processes: ${processListingFailure()}`);
+      }
+      if (code === 0) {
+        const warnings = err.map((l) => {
+          try {
+            return String(JSON.parse(l).warning ?? l);
+          } catch {
+            return l;
+          }
+        });
+        return { answer: JSON.parse(out.join('\n')), warnings };
+      }
+      let why = err.join(' ');
+      try {
+        why = String(JSON.parse(err[err.length - 1]).error);
+      } catch {
+        // plain text
+      }
+      throw new Error(why || `codev session ${argv.join(' ')} exited with ${code}`);
+    },
+    promptTimes: () => {
+      const warnings: string[] = [];
+      const scan = scanHistories(accounts, (label, e) => warnings.push(`could not read the history of "${label}", so your last break may be another one: ${(e as Error).message}`));
+      return { times: [...scan.promptTimes.values()].flat(), warnings };
+    },
+    recent: (since) => {
+      const found: RecentTranscript[] = [];
+      const unread: string[] = [];
+      for (const a of accounts) {
+        try {
+          fs.readdirSync(path.join(a.dir, 'projects'));
+        } catch (e) {
+          // None yet is no failure: a new account.
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') unread.push(a.label);
+        }
+        for (const sessionId of index.sessionIds(a.dir)) {
+          for (const slug of index.slugsFor(a.dir, sessionId)) {
+            const file = path.join(a.dir, 'projects', slug, `${sessionId}.jsonl`);
+            try {
+              if (fs.statSync(file).mtimeMs >= since) found.push({ sessionId, account: a.label, file });
+            } catch {
+              // deleted since it was listed
+            }
+          }
+        }
+      }
+      return { found, unread };
+    },
+    ended: (sessions) => {
+      // A script's own run (`claude -p`) is not a session anybody left.
+      const mine = sessions.filter((s) => !readTurnEnd(s.file)?.entrypoint.startsWith('sdk-'));
+      const titles = readTranscriptTitles(mine.map((s) => s.file));
+      return mine.map((s) => ({
+        sessionId: s.sessionId,
+        account: s.account,
+        title: titles.get(s.file)?.title ?? '',
+        projectPath: readStartCwd(s.file),
+        lastActivity: readLastActivity(s.file),
+      }));
+    },
+    facts: (file, since) => readSessionFacts(file, since),
+    pulls: (since, now) => readPulls(since, now),
+    // A Codex home can have readings there too; they name it by its folder.
+    usage: (now) => readUsage([...accounts, ...reachableCodexHomes().map((h) => ({ label: `Codex ${h.label}`, dir: h.home }))], { now }),
+    machine: (now) => readMachine(holdsFile(process.env, os.homedir()), now),
+  };
+};
+
+const runNowMain = async (argv: string[], io: CliIo): Promise<number> => runNowCli(argv, nowDeps(io));
 
 /**
  * Run `codev session …` as this process: real I/O and accounts. A command
@@ -2322,16 +2687,7 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
     return 0;
   }
   if (isCodexCommand(argv)) {
-    const err = (l: string) => process.stderr.write(l + '\n');
-    void runCodexSessionCli(argv, {
-      out: (l) => process.stdout.write(l + '\n'),
-      err,
-      cwd: () => process.cwd(),
-      homes: () => reachableCodexHomes((m) => err(m)),
-      read: (homes, opts) => readCodexSessions(homes, opts),
-      messages: (t, count) => readCodexMessages(t, count),
-      running: readRunningCodexThreads,
-    }).then((c) => {
+    void runCodexMain(argv, processIo).then((c) => {
       process.exitCode = c;
       done?.(c);
     });
@@ -2349,31 +2705,67 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
     );
     return 0;
   }
-  if (sub === 'waiting' && !argv.includes('--help') && !argv.includes('-h')) {
-    // Claude Code is asked first, every account at once; the rest is synchronous.
-    const io = {
-      out: (l: string) => process.stdout.write(l + '\n'),
-      err: (l: string) => process.stderr.write(l + '\n'),
-    };
-    // A registry that cannot be read rejects here, and is reported like any other failure.
-    // It is read once: the reports name their account by its label.
-    const answer = async (): Promise<number> => {
-      const accounts = registryAccounts();
-      const agents = await readBackgroundAgents(accounts);
-      return runSessionCli(argv, {
-        ...io,
-        accounts: () => accounts,
-        anchorDir: registryAnchorDir,
-        cwd: () => process.cwd(),
-        agents: () => agents,
-      });
-    };
-    answer().then(
+  if (sub === 'start' || sub === 'finish') {
+    void runStartMain(sub, argv.slice(argv[0] === 'session' ? 2 : 1)).then((c) => {
+      process.exitCode = c;
+    });
+    return 0;
+  }
+  if (sub === 'now' || (sub === 'waiting' && !argv.includes('--help') && !argv.includes('-h'))) {
+    (sub === 'now' ? runNowMain(argv.slice(argv[0] === 'session' ? 2 : 1), processIo) : runWaitingMain(argv, processIo)).then(
       (c) => {
         process.exitCode = c;
       },
       (e) => {
         process.stderr.write(`✗ ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
+  }
+  if (sub === 'load' && !argv.includes('--help') && !argv.includes('-h')) {
+    runLoadCli(argv.slice(argv[0] === 'session' ? 2 : 1), {
+      out: (l) => process.stdout.write(l + '\n'),
+      err: (l) => process.stderr.write(l + '\n'),
+      accounts: registryAccounts,
+      // One look for all that run; a closed one costs a look of its own.
+      titles: (closed) => {
+        const lines: string[] = [];
+        const code = runSessionCli(['list', '--live'], {
+          out: (l) => lines.push(l),
+          err: () => undefined,
+          accounts: registryAccounts,
+          anchorDir: registryAnchorDir,
+          cwd: () => process.cwd(),
+        });
+        const { sessions = [] } = code === 0 ? (JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] }) : {};
+        const titles = new Map(sessions.map((s) => [String(s.sessionId), typeof s.title === 'string' ? s.title : '']));
+        for (const id of closed.slice(0, 5)) titles.set(id, resolveClaudeForSend(id)[0]?.title ?? '');
+        return titles;
+      },
+    }).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ load: ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
+  }
+  if ((sub === 'pause' || sub === 'unpause') && !argv.includes('--help') && !argv.includes('-h')) {
+    runPauseCli(sub, argv.slice(argv[0] === 'session' ? 2 : 1), {
+      out: (l) => process.stdout.write(l + '\n'),
+      err: (l) => process.stderr.write(l + '\n'),
+      accounts: registryAccounts,
+      resolve: resolveClaudeForSend,
+    }).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ ${sub}: ${(e as Error).message}\n`);
         process.exitCode = 1;
       },
     );

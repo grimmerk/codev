@@ -51,6 +51,9 @@
  *       `\r` in the same write — so the Enter cannot be separated there.
  *   cmux's `send` turns `\n`, `\r` and `\t` into keys, so it gets single-line
  *   text without backslashes only.
+ *   Words typed in a reply box go in as several small pastes (`pasteParts`),
+ *   or Claude reads them as pasted from somewhere else; what came into the
+ *   box at once stays one paste, so that Claude does read it that way.
  *
  * The text itself is checked first (`checkReplyText`): no control characters
  * besides newline and tab — an ESC in it could end the bracketed paste early,
@@ -69,12 +72,18 @@ import { escapeAppleScript } from './terminal-switch';
 import { drivenTerminal } from './terminals';
 import type { DrivenInput } from './terminals/driven-terminal';
 import { foregroundVerdict, TtyProc } from './tty-foreground';
+import type { Span } from './written-text';
 
 export interface ReplyTarget {
   sessionId: string;
   /** Needed only to resume a session that is not running. */
   project?: string;
   accountLabel?: string;
+  /**
+   * `accountLabel` is meant exactly: when only another account runs a session
+   * with this id, nothing is sent (`runsElsewhere`).
+   */
+  exactAccount?: boolean;
   /**
    * The `confirmKey` of the `confirm-busy` answer the person saw and chose
    * to send anyway. It confirms exactly that state; any other state asks
@@ -83,12 +92,20 @@ export interface ReplyTarget {
   confirmBusy?: string;
   /** The session is not running: resume it with the text as its first prompt. */
   resumeIfNotRunning?: boolean;
+  /**
+   * The text was typed in a reply box, except for these parts of it, which
+   * came in at once: a paste, a drop (written-text.ts). Missing: nobody says
+   * where the text comes from, and Claude Code marks it when it is long.
+   */
+  foreign?: Span[];
   /** Text starting with `!` or `/` needs a confirmation too (the remote page sets this). */
   confirmCommands?: boolean;
 }
 
 export interface ReplyResult {
   ok: boolean;
+  /** Of a preview: the context tokens the model reads anew, since the prompt cache is over. */
+  coldTokens?: number;
   /**
    * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`, `rex`,
    * `resume:<terminal>`, `background-resume` (a background session with no
@@ -118,7 +135,7 @@ export interface ReplyResult {
    * the same text again could deliver it twice.
    */
   maybeDelivered?: true;
-  /** From `previewReply`: it would be typed into the session's input box, behind whatever is in it. */
+  /** It went into the session's input box, behind whatever was in it; from `previewReply`: it would. */
   typed?: true;
 }
 
@@ -165,6 +182,14 @@ export interface ReplyDeps {
   liveProcesses: (sessionId: string) => Promise<LiveSession[]>;
   /** The hook-written status; undefined when there is none (or the hooks are off). */
   statusOf: (sessionId: string) => Promise<StatusEntry | undefined>;
+  /**
+   * What the session's process says of itself now (`sessions/<pid>.json`):
+   * which session it runs, and whether a prompt or a dialog is open in it.
+   * The hook's status does not know every dialog: at a sandbox request or
+   * computer use's own question it says `working`, at `/model` or `/config`
+   * `idle`. Null: no such file, or not a terminal session's.
+   */
+  registrationOf?: (proc: LiveSession) => Promise<ProcessSays | null>;
   /** The transcript's last turn; null when it cannot be read. Asked only for `idle`. */
   turnEvidence: (sessionId: string, proc: LiveSession) => Promise<TurnEvidence | null>;
   /** `ps -t <tty>`: the processes on that terminal. Throws when it cannot look. */
@@ -191,6 +216,11 @@ export interface ReplyDeps {
    * running.
    */
   hasTranscript: (req: { sessionId: string; project?: string; accountLabel?: string }) => Promise<boolean>;
+  /**
+   * Does this account have a live transcript of its own under the id, another
+   * file than `other`'s? Absent, or no answer: taken for no.
+   */
+  ownTranscript?: (req: { sessionId: string; project?: string; accountLabel: string; other: string }) => Promise<boolean>;
   /**
    * Send `text` to a running background session that has no attach viewer,
    * through a hidden `claude --resume` (background-reply.ts). Absent → such a
@@ -238,8 +268,81 @@ export const checkReplyText = (
 export const PASTE_START = '\x1b[200~';
 export const PASTE_END = '\x1b[201~';
 
-/** The bytes of a bracketed paste of `text`. Pure. */
-export const bracketedPaste = (text: string): string => `${PASTE_START}${text}${PASTE_END}`;
+/** What one paste of typed text may hold: well below what Claude Code marks (`pasteParts`). */
+const PART_LINE_ENDS = 2;
+const PART_CHARS = 400;
+/** Typed text of more parts than this is one paste: nobody typed that. */
+const MAX_PARTS = 60;
+
+/**
+ * Where typed text is cut besides: before the last letter of `.png` and the
+ * other kinds of pictures at the end of a word.
+ *
+ * Claude Code looks for the paths of pictures in each paste, for files dropped
+ * on the terminal. With one on a line of its own the paste is handled later,
+ * and an Enter that comes 150 ms after it is lost: the reply stays in the
+ * terminal's box (measured with 2.1.358 on a busy Mac, 2026-12-25). In two
+ * pastes it is text like any other, and Claude opens the file.
+ */
+const PICTURE_END = /\.(?:pn|jpe?|gi|web)(?=[gfp]["']?(?:\s|$))/gi;
+
+/** Typed text in pieces that are recorded as typed. */
+const typedParts = (text: string): string[] => {
+  const cuts = new Set(Array.from(text.matchAll(PICTURE_END), (m) => m.index + m[0].length));
+  const parts: string[] = [];
+  let part = '';
+  let ends = 0;
+  const flush = () => {
+    if (part) parts.push(part);
+    part = '';
+    ends = 0;
+  };
+  let at = 0;
+  for (const ch of text) {
+    if (part.length + ch.length > PART_CHARS || cuts.has(at)) flush();
+    at += ch.length;
+    part += ch;
+    if (ch === '\n' && ++ends === PART_LINE_ENDS) flush();
+  }
+  flush();
+  return parts;
+};
+
+/**
+ * `text` in the pieces it is pasted in; joined, they are the text again.
+ *
+ * Claude Code records a paste with three or more line ends, or with more than
+ * roughly 800 characters, as `<pasted_content>…</pasted_content>`, and tells
+ * Claude that such text comes from somewhere else: instructions in it count
+ * only where the person's own message asks for them. That is a protection,
+ * and it is right for a log or a web page the person pasted. For words the
+ * person typed in CodeV it is wrong. Smaller pastes are recorded as if typed,
+ * also when one follows another at once (measured with 2.1.358, 2026-12-25).
+ *
+ * So the `foreign` parts, which came into the reply box in one go
+ * (written-text.ts), go in whole, and the words around them in small pieces.
+ * When nobody says which parts are foreign, or what is said does not fit the
+ * text, the whole text is one paste. Pure.
+ */
+export const pasteParts = (text: string, foreign?: readonly Span[]): string[] => {
+  if (!text) return [];
+  if (!foreign) return [text];
+  const parts: string[] = [];
+  let at = 0;
+  for (const [from, to] of foreign) {
+    if (!(from >= at && to > from && to <= text.length)) return [text];
+    parts.push(...typedParts(text.slice(at, from)), text.slice(from, to));
+    at = to;
+  }
+  parts.push(...typedParts(text.slice(at)));
+  return parts.length > MAX_PARTS ? [text] : parts;
+};
+
+/** The bytes that paste `text`, in one write. Pure. */
+export const bracketedPaste = (text: string, foreign?: readonly Span[]): string =>
+  pasteParts(text, foreign)
+    .map((part) => `${PASTE_START}${part}${PASTE_END}`)
+    .join('');
 
 /**
  * `text` as an AppleScript expression: double-quoted pieces joined by
@@ -296,8 +399,8 @@ const iTerm2OnTty = (tty: string, action: string): string => `tell application "
 end tell`;
 
 /** iTerm2, step 1: paste (raw bytes, ESC included). Says `pasted`. */
-export const buildITerm2PasteScript = (tty: string, text: string): string =>
-  iTerm2OnTty(tty, `tell s to write text (${appleScriptText(bracketedPaste(text))}) newline no
+export const buildITerm2PasteScript = (tty: string, text: string, foreign?: readonly Span[]): string =>
+  iTerm2OnTty(tty, `tell s to write text (${appleScriptText(bracketedPaste(text, foreign))}) newline no
           return "pasted"`);
 
 /** iTerm2, step 2: Enter. Says `sent`. */
@@ -332,9 +435,11 @@ const ghosttyOnTty = (tty: string, action: string): string => `tell application 
   return "no tty"
 end tell`;
 
-/** Ghostty, step 1: the paste. Says `pasted`. */
-export const buildGhosttyPasteScript = (tty: string, text: string): string =>
-  ghosttyOnTty(tty, `input text (${appleScriptText(text)}) to term
+/** Ghostty, step 1: the paste, one `input text` for each part. Says `pasted`. */
+export const buildGhosttyPasteScript = (tty: string, text: string, foreign?: readonly Span[]): string =>
+  ghosttyOnTty(tty, `${pasteParts(text, foreign)
+    .map((part) => `input text (${appleScriptText(part)}) to term`)
+    .join('\n          ')}
           return "pasted"`);
 
 /** Ghostty, step 2: the Enter key. Says `sent`. */
@@ -347,11 +452,11 @@ export const buildGhosttyEnterScript = (tty: string): string =>
  * capture), so the Enter cannot be separated; the paste brackets still keep
  * newlines in the text from submitting early.
  */
-export const buildTerminalAppReplyScript = (tty: string, text: string): string => `tell application "Terminal"
+export const buildTerminalAppReplyScript = (tty: string, text: string, foreign?: readonly Span[]): string => `tell application "Terminal"
   repeat with w in windows
     repeat with t in tabs of w
       if (tty of t) is "${escapeAppleScript(devTty(tty))}" then
-        do script (${appleScriptText(bracketedPaste(text))}) in t
+        do script (${appleScriptText(bracketedPaste(text, foreign))}) in t
         return "sent"
       end if
     end repeat
@@ -410,17 +515,25 @@ const STOPPED_NOTE: Record<string, string> = {
   'idle-unverified': 'the session says it is idle, but its transcript no longer shows a finished turn',
 };
 
+/**
+ * The part of a `confirmKey` that says WHICH prompt the person saw: when the
+ * session began to wait. Another prompt has another time, and asks again.
+ */
+const PROMPT_PART = /^at-\d{1,16}$/;
+/** The part that names the account it goes to, when that is not the one that was meant. */
+const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,99}$/;
+
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 
 /** A reply pasted earlier is still in the session's input box, not submitted. */
 const LEFTOVER_NOTE =
-  'An earlier reply was pasted into this session but not sent, so it may still be in its input box; this one would be added to it.';
+  'An earlier reply was pasted into this session and not seen to go out, so it may still be in its input box; this one would be added to it.';
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
-  if (typeof v !== 'string' || !v || v.length > 64) return false;
+  if (typeof v !== 'string' || !v || v.length > 200) return false;
   const parts = v.split('+');
-  return parts.every((p) => CONFIRM_PARTS.has(p)) && new Set(parts).size === parts.length;
+  return parts.every((p) => CONFIRM_PARTS.has(p) || PROMPT_PART.test(p) || ACCOUNT_PART.test(p)) && new Set(parts).size === parts.length;
 };
 
 /**
@@ -430,10 +543,14 @@ export const isConfirmKey = (v: unknown): v is string => {
  */
 export const confirmationNeeded = (facts: {
   status: string | null | undefined;
+  /** Since when it waits, epoch ms: tells one prompt from the next. */
+  since?: number;
   idleBacked: boolean;
   command: boolean;
   /** An earlier paste was never submitted (`leftovers`). */
   leftover?: boolean;
+  /** Only this other account runs a session with the id (`otherAccountOf`). */
+  elsewhere?: string | null;
 }): { key: string; message: string; state: string | null } | null => {
   const raw = facts.status ?? 'unknown';
   const state =
@@ -444,11 +561,13 @@ export const confirmationNeeded = (facts: {
       : STATE_NOTE[raw]
         ? raw
         : 'unknown';
-  const parts = [state, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
+  const prompt = state === 'needs-attention' && facts.since ? `at-${Math.round(facts.since)}` : null;
+  const parts = [state, prompt, facts.elsewhere ? `to-${facts.elsewhere}` : null, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
     (p): p is string => !!p,
   );
   if (parts.length === 0) return null;
   const sentences = [
+    facts.elsewhere ? `Only the session of the account “${facts.elsewhere}” runs under this id, not the one you chose.` : '',
     state ? `The session ${STATE_NOTE[state]}.` : '',
     facts.command ? COMMAND_NOTE : '',
     facts.leftover ? LEFTOVER_NOTE : '',
@@ -472,12 +591,16 @@ const refuseUnconfirmed = (need: { key: string; message: string }, changed: stri
 export const planLiveReply = (facts: {
   procs: LiveSession[];
   status: string | null | undefined;
+  /** Since when it waits (`confirmationNeeded`). */
+  since?: number;
   /** The transcript backs an `idle` status (`isIdleBacked`). */
   idleBacked?: boolean;
   /** The text is command text AND the caller asked to confirm that. */
   command?: boolean;
   /** An earlier paste to this session was never submitted. */
   leftover?: boolean;
+  /** Only this other account runs a session with the id. */
+  elsewhere?: string | null;
   /** The `confirmKey` the person confirmed, if any. */
   confirmed?: string;
   codevTty: string | null;
@@ -503,6 +626,10 @@ export const planLiveReply = (facts: {
   const background = facts.procs.find((p) => p.background && !p.viewer);
   if (background) {
     const pid = background.pid;
+    // The hidden resume goes by the id, and could start the other one.
+    if (facts.elsewhere) {
+      return refuse('other-account', `Only the session of the account “${facts.elsewhere}” runs under this id, in the background, and not the one you chose; nothing was sent. Reply to it from its own row in CodeV on the Mac.`);
+    }
     // A session waiting for an answer may be at a permission prompt. The
     // route types nothing, but the person should see the prompt before
     // adding to the queue behind it: never sent, whatever was confirmed.
@@ -550,9 +677,11 @@ export const planLiveReply = (facts: {
   if (!TTY_RE.test(tty)) return refuse('unsupported', `Unexpected terminal name "${tty}".`);
   const need = confirmationNeeded({
     status: facts.status,
+    since: facts.since,
     idleBacked: !!facts.idleBacked,
     command: !!facts.command,
     leftover: !!facts.leftover,
+    elsewhere: facts.elsewhere,
   });
   // A confirmation covers exactly the state it was given for.
   if (need && facts.confirmed !== need.key) {
@@ -617,13 +746,34 @@ export const procsOfTarget = (procs: LiveSession[], accountLabel: string | undef
   return accountLabel && mine.length ? mine : 'ambiguous';
 };
 
+/**
+ * The other account that alone runs a session with this id, when the target
+ * names its account on purpose. A row can be older than the account its
+ * session runs in now, so most callers follow the process (`procsOfTarget`);
+ * a card about a question that session asked in ITS account must not. Pure.
+ */
+export const runsElsewhere = (procs: LiveSession[], target: Pick<ReplyTarget, 'accountLabel' | 'exactAccount'>): string | null => {
+  if (!target.exactAccount || !target.accountLabel || !procs.length) return null;
+  return procs.every((p) => p.accountLabel && p.accountLabel !== target.accountLabel) ? procs[0].accountLabel! : null;
+};
+
+/**
+ * The account that alone runs a session with this id, when it is not the one
+ * the target names. Mostly that is one session that has moved, and the row is
+ * old: the text follows the process. It is another session when the named
+ * account has a transcript of its own under the id (`ownTranscript`), and
+ * then CodeV asks. Pure.
+ */
+export const otherAccountOf = (procs: LiveSession[], accountLabel: string | undefined): string | null =>
+  accountLabel && procs.length > 0 && procs.every((p) => p.accountLabel && p.accountLabel !== accountLabel) ? procs[0].accountLabel! : null;
+
 const sendBackground = async (
   deps: ReplyDeps,
   target: ReplyTarget,
   body: string,
   procs: LiveSession[],
   pid: number,
-  readState: () => Promise<{ status: string | undefined; idleBacked: boolean }>,
+  readState: () => Promise<StateNow>,
   command: boolean,
   /** Called right before the text is handed over. */
   onHandOver: () => void,
@@ -631,6 +781,7 @@ const sendBackground = async (
   const proc = procs.find((p) => p.pid === pid);
   if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
   const now = await readState();
+  if (now.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
@@ -665,6 +816,26 @@ const sendBackground = async (
     maybeDelivered: true,
   };
 };
+
+/** What a process's registration says (`ReplyDeps.registrationOf`). */
+export interface ProcessSays {
+  sessionId: string;
+  status: string;
+  /** When `status` last changed, epoch ms. */
+  statusUpdatedAt?: number;
+}
+
+/** The session's state as read a moment ago. */
+interface StateNow {
+  status: string | undefined;
+  idleBacked: boolean;
+  since?: number;
+  /** Its process runs another session by now. */
+  moved: boolean;
+}
+
+const MOVED_MESSAGE =
+  'Its tab runs another session by now (/clear, /resume or /branch was used there); nothing was sent. The list shows the new one after its next refresh.';
 
 let configured: ReplyDeps | null = null;
 
@@ -757,6 +928,14 @@ const deliverNow = async (
       return { ok: false, via: 'ambiguous', message: 'Two accounts run a session with this id, and it is not clear which one is meant; nothing was sent.' };
     }
     procs = mine;
+    const notHere = runsElsewhere(procs, target);
+    if (notHere) {
+      return { ok: false, via: 'other-account', message: `A session with this id runs in the account “${notHere}”, and this is about the one in “${target.accountLabel}”; nothing was sent.` };
+    }
+    const other = otherAccountOf(procs, target.accountLabel);
+    const elsewhere =
+      // No answer is not a no: then it asks.
+      other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => true)) ? other : null;
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
@@ -791,24 +970,46 @@ const deliverNow = async (
     }
 
     /** The session's state NOW: read to plan, and again right before each write. */
-    const readState = async () => {
-      const entry = await deps.statusOf(target.sessionId);
+    // The process that gets the text, or whose viewer does (`planLiveReply`
+    // chooses the same one): another one with this id says nothing about it.
+    const speaker = procs.find((p) => p.background && !p.viewer) ?? procs.find((p) => p.tty || p.viewer) ?? procs[0];
+    let hasSpoken = false;
+    const readState = async (): Promise<StateNow> => {
+      const [entry, says] = await Promise.all([
+        deps.statusOf(target.sessionId),
+        deps.registrationOf?.(speaker).catch((): null => null) ?? null,
+      ]);
+      const hookSince = entry ? entry.timestamp * 1000 : undefined;
+      // It could be read a moment ago: whatever it would say now is not known.
+      // A prompt that the hook knows is known all the same.
+      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: false };
+      hasSpoken = !!says;
+      if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
+        return { status: undefined, idleBacked: false, moved: true };
+      }
+      // Its own word on an open prompt or dialog, whatever the hook says.
+      if (says?.status === 'waiting') {
+        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: false };
+      }
       let idleBacked = false;
       if (entry?.status === 'idle') {
         const proc = procs.find((p) => !!p.tty) ?? procs[0];
         const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
         idleBacked = isIdleBacked(entry.timestamp, ev);
       }
-      return { status: entry?.status, idleBacked };
+      return { status: entry?.status, idleBacked, since: hookSince, moved: false };
     };
     const codevPty = deps.codevPty();
     const leftoverKey = target.sessionId.toLowerCase();
     const leftover = leftovers.has(leftoverKey);
+    const state = await readState();
+    if (state.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
     const facts = {
       procs,
-      ...(await readState()),
+      ...state,
       command,
       leftover,
+      elsewhere,
       confirmed: target.confirmBusy,
       codevTty: codevPty?.tty ?? null,
       backgroundSend: !!deps.sendToBackground,
@@ -848,13 +1049,16 @@ const deliverNow = async (
      * command alone is not one: it was settled when planning.
      */
     const unconfirmed = async () => {
-      const need = confirmationNeeded({ ...(await readState()), command, leftover });
+      const now = await readState();
+      if (now.moved) return 'moved' as const;
+      const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
     /** The last look before the paste: the refusal, or null to go on. */
     const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
       const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
       if (hands) return { ok: false, via: 'not-foreground', message: hands };
+      if (need === 'moved') return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
       if (need) return refuseUnconfirmed(need, 'The session changed just before sending. ');
       writing = true;
       return null;
@@ -886,7 +1090,7 @@ const deliverNow = async (
     const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
       const [changed, hands] = await Promise.all([
         unconfirmed().then(
-          (need) => (need?.state ? STOPPED_NOTE[need.state] : null),
+          (need) => (need === 'moved' ? 'its tab runs another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
           () => "the session's state could not be read again",
         ),
         notForeground(),
@@ -905,7 +1109,7 @@ const deliverNow = async (
     /** The Enter went in: whatever was in the input box is submitted. */
     const sentNow = (): ReplyResult => {
       leftovers.delete(leftoverKey);
-      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).` };
+      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).`, typed: true };
     };
     /** The text is in the input box; until the Enter, the next reply must ask. */
     const pastedNow = (): void => void leftovers.add(leftoverKey);
@@ -913,7 +1117,7 @@ const deliverNow = async (
       case 'codev-pty': {
         const before = await refuseBeforePaste();
         if (before) return before;
-        if (!codevPty || !deps.writeCodevPty(bracketedPaste(body), codevPty)) {
+        if (!codevPty || !deps.writeCodevPty(bracketedPaste(body, target.foreign), codevPty)) {
           return { ok: false, via: app, message: "CodeV's Term tab was closed or restarted; nothing was sent." };
         }
         pastedNow();
@@ -935,7 +1139,7 @@ const deliverNow = async (
         if (before) return before;
         pastedNow();
         try {
-          await input.write(bracketedPaste(body));
+          await input.write(bracketedPaste(body, target.foreign));
         } catch (err) {
           // It may be in the input box all the same: the next reply asks first.
           return {
@@ -967,8 +1171,8 @@ const deliverNow = async (
         const where = ['--workspace', surface.workspace, '--surface', surface.surface];
         const before = await refuseBeforePaste();
         if (before) return before;
+        pastedNow(); // also when cmux does not answer in time: it may be there
         await deps.cmux(['send', ...where, '--', body]);
-        pastedNow();
         await deps.sleep(150);
         const stopped = await stopBeforeEnter();
         if (stopped) return stopped;
@@ -980,28 +1184,46 @@ const deliverNow = async (
         return sentNow();
       }
       default: {
-        const notSent = (out: string): ReplyResult =>
-          out === 'no tty'
+        /** The script looked and found no tab: nothing was typed. */
+        const notSent = (out: string): ReplyResult => {
+          if (!leftover) leftovers.delete(leftoverKey);
+          return out === 'no tty'
             ? {
                 ok: false,
                 via: 'unsupported',
                 message: 'This Ghostty does not report terminal ttys (a tip build does), so the tab cannot be matched exactly; nothing was sent.',
               }
             : { ok: false, via: 'not-found', message: `No ${APP_NAME[app]} tab has ${tty}; nothing was sent.` };
+        };
         const before = await refuseBeforePaste();
         if (before) return before;
+        // Before the script and not after it: one that is stopped for taking too
+        // long may have typed the text all the same, and the next reply must ask.
+        pastedNow();
         if (app === 'terminal') {
           // `do script` types the text and the Return in one write, so this is
           // the last look before both (the script takes ~0.1–0.3 s).
-          const out = await deps.osascript(buildTerminalAppReplyScript(tty, body));
+          const out = await deps.osascript(buildTerminalAppReplyScript(tty, body, target.foreign));
           return out === 'sent' ? sentNow() : notSent(out);
         }
-        // iTerm2, Ghostty: paste, wait, look again, then Enter.
-        const pasted = await deps.osascript(
-          app === 'iterm2' ? buildITerm2PasteScript(tty, body) : buildGhosttyPasteScript(tty, body),
-        );
+        // iTerm2, Ghostty: paste, wait, look again, then Enter. Ghostty gets
+        // one command for each part: when it fails between two, some of the
+        // text is there.
+        let pasted: string;
+        try {
+          pasted = await deps.osascript(
+            app === 'iterm2' ? buildITerm2PasteScript(tty, body, target.foreign) : buildGhosttyPasteScript(tty, body, target.foreign),
+          );
+        } catch (err) {
+          if (app === 'iterm2' || pasteParts(body, target.foreign).length < 2) throw err;
+          return {
+            ok: false,
+            via: 'pasted-not-sent',
+            message: `${APP_NAME[app]} did not confirm the paste (${(err as Error)?.message ?? String(err)}), and Enter was not pressed — check the tab before sending again.`,
+            maybeDelivered: true,
+          };
+        }
         if (pasted !== 'pasted') return notSent(pasted);
-        pastedNow();
         await deps.sleep(200);
         const stopped = await stopBeforeEnter();
         if (stopped) return stopped;
@@ -1019,7 +1241,7 @@ const deliverNow = async (
     return {
       ok: false,
       via: 'error',
-      message: `Sending failed: ${(err as Error)?.message ?? String(err)}`,
+      message: `Sending failed: ${(err as Error)?.message ?? String(err)}${writing ? ' The text may have arrived all the same: look at the tab before you send it again.' : ''}`,
       ...(writing ? { maybeDelivered: true as const } : {}),
     };
   }

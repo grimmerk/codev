@@ -8,4 +8,8 @@
 
 import './switcher-ui';
 
+import { followWindow } from './window-seen';
+
+followWindow(document, window.electronAPI.onWindowSeen);
+
 console.log('👋 This is the CodeV Quick Switcher renderer');

@@ -86,6 +86,12 @@ describe('toReplyTarget', () => {
     );
   });
 
+  it('says that the text is typed only when the page did', () => {
+    expect(toReplyTarget({ ...base, typed: true }).foreign).toEqual([]);
+    expect(toReplyTarget(base).foreign).toBeUndefined();
+    expect(toReplyTarget({ ...base, typed: false }).foreign).toBeUndefined();
+  });
+
   it('is available', () => {
     expect(REPLY_AVAILABLE).toBe(true);
   });
@@ -109,7 +115,7 @@ describe('deliverRemoteReply: the two-step flow through the real deliverReply', 
     const first = await deliverRemoteReply(base, 'yes', {}, viaReal(deps));
     status = 'needs-attention';
     const second = await deliverRemoteReply(base, 'yes', { busy: first.confirmKey }, viaReal(deps));
-    expect(second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention+at-1000' });
     expect(second.message).toMatch(/changed since you confirmed/);
     expect(deps.calls).toEqual([]);
   });

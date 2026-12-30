@@ -7,7 +7,7 @@ import { CodevDeps, OVERVIEW, RESUME_HINT, runCodev } from './codev';
 import { fallbackAccounts } from './codev-session';
 
 const route = (argv: string[], opts: Partial<CodevDeps> = {}) => {
-  const calls: { cli: 'session' | 'account'; argv: string[] }[] = [];
+  const calls: { cli: 'session' | 'account' | 'queue'; argv: string[] }[] = [];
   const out: string[] = [];
   const err: string[] = [];
   const code = runCodev(argv, {
@@ -17,6 +17,10 @@ const route = (argv: string[], opts: Partial<CodevDeps> = {}) => {
     },
     account: (a) => {
       calls.push({ cli: 'account', argv: a });
+      return 0;
+    },
+    queue: (a) => {
+      calls.push({ cli: 'queue', argv: a });
       return 0;
     },
     out: (l) => out.push(l),
@@ -33,6 +37,13 @@ describe('runCodev — routes like the accounts.sh codev() function', () => {
     expect(route(['session', 'list', '--limit', '3']).calls).toEqual([
       { cli: 'session', argv: ['list', '--limit', '3'] },
     ]);
+  });
+
+  it('hands `queue …` to the queue without the word queue, and leaves the command as it is', () => {
+    expect(route(['queue', 'run', '--', 'yarn', '--version']).calls).toEqual([
+      { cli: 'queue', argv: ['run', '--', 'yarn', '--version'] },
+    ]);
+    expect(route(['queue']).calls).toEqual([{ cli: 'queue', argv: [] }]);
   });
 
   it('hands everything else to the account CLI, argv as given', () => {
@@ -78,6 +89,7 @@ describe('runCodev — session resume', () => {
     runCodev(['session', 'resume', 'codex:', '--', '--help'], {
       session: (_argv, done) => (done?.(0), 0),
       account: () => 0,
+      queue: () => 0,
       out: () => undefined,
       err: (l) => err.push(l),
       stdoutIsTTY: true,
@@ -96,6 +108,7 @@ describe('runCodev — session resume', () => {
           return 0;
         },
         account: () => 0,
+        queue: () => 0,
         out: () => undefined,
         err: (l) => err.push(l),
         stdoutIsTTY: true,

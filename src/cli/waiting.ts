@@ -8,7 +8,8 @@
  *     which are `blocked`, also when their process is gone (it stops the
  *     process of a session nobody looks at; a reply starts it again);
  *   - the end of the transcript, for everything else: a question in plain
- *     text (asks-user.ts), a usage limit, an API error.
+ *     text (asks-user.ts), in the last reply or in the recap written after it,
+ *     a usage limit, an API error.
  *
  * Design, measurements and what it misses: docs/session-waiting-design.md.
  */
@@ -267,6 +268,13 @@ export const waitingOf = (
     const q = questionIn(before[i]);
     if (q) return { ...q, detail: { ...q.detail, laterTurns: i + 1 } };
   }
+  // The recap looks further back than the last reply: "still waiting for you to
+  // decide …", said some turns ago, after which the session only reported.
+  // It is as old as the first turn after the last thing anybody wrote: with the
+  // time of the last turn, each one that starts by itself would make it new.
+  const at = before.length ? before[before.length - 1].at : end.at;
+  const recapped = end.recap ? questionIn({ text: end.recap, at }) : null;
+  if (recapped) return { ...recapped, detail: { ...recapped.detail, recap: true } };
   if (state !== 'blocked') return null;
   const lines = end.text.trimEnd().split('\n');
   return {
@@ -285,6 +293,8 @@ export interface BackgroundAgent {
   id: string;
   state: string;
   cwd: string;
+  /** What it is called; '' when it has no name. */
+  name?: string;
   accountLabel: string;
 }
 
@@ -309,6 +319,7 @@ export const parseAgents = (
       id: str(r.id),
       state: str(r.state),
       cwd: str(r.cwd),
+      ...(str(r.name) ? { name: str(r.name) } : {}),
       accountLabel,
     }));
 };
@@ -316,8 +327,9 @@ export const parseAgents = (
 const hasJobs = (dir: string): boolean => {
   try {
     return fs.readdirSync(path.join(dir, 'jobs')).length > 0;
-  } catch {
-    return false;
+  } catch (e) {
+    // Only a folder that is not there says "none"; Claude Code is asked otherwise.
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 };
 

@@ -13,6 +13,7 @@ import {
   screen,
   systemPreferences,
 } from 'electron';
+import { execFile } from 'child_process';
 import settings from 'electron-settings';
 import {
   AI_MODEL_OPTIONS,
@@ -103,6 +104,7 @@ import {
   type AutoBackupReason,
   type AutoLists,
 } from './session-auto-backup';
+import { listBeforeRestart, parseStarts, type Restart } from './before-restart/before-restart';
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
 import { createRegistrationReader } from './answered-registrations';
@@ -124,6 +126,7 @@ import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default
 import { startSwitchTiming } from './switch-timing-log';
 import { onSecondLaunch } from './cli-launch';
 import { createFrontLog, type FrontEvent } from './window-front-log';
+import { tellSeen, tellWhetherSeen } from './window-seen';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
@@ -145,6 +148,8 @@ import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
 import { buildSendDeps, deliverScheduledWith, reachableSessionIds } from './cli/codev-session';
 import { selfSendCommand } from './cli/session-send';
 import { scheduleDir } from './cli/scheduled-send';
+import { pausedFile } from './cli/session-pause-run';
+import { watchStoreFile } from './atomic-json-store';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { createReplyDeps } from './session-reply-deps';
@@ -411,6 +416,7 @@ const showSwitcherWindow = (reason: string) => {
     }
     target.show();
     target.focus();
+    tellSeen(target);
   };
   // A restore still in flight (the window was created, or entered normal
   // mode, a moment ago) finishes before the paint; otherwise show now.
@@ -571,6 +577,7 @@ const hideSwitcherWindow = () => {
   const window = getSwitcherWindow();
   if (window) {
     window.hide();
+    tellSeen(window);
   }
 };
 
@@ -831,6 +838,7 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
     tray.attachedWindow = window;
   }
 
+  tellWhetherSeen(window); // before `onFocus`
   window.on('blur', onBlur);
   window.on('focus', onFocus);
   // Back from the Dock, minimized until now.
@@ -1726,9 +1734,10 @@ const trayToggleEvtHandler = async () => {
           return;
         }
         // Check if claude is running as child of PTY shell — Ctrl+C to exit first
-        const { execSync } = require('child_process');
+        const { execFileSync } = require('child_process');
         try {
-          const childPid = execSync(`pgrep -P ${ptyProcess.pid} -x claude 2>/dev/null`, { encoding: 'utf-8' }).trim();
+          // Status 1, which throws, when there is none.
+          const childPid = execFileSync('pgrep', ['-P', String(ptyProcess.pid), '-x', 'claude'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
           if (childPid) {
             ptyProcess.write('\x03'); // Ctrl+C once
             setTimeout(() => {
@@ -1782,6 +1791,9 @@ const trayToggleEvtHandler = async () => {
 
   // Auto backups of the running sessions (on by default; Settings → Sessions)
   initSessionAutoBackup();
+
+  // The warning before memory runs out (on by default; Settings → Sessions)
+  void sessionLoadIpc.startMemoryWatch();
 
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
@@ -2406,7 +2418,10 @@ const trayToggleEvtHandler = async () => {
           return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
         },
       });
-      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      if (outcome.kind === 'copied') {
+        clipboard.writeText(outcome.reference);
+        featureUse.count('reference.copy');
+      }
       notice = noticeFor(outcome);
     } catch (error) {
       console.error('[copy-session]', error);
@@ -2584,6 +2599,8 @@ app.once('before-quit', () => {
   // may go down with the machine (synchronous: no `ps` here).
   sessionAutoBackup.beforeQuit();
   sessionAutoBackup.stop();
+  // What is paused stays paused and written down: the next start shows it.
+  sessionLoadIpc.stopMemoryWatch();
   // Pending permission requests go back to their terminals; the socket file
   // goes, so the hook exits at once while CodeV is not running.
   void permissionServer.stop();
@@ -2725,8 +2742,14 @@ ipcMain.handle('terminal-get-cwd', async () => {
   if (!ptyProcess) return null;
   try {
     const pid = ptyProcess.pid;
-    const { execSync } = require('child_process');
-    const cwd = execSync(`lsof -a -p ${pid} -d cwd -Fn 2>/dev/null | grep '^n' | head -1 | cut -c2-`, { encoding: 'utf-8' }).trim();
+    const { execFileSync } = require('child_process');
+    let said: string;
+    try {
+      said = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (e) {
+      said = String((e as { stdout?: unknown }).stdout ?? ''); // lsof can answer and complain at once
+    }
+    const cwd = /^n(.*)$/m.exec(said)?.[1].trim();
     return cwd || null;
   } catch {
     return null;
@@ -3150,14 +3173,15 @@ ipcMain.handle('get-session-statuses', async () => {
 
   // Scan active sessions that don't have status files yet + cleanup stale ones
   try {
-    const { activeMap, vscodeSessions } = await detectActiveSessions();
+    const { activeMap, vscodeSessions, incomplete, lookedAt } = await detectActiveSessions();
     if (isDebug) {
       console.log('[session-status] activeMap keys:', Array.from(activeMap.keys()));
       console.log('[session-status] status files:', Object.keys(obj));
     }
     // The status dir belongs to the installed app's hook; a test instance
     // neither deletes from it nor writes to it (scanned statuses stay in memory).
-    if (!INSTANCE_NAME) cleanupStaleStatuses(new Set(activeMap.keys()));
+    // The process list it used can be older than the look: shared for 2 s, or under way already.
+    if (!INSTANCE_NAME && !incomplete) cleanupStaleStatuses(new Set(activeMap.keys()), undefined, lookedAt - 20_000);
     const allSessions = readClaudeSessions(500); // hoisted out of loop
     // Merge VS Code sessions for status scanning
     const allKnown = [...allSessions, ...vscodeSessions];
@@ -3197,6 +3221,9 @@ ipcMain.handle('get-session-statuses', async () => {
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
   }
+  // All that took a while on a busy Mac; what a hook wrote meanwhile was shown
+  // already, and must not be put back to what it was before.
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
 
   const merged = withTermStatus(obj);
   // The pill sees what the dots see, the JSONL scan's statuses included.
@@ -3287,6 +3314,9 @@ ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
 import { registerSessionListingIpc } from './main/ipc/session-listing';
 registerSessionListingIpc();
 
+import { registerUsageReadingsIpc } from './main/ipc/usage-readings';
+registerUsageReadingsIpc();
+
 import { registerCodexSessionsIpc } from './main/ipc/codex-sessions';
 registerCodexSessionsIpc();
 
@@ -3372,6 +3402,35 @@ const ensureAutoListsWatcher = makeStoreWatcher(
       if (manual.known) onChange(combineLists(manual.value, auto));
     }, onError),
 );
+
+// What is paused (src/cli/session-pause-run.ts): only that the file changed; the
+// renderer then asks, since the file alone does not say what is still stopped.
+const ensurePausedWatcher = makeStoreWatcher(
+  'paused-programs',
+  'paused-programs-changed',
+  (onChange: (value: null) => void, onError: (err: Error) => void) =>
+    watchStoreFile(pausedFile(), () => ({ value: null, known: true }), onChange, onError),
+);
+
+import { registerSessionLoadIpc } from './main/ipc/session-load';
+const sessionLoadIpc = registerSessionLoadIpc({
+  showLoad: () => {
+    const open = getSwitcherWindow();
+    showSwitcherWindow('notification:memory');
+    const window = getSwitcherWindow();
+    const tell = () => window.webContents.send('show-session-load');
+    // A new page has no listener yet: sent once it has loaded.
+    if (open && !window.webContents.isLoading()) tell();
+    else window.webContents.once('did-finish-load', tell);
+  },
+  watchPaused: ensurePausedWatcher,
+  windowSeen: () => {
+    const window = getSwitcherWindow();
+    return !!window && window.isVisible() && !window.isMinimized();
+  },
+  usersChanged: () => getSwitcherWindow()?.webContents.send('memory-users-changed'),
+  titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
+});
 
 import { registerSessionMarksIpc } from './main/ipc/session-marks';
 registerSessionMarksIpc({ ensureMarksWatcher });
@@ -3538,6 +3597,21 @@ ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
 
 // --- Auto backups of the running sessions (session-auto-backup.ts) ---
 
+/** When this Mac started, good to a second or two, and its starts before. Asked once: neither changes while CodeV runs. */
+let restart: Restart = { bootAt: Date.now() - os.uptime() * 1000, starts: [] };
+const restartKnown = new Promise<void>((resolve) => {
+  // Right after a start the Mac is busy: seconds are not enough, and the offer can wait. Cut off, its answer is not whole.
+  execFile('/usr/bin/last', ['-y', '-n', '20', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 60_000 }, (err, stdout) => {
+    restart = { ...restart, starts: err ? [] : parseStarts(stdout || '') };
+    resolve();
+  });
+});
+// Null with the backups off: what is in the store then may be of any day.
+ipcMain.handle('get-restart', async () => {
+  await restartKnown;
+  return (await settings.get('session-auto-backup')) !== false ? restart : null;
+});
+
 // Read once at startup and on every toggle, so the scheduler's checks stay
 // synchronous (the quit write cannot await the settings store).
 let autoBackupEnabled = false;
@@ -3568,9 +3642,11 @@ const saveAutoBackup = (members: SessionListMember[], reason: AutoBackupReason):
   // which would wake every window's store watcher every 15 minutes.
   const current = readAutoListsResult();
   if (current.known && !withAutoBackup(current.value, list).saved) return;
+  // Reopening what ran before a restart changes the set again and again: that backup must not rotate out meanwhile.
+  const offered = listBeforeRestart(current.value.lists, restart, now.getTime())?.id;
   let saved = false;
   const res = mutateAutoLists((prev) => {
-    const r = withAutoBackup(prev, list);
+    const r = withAutoBackup(prev, list, undefined, offered);
     saved = r.saved;
     return r.lists;
   });
@@ -3759,5 +3835,11 @@ setReplyDeps(
 
 import { registerSessionExtrasIpc } from './main/ipc/session-extras';
 registerSessionExtrasIpc();
+
+import { featureUse, registerFeatureUseIpc } from './main/ipc/feature-use';
+registerFeatureUseIpc();
+
+import { registerReplyImagesIpc } from './main/ipc/reply-images';
+registerReplyImagesIpc();
 
 // Dock visibility managed via app.setActivationPolicy() (see set-app-mode handler)

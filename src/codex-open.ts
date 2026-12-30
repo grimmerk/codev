@@ -16,6 +16,7 @@ import * as path from 'path';
 import type { ViewerNotShown } from './background-session';
 import { CodexRowData, dotStatusOf } from './codex-rows';
 import { codexResumeCommand, CodexSession, readCodexSessions, RunningThreads, runningStateOf } from './cli/codex-sessions';
+import { answerOf, patience } from './cli/patience';
 import type { CodexHome } from './cli/session-send';
 
 /** A Codex TUI in some terminal. */
@@ -94,14 +95,19 @@ const real = (p: string): string => {
   }
 };
 
-const run = (file: string, args: string[]): Promise<string> =>
+const run = (file: string, args: string[]): Promise<string | null> =>
   new Promise((resolve) => {
-    // lsof exits 1 when it could not see one of the processes: take what it printed.
-    execFile(file, args, { encoding: 'utf-8', timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, (_e, stdout) => resolve(stdout || ''));
+    execFile(file, args, { encoding: 'utf-8', timeout: patience(5000), maxBuffer: 16 * 1024 * 1024 }, (e, stdout) =>
+      // lsof exits 1 when it could not see one of the processes: take what it printed.
+      resolve(answerOf(e, stdout) === null ? null : stdout || ''),
+    );
   });
 
-export const readCodexTuis = async (): Promise<CodexTui[]> => {
-  const pids = (await run('ps', ['-axo', 'pid=,tty=,comm=']))
+/** Null when the process list did not answer. */
+export const readCodexTuis = async (): Promise<CodexTui[] | null> => {
+  const listing = await run('ps', ['-axo', 'pid=,tty=,comm=']);
+  if (listing === null) return null;
+  const pids = listing
     .split('\n')
     .flatMap((l) => {
       const m = /^\s*(\d+)\s+ttys\d+\s+(.*?)\s*$/.exec(l);
@@ -113,9 +119,10 @@ export const readCodexTuis = async (): Promise<CodexTui[]> => {
     run('ps', ['eww', '-o', 'pid=,tty=,command=', '-p', list]),
     run('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', list]),
   ]);
+  if (envs === null) return null;
   const cwdOf = new Map<number, string>();
   let pid = 0;
-  for (const l of cwds.split('\n')) {
+  for (const l of (cwds ?? '').split('\n')) {
     if (l[0] === 'p') pid = Number(l.slice(1));
     else if (l[0] === 'n') cwdOf.set(pid, l.slice(1));
   }
@@ -130,7 +137,7 @@ export interface CodexTabDeps {
   homes: () => CodexHome[];
   read: (homes: CodexHome[]) => ReturnType<typeof readCodexSessions>;
   running: (homes: CodexHome[]) => Promise<Map<string, RunningThreads>>;
-  tuis: () => Promise<CodexTui[]>;
+  tuis: () => Promise<CodexTui[] | null>;
   /** Bring the terminal tab of this process forward; `message`: not now, and what to do about it. */
   switchTo: (pid: number, project: string) => Promise<'switched' | 'unreachable' | ViewerNotShown>;
   /** Asked right before a launch: false when one of this thread began a moment ago. */
@@ -180,6 +187,7 @@ const goToOpen = async (
   deps: Pick<CodexTabDeps, 'tuis' | 'switchTo'>,
 ): Promise<'switched' | string> => {
   const tuis = await deps.tuis();
+  if (!tuis) return 'That Codex session is open, but the list of processes did not answer, so CodeV cannot tell in which tab. Try again.';
   const tui = pickCodexTui(
     { sessionId: s.sessionId, home: real(h.home), project: real(s.project) },
     tuis,

@@ -11,20 +11,28 @@
  */
 export const LIVE_NAMES_INTERVAL_MS = 3000;
 
-/** Per session id: its name, '' when nobody chose one, and which process says so. */
-export type SessionNames = Record<string, { name: string; startedAt: number }>;
+/**
+ * Per session id: its name, '' when nobody chose one, and which process says
+ * so. With Claude Code's own word on what the session does (`busy`, `idle`,
+ * `waiting`, …) and since when, where that can be relied on: for the room.
+ */
+export type SessionNames = Record<string, { name: string; startedAt: number; status?: string; statusAt?: number }>;
 
 /**
  * Two processes can hold one session (a resumed copy), and a process that
  * died leaves its file: the newest process speaks.
  */
 export const registeredNames = (
-  registrations: readonly { sessionId: string; name: string; nameDerived?: true; startedAt: number }[],
+  registrations: readonly { sessionId: string; name: string; nameDerived?: true; startedAt: number; status?: string; statusUpdatedAt?: number }[],
 ): SessionNames => {
   const names: SessionNames = {};
   for (const r of registrations) {
     if (names[r.sessionId]?.startedAt >= r.startedAt) continue;
-    names[r.sessionId] = { name: r.nameDerived ? '' : r.name, startedAt: r.startedAt };
+    names[r.sessionId] = {
+      name: r.nameDerived ? '' : r.name,
+      startedAt: r.startedAt,
+      ...(r.status && r.statusUpdatedAt ? { status: r.status, statusAt: r.statusUpdatedAt } : {}),
+    };
   }
   return names;
 };

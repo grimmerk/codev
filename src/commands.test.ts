@@ -29,6 +29,7 @@ const state = (over: Partial<CommandState> = {}): CommandState => ({
     { path: '/Users/me/git/notes', name: 'notes' },
   ],
   defaultTerminal: 'ghostty',
+  ide: 'VSCode',
   ...over,
 });
 
@@ -61,6 +62,9 @@ const fakeActions = (): CommandActions => ({
   toggleSidePanel: vi.fn(),
   replyToSeveral: vi.fn(),
   showWaiting: vi.fn(),
+  showAway: vi.fn(),
+  showRoom: vi.fn(),
+  decide: vi.fn(),
   showCheatSheet: vi.fn(),
   runInTerm: vi.fn(),
 });
@@ -445,6 +449,16 @@ describe('running commands', () => {
     expect(terminals.optional).toBe(true);
   });
 
+  it('names the IDE that will open, not always VS Code', () => {
+    const [, terminals] = byId('session.new').args!;
+    const labels = (ide: string) => {
+      const all = terminals.choices(state({ ide, defaultTerminal: 'vscode' }));
+      return ['', 'vscode'].map((v) => all.find((c) => c.value === v)?.label);
+    };
+    expect(labels('VSCode')).toEqual(['Default (VS Code)', 'VS Code']);
+    expect(labels('Cursor')).toEqual(['Default (Cursor)', 'Cursor']);
+  });
+
   it('defines every id once', () => {
     expect(COMMAND_IDS.size).toBe(COMMANDS.length);
   });
@@ -516,5 +530,18 @@ describe('recently used', () => {
     expect(parseMru('{not json', known)).toEqual([]);
     expect(parseMru('{"a":1}', known)).toEqual([]);
     expect(parseMru(null, known)).toEqual([]);
+  });
+});
+
+describe('the room is an addition', () => {
+  it('takes no first place that an older command had, except for its own name', () => {
+    const old = COMMANDS.filter((c) => c.id !== 'sessions.room');
+    const first = (defs: typeof COMMANDS, q: string) => rankCommands(defs, state(), q, [])[0]?.def.id;
+    const words = new Set(old.flatMap((c) => [typeof c.title === 'string' ? c.title : '', ...(c.keywords ?? [])]).flatMap((t) => t.toLowerCase().split(/[^a-z]+/)).filter(Boolean));
+    const taken = [...words]
+      .flatMap((w) => Array.from({ length: w.length }, (_, n) => w.slice(0, n + 1)))
+      .filter((q) => first(COMMANDS, q) !== first(old, q));
+    expect([...new Set(taken)].filter((q) => !'room'.startsWith(q))).toEqual([]);
+    expect(first(COMMANDS, 'room')).toBe('sessions.room');
   });
 });

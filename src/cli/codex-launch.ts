@@ -7,6 +7,8 @@
  */
 
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 
 import { readRegistry } from './account-manager';
 import {
@@ -16,15 +18,20 @@ import {
   getCodexAccounts,
   resolveCodexHome,
 } from './codex-accounts';
+import { commonDirByFiles, repositoryRootByFiles } from './memory-dir';
+import { patience } from './patience';
 import { shellQuote } from './shell-quote';
 
 /**
  * The project's remote URLs, origin first, the way the shell helper lists
- * them. Empty outside a git repository, without remotes, or when git fails
- * or takes longer than a second.
+ * them. `answered` is false when git was stopped at the limit, could not be
+ * started, or failed inside a repository (a broken config, missing developer
+ * tools): then an empty list does not mean "no remotes".
  */
-export function gitRemotes(dir: string): string[] {
-  if (!dir) return [];
+export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: string[]; answered: boolean } {
+  if (!dir) return { urls: [], answered: true };
+  // In no repository: git has nothing to add, and a launch waits for this.
+  if (repositoryRootByFiles(dir) === null) return { urls: [], answered: true };
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
   const env = { ...process.env };
@@ -37,26 +44,64 @@ export function gitRemotes(dir: string): string[] {
   ]) {
     delete env[k];
   }
+  let answered = false;
   const run = (args: string[]): string => {
     try {
-      return execFileSync('git', ['-C', dir, ...args], {
+      const out = execFileSync('git', ['-C', dir, ...args], {
         env,
         encoding: 'utf-8',
-        timeout: 1000,
+        timeout: limitMs,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
+      answered = true;
+      return out;
     } catch {
       return '';
     }
   };
-  const urls = [
-    run(['remote', 'get-url', 'origin']).trim(),
-    ...run(['remote', '-v'])
-      .split('\n')
-      .map((l) => l.split(/\s+/)[1] || ''),
-  ].filter(Boolean);
-  return [...new Set(urls)];
+  // One call: `origin	<url> (fetch)`, … Origin's first address before all others,
+  // then git's order, as the generated shell functions have it.
+  const lines = run(['remote', '-v'])
+    .split('\n')
+    .map((l) => l.split(/\s+/))
+    .filter((w) => w[1]);
+  const urls = [...lines.filter((w) => w[0] === 'origin').slice(0, 1), ...lines].map((w) => w[1]);
+  return { urls: [...new Set(urls)], answered };
 }
+
+const lastRemotes = new Map<string, { urls: string[]; config: string }>();
+
+/** Changes when the repository's config does, so with its remotes; '' when that cannot be told. */
+const configStamp = (dir: string): string => {
+  try {
+    const gitDir = commonDirByFiles(dir);
+    if (!gitDir) return '';
+    const file = path.join(gitDir, 'config');
+    const { ino, mtimeMs, size } = fs.statSync(file);
+    return `${file} ${ino} ${mtimeMs} ${size}`;
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The remotes alone. A git that does not answer gives the ones it gave before,
+ * as long as the config is the same file still: whose repository it is decides
+ * which account gets the session. Without any, an owner rule may be missed,
+ * and that is said on stderr.
+ */
+export const gitRemotes = (dir: string, limitMs?: number): string[] => {
+  const config = configStamp(dir);
+  const { urls, answered } = readGitRemotes(dir, limitMs);
+  if (answered) {
+    lastRemotes.set(dir, { urls, config });
+    return urls;
+  }
+  const last = lastRemotes.get(dir);
+  if (last && config && last.config === config) return last.urls;
+  console.warn(`git did not say whose repository ${dir} is, so a rule for its owner may not have been applied`);
+  return urls;
+};
 
 /**
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the

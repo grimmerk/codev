@@ -161,6 +161,7 @@ describe('commands', () => {
 });
 
 it('recap, interruption, compaction', () => {
+  expect(piecesOfRecord({ type: 'system', subtype: 'away_summary', content: 'Two tests left. (turn off recaps in /config)' })).toEqual([{ type: 'recap', text: 'Two tests left.' }]);
   expect(piecesOfRecord({ type: 'system', subtype: 'away_summary', content: 'Two tests left. (disable recaps in /config)' })).toEqual([
     { type: 'recap', text: 'Two tests left.' },
   ]);

@@ -27,6 +27,7 @@ const api = {
   getRemoteAccessState: vi.fn(),
   getTranscriptArchiveStatus: vi.fn(async () => ({ enabled: true })),
   getSessionTerminalApp: vi.fn(async () => 'ghostty'),
+  getIDEPreference: vi.fn(async () => 'Cursor'),
   openClaudeSession: vi.fn(),
   resumeSessionInTerminal: vi.fn(),
   attachBackgroundSession: vi.fn(async () => ({ ok: true })),
@@ -203,6 +204,7 @@ describe('useCommandPalette', () => {
       remoteAccess: 'unknown',
       archive: 'on',
       defaultTerminal: 'ghostty',
+      ide: 'Cursor',
     });
     await h.run(() => ref.current.close());
     expect(h.current.palette).toBeNull();
@@ -243,7 +245,7 @@ describe('useKeyboardLayers', () => {
   const paletteOpenRef = { current: false };
   const closePalette = vi.fn();
   const forceFocusOnInput = vi.fn();
-  type P = { details?: boolean; settings?: boolean; mode?: SwitcherMode };
+  type P = { details?: boolean; settings?: boolean; sendTo?: boolean; decide?: boolean; mode?: SwitcherMode };
   const useLayers = (p: P) =>
     useKeyboardLayers({
       identityUi: { hasOpenLayer: () => !!p.details } as any,
@@ -251,6 +253,8 @@ describe('useKeyboardLayers', () => {
       saveListPrompt: null,
       launchPicker: null,
       settingsOpen: !!p.settings,
+      sendToOpen: !!p.sendTo,
+      decideOpen: !!p.decide,
       paletteOpenRef,
       paletteInputRef: { current: null },
       forceFocusOnInput,
@@ -266,6 +270,10 @@ describe('useKeyboardLayers', () => {
     await h.rerender({ settings: true });
     expect(owns()).toBe(true);
     await h.rerender({ details: true });
+    expect(owns()).toBe(true);
+    await h.rerender({ sendTo: true });
+    expect(owns()).toBe(true);
+    await h.rerender({ decide: true });
     expect(owns()).toBe(true);
     await h.rerender({});
     expect(owns()).toBe(false);
@@ -368,7 +376,7 @@ describe('createRowActions', () => {
 
 describe('command-context', () => {
   it('a process without a session is no selection', () => {
-    const state = (row: ListViewSession | undefined, mode = 'sessions') =>
+    const build = (row: ListViewSession | undefined, mode = 'sessions', over = {}) =>
       buildCommandState({
         mode: mode as SwitcherMode,
         selectedSessionIndex: 0,
@@ -378,17 +386,24 @@ describe('command-context', () => {
         expiredSessions: {},
         backgroundPidOf: () => undefined,
         liveOnlyActive: false,
+        roomActive: false,
         pinnedOnlyActive: false,
         isSearchingSessions: false,
         listViewActive: false,
         pinnedOnly: false,
+        ...over,
         paletteInfo: {
           remoteAccess: 'unknown',
           archive: 'unknown',
           defaultTerminal: 'iterm2',
+          ide: 'VSCode',
         },
         pathArray: [],
-      }).commandState.selected;
+      }).commandState;
+    const state = (row: ListViewSession | undefined, mode = 'sessions') => build(row, mode).selected;
+    // The room is the live scope: its sessions can be saved, but the live command has nothing to turn off.
+    expect(build(undefined, 'sessions', { liveOnlyActive: true })).toMatchObject({ liveOnly: true, canSaveList: true });
+    expect(build(undefined, 'sessions', { liveOnlyActive: true, roomActive: true })).toMatchObject({ liveOnly: false, canSaveList: true });
     expect(state(session('a'))).toMatchObject({ title: 'a', pinned: true });
     expect(state(session('pid:1', { __liveOrphan: true }))).toBeNull();
     expect(state(session('a'), 'projects')).toBeNull();
@@ -406,6 +421,9 @@ describe('command-context', () => {
       toggleSidePanel: vi.fn(),
       replyToSeveral: vi.fn(),
       showWaiting: vi.fn(),
+      showAway: vi.fn(),
+      showRoom: vi.fn(),
+      decide: vi.fn(),
       ...over,
     } as unknown as CreateCommandActionsContext;
     return { c, ...createCommandActions(c) };
@@ -429,6 +447,13 @@ describe('command-context', () => {
     vi.mocked(c.toggleSidePanel).mockImplementation(() => expect(c.modeRef.current).toBe('sessions'));
     commandActions.toggleSidePanel();
     expect(c.toggleSidePanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('so does the room', () => {
+    const { c, commandActions } = setup();
+    vi.mocked(c.showRoom).mockImplementation(() => expect(c.modeRef.current).toBe('sessions'));
+    commandActions.showRoom();
+    expect(c.showRoom).toHaveBeenCalledTimes(1);
   });
 
   it('a command for the Term tab waits for its shell, not for a busy one', async () => {

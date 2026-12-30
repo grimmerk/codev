@@ -235,7 +235,7 @@ describe('accounts.sh — the Codex section', () => {
       fs.writeFileSync(
         path.join(bin, 'codex'),
         // One [..] per argument, so a split or joined argument shows.
-        '#!/bin/sh\nprintf "home=%s args=" "${CODEX_HOME:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
+        '#!/bin/bash\nprintf "home=%s args=" "${CODEX_HOME:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
         { mode: 0o755 },
       );
       const file = path.join(dir, 'accounts.sh');
@@ -472,7 +472,28 @@ describe('references follow remove and rename', () => {
   });
 });
 
-describe('the generated claude launchers choose the Codex account (real shells)', () => {
+/** A repository in a new folder of `parent`: made by one `git init` for all, since a busy machine starts git slowly. */
+let emptyGitDir = '';
+const repository = (parent: string, url?: string): string => {
+  const d = fs.mkdtempSync(path.join(parent, 'repo-'));
+  if (!emptyGitDir) {
+    const first = makeTempDir('codex-git-');
+    execFileSync('git', ['init', '-q', first]);
+    emptyGitDir = path.join(first, '.git');
+  }
+  fs.cpSync(emptyGitDir, path.join(d, '.git'), { recursive: true });
+  // What `git remote add origin <url>` writes.
+  if (url)
+    fs.appendFileSync(
+      path.join(d, '.git', 'config'),
+      `[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+    );
+  return d;
+};
+
+// Every test from here on starts real shells and git, which is seconds on a busy machine.
+// (The commands themselves have no limit, as in the user's shell.)
+describe('the generated claude launchers choose the Codex account (real shells)', { timeout: 60_000 }, () => {
   const HOME_ = os.homedir();
   const reg = (): Registry => ({
     version: 1,
@@ -505,17 +526,12 @@ describe('the generated claude launchers choose the Codex account (real shells)'
     fs.writeFileSync(
       path.join(bin, 'claude'),
       // One [..] per argument, so a split or joined argument shows.
-      '#!/bin/sh\nprintf "codex=%s config=%s args=" "${CODEX_HOME:-unset}" "${CLAUDE_CONFIG_DIR:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
+      '#!/bin/bash\nprintf "codex=%s config=%s args=" "${CODEX_HOME:-unset}" "${CLAUDE_CONFIG_DIR:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
       { mode: 0o755 },
     );
     const file = path.join(dir, 'accounts.sh');
     fs.writeFileSync(file, generateAccountsSh(r));
-    const repo = (url?: string): string => {
-      const d = fs.mkdtempSync(path.join(dir, 'repo-'));
-      execFileSync('git', ['init', '-q', d]);
-      if (url) execFileSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
-      return d;
-    };
+    const repo = (url?: string): string => repository(dir, url);
     const run = (shell: string, cwd: string, script: string, env = {}) =>
       execFileSync(shell, ['-c', `. "${file}"\n${script}`], {
         cwd,
@@ -593,17 +609,20 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       'https://git.example.com:8443/acme/repo.git',
       'https://github.com/acme/repo@v.git',
     ];
-    for (const url of urls) {
-      const owner = remoteOwner(url);
-      const r = reg();
-      r.codexOrgs = { [owner]: 'work' };
-      const { repo, run } = setup(r);
-      const d = repo(url);
-      for (const shell of ['zsh', 'bash']) {
-        expect(run(shell, d, '_codev_codex_org_home'), `${shell} ${url}`).toBe(
-          '/Users/someone/.codex-work\n',
-        );
-      }
+    // All of them as remotes of one repository, and an account of its own for
+    // each owner: then one call in each shell answers for every form.
+    const home = (url: string) => `/Users/someone/.codex-${[...new Set(urls.map(remoteOwner))].indexOf(remoteOwner(url))}`;
+    const r = reg();
+    r.codexAccounts = urls.map((url) => ({ label: `for-${remoteOwner(url)}`, home: home(url) }));
+    r.codexAccounts = r.codexAccounts.filter((a, n, all) => all.findIndex((b) => b.label === a.label) === n);
+    r.codexOrgs = Object.fromEntries(urls.map((url) => [remoteOwner(url), `for-${remoteOwner(url)}`]));
+    const { repo, run } = setup(r);
+    const d = repo();
+    fs.appendFileSync(path.join(d, '.git', 'config'), urls.map((url, n) => `[remote "r${n}"]\n\turl = ${url}\n`).join(''));
+    for (const shell of ['zsh', 'bash']) {
+      const said = run(shell, d, '_codev_codex_org_matches').trim().split('\n');
+      // `git remote -v` names each twice: for fetch and for push.
+      expect(said, shell).toEqual(urls.flatMap((url) => [`O:${home(url)}`, `O:${home(url)}`]));
     }
   });
 
@@ -624,6 +643,23 @@ describe('the generated claude launchers choose the Codex account (real shells)'
     execFileSync('git', ['-C', d2, 'remote', 'add', 'zz', 'git@github.com:acme/x.git']);
     for (const shell of ['zsh', 'bash']) {
       expect(t.run(shell, d2, '_codev_codex_org_home')).toBe('/Users/someone/.codex\n');
+    }
+  });
+
+  it('an address with a broken byte does not hide the enforced rule of a later remote', { timeout: 60_000 }, () => {
+    const r = reg();
+    r.codexEnforcedOrgs = ['acme'];
+    const { repo, run } = setup(r);
+    const d = repo('https://github.com/someone/x');
+    const config = path.join(d, '.git', 'config');
+    const remotes = Buffer.concat([
+      Buffer.from('[remote "bad"]\n\turl = https://example.com/'),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('/x\n[remote "later"]\n\turl = git@github.com:Acme/x.git\n'),
+    ] as unknown as Uint8Array[]);
+    fs.appendFileSync(config, remotes as unknown as Uint8Array);
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, d, '_codev_codex_org_home', { LC_ALL: 'en_US.UTF-8' })).toBe('/Users/someone/.codex-work\n');
     }
   });
 
@@ -770,7 +806,7 @@ describe('parseCodexOpts', () => {
 });
 
 describe('codev account codex which --json (throwaway HOME)', () => {
-  it('prints one object with the choice, for programs', async () => {
+  it('prints one object with the choice, for programs', { timeout: 60_000 }, async () => {
     const home = makeTempDir('codex-json-');
     const saved = process.env.HOME;
     process.env.HOME = home;
@@ -790,9 +826,12 @@ describe('codev account codex which --json (throwaway HOME)', () => {
           codexOrgs: { acme: 'work' },
         }),
       );
-      const repo = path.join(home, 'repo');
-      execFileSync('git', ['init', '-q', repo]);
-      execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:Acme/x.git']);
+      const repo = repository(home, 'git@github.com:Acme/x.git');
+      // This is about the choice. What happens when git does not answer in time: codex-launch.test.ts.
+      vi.doMock('./patience', async (actual) => ({
+        ...(await actual<typeof import('./patience')>()),
+        patience: () => 60_000,
+      }));
       const { runAccountCli } = await import('./codev-account');
       expect(runAccountCli(['codex', 'which', '--json', repo])).toBe(0);
       expect(JSON.parse(out[0])).toEqual({
@@ -838,6 +877,7 @@ describe('codev account codex which --json (throwaway HOME)', () => {
       expect(runAccountCli(['codex', 'which', '--json', home])).toBe(0);
       expect(JSON.parse(out[0])).toMatchObject({ account: null, home: null, why: 'none', org: null });
     } finally {
+      vi.doUnmock('./patience');
       log.mockRestore();
       process.env.HOME = saved;
       vi.resetModules();

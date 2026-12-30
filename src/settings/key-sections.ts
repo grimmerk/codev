@@ -31,6 +31,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
       { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
       { keys: 'd', label: 'In “Waiting for You”: Put the Question Away (row picked with ↑↓)' },
+      { keys: 'a', label: 'In “Waiting for You”: Answer One at a Time, from This Row (⌘] Later · ⌘[ Back · ⌘D Put Away)' },
       { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌥X', label: 'Reply to Several: Tick It (in a Saved List: Tick It for ▶ Open)' },
@@ -46,6 +47,10 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
     title: 'Conversation',
     where: '⌘O',
     rows: [
+      { keys: 'q', label: 'Quote the Selected Text in the Reply (also in the Side Panel)' },
+      { keys: 't', label: 'Put the Selected Text into the Reply of Another Session' },
+      { keys: '⌘1 … ⌘9', label: 'Quote an Open Question (while Their List Is Open)' },
+      { keys: 'Tab / ⇧Tab', label: 'Next / Previous Answer in a Reply With Quotes' },
       { keys: '⌘F', label: 'Find' },
       { keys: '↩ / ⇧↩', label: 'Next / Previous Match (in Find)' },
       { keys: '↩', label: 'Send the Reply' },

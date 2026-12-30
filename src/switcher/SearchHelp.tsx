@@ -99,6 +99,7 @@ export const SearchHelp = (props: SearchHelpProps) => {
           ['r', 'reply here (empty search, row picked with ↑↓)'],
           ['⌥R', 'reply here, also while searching or filtering'],
           ['d', 'in “Waiting for you”: put the question away (row picked with ↑↓)'],
+          ['a', 'in “Waiting for you”: answer one at a time, from this row on'],
           ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
           ['⌘→', 'details under the row'],
           ['⌥X', 'reply to several: tick it; in a saved list: tick it for ▶ open'],

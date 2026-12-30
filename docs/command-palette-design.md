@@ -120,7 +120,8 @@ that there is none.
 the Projects tab's projects (the same list as the Projects tab), filtered as you type; `↩`
 launches Claude Code there in the terminal set in Settings → General → Launch Terminal,
 through the same path as `⌘↩` on the Projects tab. ③ `Tab` instead goes to the terminal
-step: iTerm2, Terminal.app, Ghostty, cmux, VS Code or CodeV's own Term tab. The choice
+step: iTerm2, Terminal.app, Ghostty, cmux, VS Code ("Cursor" when that is the IDE in
+Settings, since it is what opens) or CodeV's own Term tab. The choice
 applies to this one launch; the setting is not changed. Main accepts only a terminal on
 the list in `src/launch-terminals.ts` and falls back to the setting for anything else.
 

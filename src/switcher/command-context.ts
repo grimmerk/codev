@@ -28,6 +28,8 @@ export interface BuildCommandStateContext {
   expiredSessions: Record<string, true>;
   backgroundPidOf: (s: any) => number | undefined;
   liveOnlyActive: boolean;
+  /** The room is open: the live scope, but not as a list the live command could turn off. */
+  roomActive: boolean;
   pinnedOnlyActive: boolean;
   isSearchingSessions: boolean;
   listViewActive: boolean;
@@ -36,6 +38,7 @@ export interface BuildCommandStateContext {
     remoteAccess: 'on' | 'off' | 'unknown';
     archive: 'running' | 'on' | 'off' | 'unknown';
     defaultTerminal: string;
+    ide: string;
   };
   pathArray: ProjectOption[];
 }
@@ -75,6 +78,12 @@ export interface CreateCommandActionsContext {
   replyToSeveral: () => void;
   /** Opens "Waiting for you" (src/waiting-view). */
   showWaiting: () => void;
+  /** Opens "Since you were away" (src/away-view). */
+  showAway: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
+  /** The same list, one card at a time (src/decide). */
+  decide: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -88,6 +97,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
     expiredSessions,
     backgroundPidOf,
     liveOnlyActive,
+    roomActive,
     pinnedOnlyActive,
     isSearchingSessions,
     listViewActive,
@@ -118,7 +128,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
     canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
-    liveOnly: liveOnlyActive,
+    liveOnly: liveOnlyActive && !roomActive,
     pinnedOnly,
     remoteAccess: paletteInfo.remoteAccess,
     archive: paletteInfo.archive,
@@ -127,6 +137,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
       name: (o.value.split('/').filter(Boolean).pop() || o.value).replace(/\.code-workspace$/, ' (Workspace)'),
     })),
     defaultTerminal: paletteInfo.defaultTerminal,
+    ide: paletteInfo.ide,
   };
   return { paletteSession, commandState };
 };
@@ -158,6 +169,9 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     toggleSidePanel,
     replyToSeveral,
     showWaiting,
+    showAway,
+    showRoom,
+    decide,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -227,6 +241,18 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showWaiting: () => {
       switchTab('sessions');
       showWaiting();
+    },
+    showAway: () => {
+      switchTab('sessions');
+      showAway();
+    },
+    showRoom: () => {
+      switchTab('sessions');
+      showRoom();
+    },
+    decide: () => {
+      switchTab('sessions');
+      decide();
     },
     toggleSidePanel: () => {
       switchTab('sessions');

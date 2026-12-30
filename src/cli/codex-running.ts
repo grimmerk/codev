@@ -19,6 +19,7 @@ import * as path from 'path';
 import { CodexRpc, connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { connectDaemon } from './codex-server';
 import type { RunningThreads } from './codex-sessions';
+import { patience } from './patience';
 import { isFullSessionId } from './session-identity';
 import { CodexHome, CodexThread, listHomeThreads } from './session-send';
 
@@ -35,7 +36,7 @@ export interface CodexRunningDeps {
 /** `lsof -Fn`: one `n<path>` line per open file. It exits 1 when any of the files is open nowhere. */
 export const openFilesByLsof = (files: string[], bin = '/usr/sbin/lsof'): Promise<string[]> =>
   new Promise((resolve, reject) => {
-    execFile(bin, ['-Fn', '--', ...files], { encoding: 'utf-8', timeout: 5000 }, (error: any, stdout) => {
+    execFile(bin, ['-Fn', '--', ...files], { encoding: 'utf-8', timeout: patience(5000) }, (error: any, stdout) => {
       if (error && (error.killed || error.code !== 1)) return reject(error);
       resolve(
         (stdout || '')

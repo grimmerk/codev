@@ -230,12 +230,38 @@ text and the Return together, so there the check runs just before `osascript` (t
 script takes about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
 fails counts as "no".
 
+③b **What the session says itself.** The hooks do not know every dialog. At a sandbox
+request, or when a tool draws its own question (computer use), the status file still
+says `working`; at `/model` or `/config` it says `idle`. Claude Code's registration of
+the process (`sessions/<pid>.json`) says `waiting` at each of them, so it is read beside
+the status file, and `waiting` counts as `needs-attention`. Its other words are not
+used: about a turn the hooks know more. The same file names the session that the process
+runs. After `/clear`, `/resume` or `/branch` that is another one, and nothing is sent
+(`other-session`). Without such a file the hooks decide alone, as before. A file
+that could be read a moment ago and cannot now counts as an unknown state. Measured with
+2.1.358: `/config` and `/model` say `waiting` while they are open, with a new
+`statusUpdatedAt` each, and `idle` when they are closed; `/clear` changes the id.
+
+**One yes, one prompt.** The `confirmKey` of `needs-attention` holds the time since when
+the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
+A yes given for the prompt on screen does not answer the one that took its place.
+
+**One id, two accounts.** A row can be older than the account its session runs in now, so
+the text follows the process. But when the account of the row has a transcript of its own
+under the id, the running one is another session: CodeV asks (`to-<account>` in the key).
+In the background without a viewer it refuses: the hidden `claude --resume` goes by the id.
+
 ④c **The state, once more.** Finding the terminal and the pause between the paste and the
 Enter take long enough for a permission prompt to open. So with each ④b check the state of
 ③ is read again. A state the person did not confirm stops the send: before the paste as a
 new `confirm-busy`, after it as `pasted-not-sent` — the text stays in the prompt, the Enter
 is not pressed, and the message says why. Terminal.app has only the check before its one
 write. A prompt that opens in the last moment, after the check, is still not caught.
+
+**No answer is not a no.** An AppleScript or `cmux` that takes too long is stopped, and it
+may have typed the text all the same. So the text counts as unsent in the box from just
+before the write until its Enter (or until the script says that it found no tab): the
+message says that the text may have arrived, and the next reply asks first.
 
 **The Term tab can be respawned.** A reply to CodeV's own Term tab is bound to the pty that
 was looked up in ④, not to its tty name (the system reuses those). If the tab was closed or
@@ -255,7 +281,28 @@ the start of the line only, and `tty=` only from the text after the title's clos
 ⑤ **Paste, then Enter.** The text goes in as a bracketed paste (`ESC[200~ … ESC[201~`),
 so a newline inside it is a newline in Claude Code's prompt, not a submit; Enter (`\r`)
 follows as a separate write 150–200 ms later. A single write of `text\r` risks being
-taken as one paste, with the Enter inside it. Per terminal:
+taken as one paste, with the Enter inside it.
+
+Claude Code marks a paste of three or more line ends, or of more than about 800
+characters, as `<pasted_content>`, and tells Claude that such text comes from somewhere
+else, so instructions in it count only where the person's own message asks for them. What
+the person typed in a CodeV box is their own message, so it goes in as several small pastes
+in a row, which are recorded as typed (`pasteParts`). A log or a web page they pasted into
+the box is not, and has to keep the mark it would get in the terminal.
+
+The boxes therefore follow every edit (`src/written-text.ts`): what adds three line ends or
+more than 400 characters in one edit was not typed, whether it is a paste, a drop or an
+undo that brings one back. Such a part follows the later edits: words typed inside it
+belong to it, words beside it do not. The reply names the parts (`ReplyTarget.foreign`),
+and each goes in as one paste. (A first version remembered the pasted strings and looked
+for them in the text. It lost blocks that were edited line by line, and marked typed words
+that repeated 16 characters of a paste, such as a path.)
+
+When in doubt the whole text is one paste: a caller that says nothing, a box whose text is
+not the recorded one, parts that do not fit the text, more than 60 pieces. The phone page
+follows the same rule but says only "typed throughout" or nothing. A resume with the text
+as its first prompt, and a background session, get it as an argument, and never had a mark.
+Per terminal:
 
 | Where | How the text goes in | How Enter goes in | Multi-line |
 |---|---|---|---|
@@ -271,7 +318,7 @@ terminal set in Settings → Sessions, with the reply as its first prompt:
 builder every other resume uses (account, `CLAUDE_CONFIG_DIR`, memory redirect). The
 text never goes into an AppleScript or shell string of the launcher: the whole line is
 written to a script in a new private temp directory, and the terminal is given only
-`sh '<that script>'`. The script deletes its directory, then resumes. With VS Code as
+`bash '<that script>'`. The script deletes its directory, then resumes. With VS Code as
 the session terminal this is refused. With CodeV's Term tab, it is refused while a
 `claude` already runs there (the reply must not interrupt it), and unless the tab's own
 shell holds the foreground (④b's check, on the shell's pid) — an editor, a REPL or ssh

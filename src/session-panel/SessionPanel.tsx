@@ -9,11 +9,17 @@
  */
 import { FC, useEffect, useRef, useState } from 'react';
 
+import { engineAfter, ReplyEngine } from '../cli/reply-engine';
 import type { TurnState } from '../cli/session-turn';
-import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
+import { countUse } from '../count-use';
+import type { PullMark } from '../pull-state/pull-mark';
+import { PullMarkText } from '../pull-state/PullMarkText';
+import { ConversationPanelHost, ConversationTarget, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
+import type { SendToSource } from '../send-to/send-to';
 import type { ReplyResult } from '../session-reply';
 import { buttonStyle, chipStyle, ChipVariant, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
+import { EngineLine } from './EngineLine';
 import { DIVIDER_WIDTH, MIN_PANEL_WIDTH } from './panel-layout';
 import { createSettler, Settler } from './panel-selection';
 import type { SessionPanelState, Undelivered } from './use-session-panel';
@@ -25,6 +31,8 @@ export interface PanelInfo {
   accountLabel?: string;
   branch?: string;
   pr?: { prNumber: number; prUrl: string };
+  /** Its state on GitHub, when that is on and known (src/pull-state). */
+  prMark?: PullMark | null;
   /** The dot's status: working, needs-attention, idle, or '' when unknown. */
   status: string;
   running: boolean;
@@ -41,10 +49,6 @@ const stateChip = (info: PanelInfo, turn: TurnState['state']): { label: string; 
   if (status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
   return { label: 'idle', variant: 'live' };
 };
-
-/** `claude-opus-5-6-20261101` → `opus-5-6`. */
-export const shortModel = (model: string): string =>
-  model.replace(/^.*claude-/, '').replace(/-\d{8}.*$/, '').replace(/\[.*$/, '');
 
 export const SessionPanel: FC<{
   width: number;
@@ -63,6 +67,7 @@ export const SessionPanel: FC<{
   onOpenSession: () => void;
   onHide: () => void;
   onShowSession: (sessionId: string) => void;
+  onSendTo: (text: string, source: SendToSource) => void;
   undelivered: Undelivered[];
   setUndelivered: SessionPanelState<unknown>['setUndelivered'];
   scrollerRef: ConversationPanelHost['scrollerRef'];
@@ -95,19 +100,23 @@ export const SessionPanel: FC<{
     if (props.replyRequest) settlerRef.current?.flush();
   }, [props.replyRequest, shownKey]);
 
-  const [model, setModel] = useState<{ id: string; name: string } | null>(null);
+  // Read, not only passed on the way down the list, or left behind a hidden
+  // window or ⌘O.
+  useEffect(() => {
+    if (!settled || props.covered) return;
+    const timer = window.setTimeout(() => !document.hidden && countUse('panel.session'), 3000);
+    return () => window.clearTimeout(timer);
+  }, [settled, props.covered]);
+
+  const [engine, setEngine] = useState<{ id: string; of: ReplyEngine } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);
-  const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
-    if (result?.ok) return;
+  const keep = (to: ConversationTarget, message: string, unsure: boolean, note?: true) =>
     setUndelivered((list) => [
-      ...list.filter((u) => u.sessionId !== to.sessionId),
-      {
-        sessionId: to.sessionId,
-        title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8),
-        message: result?.message ?? 'the request failed',
-        unsure: result?.via === 'background-unconfirmed',
-      },
+      ...list.filter((u) => u.sessionId !== to.sessionId || u.note !== note),
+      { sessionId: to.sessionId, title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8), message, unsure, ...(note ? { note } : {}) },
     ]);
+  const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
+    if (!result?.ok) keep(to, result?.message ?? 'the request failed', result?.via === 'background-unconfirmed');
   };
   const dismiss = (sessionId: string) =>
     setUndelivered((list) => (list.some((u) => u.sessionId === sessionId) ? list.filter((u) => u.sessionId !== sessionId) : list));
@@ -162,7 +171,7 @@ export const SessionPanel: FC<{
         style={{ width: `${width}px`, flexShrink: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: SURFACE.base, color: TEXT.primary }}
       >
         {undelivered.map((u) => (
-          <div key={u.sessionId} role="alert" style={{ display: 'flex', gap: '6px', alignItems: 'center', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
+          <div key={`${u.sessionId}${u.note ? ' note' : ''}`} role="alert" style={{ display: 'flex', gap: '6px', alignItems: 'center', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
             <span style={{ flex: 1, minWidth: 0 }}>
               {u.unsure ? 'Your reply to' : 'Not sent to'} “{u.title}”: {u.message}
             </span>
@@ -203,18 +212,19 @@ export const SessionPanel: FC<{
                 {info.accountLabel && <span style={chipStyle('lineage')}>{info.accountLabel}</span>}
                 {info.pr && (
                   <button
-                    title={info.pr.prUrl}
+                    title={info.prMark ? `${info.pr.prUrl}\n${info.prMark.tip}` : info.pr.prUrl}
                     onClick={() => window.electronAPI.openExternal(info.pr!.prUrl)}
                     style={{ ...chipStyle('list'), background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}
                   >
                     PR #{info.pr.prNumber}
+                    <PullMarkText mark={info.prMark ?? null} />
                   </button>
                 )}
                 <span title={target.project} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {info.projectName}
                   {info.branch ? ` [${info.branch}]` : ''}
-                  {model?.id === shownKey && model ? ` · ${shortModel(model.name)}` : ''}
                 </span>
+                {engine?.id === shownKey && engine && <EngineLine engine={engine.of} />}
               </div>
               {props.held && (
                 <div style={{ marginTop: '3px', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
@@ -234,6 +244,8 @@ export const SessionPanel: FC<{
                   background: target.background,
                 }}
                 onClose={props.focusList}
+                // By its title only: `info.title` can be a first prompt or a folder.
+                onSendTo={(text, source) => props.onSendTo(text, { ...source, title: target.fallbackTitle ?? '' })}
                 panel={{
                   working: info.status === 'working',
                   lastPrompt: info.lastPrompt,
@@ -241,9 +253,15 @@ export const SessionPanel: FC<{
                   onReplyFocused: props.onReplyFocused,
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
-                  onModel: (name) => setModel({ id: shownKey, name }),
+                  onEngine: (news, fresh) =>
+                    setEngine((was) => {
+                      const of = engineAfter(!fresh && was?.id === shownKey ? was.of : null, news);
+                      if (!of) return null;
+                      return was?.id === shownKey && was.of === of ? was : { id: shownKey, of };
+                    }),
                   onTurn: (state) => setTurn({ id: shownKey, state }),
                   onAnsweredAway,
+                  onNoteAway: (to, note) => keep(to, note, true, true),
                   onReplyEdited: () => dismiss(target.sessionId),
                   scrollerRef: props.scrollerRef,
                   placeRef: props.placeRef,

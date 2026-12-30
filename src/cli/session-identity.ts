@@ -72,6 +72,11 @@ export interface HistorySession {
   accountDir: string;
   accountConfigDirEnv: string | null;
   accountIsAnchor: boolean;
+  /**
+   * Not in the history: a background session (background-jobs.ts). When it
+   * last did anything, since the time of its last prompt is not known.
+   */
+  background?: { lastActivityMs: number };
 }
 
 export interface HistoryScan {

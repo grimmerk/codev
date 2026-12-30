@@ -23,6 +23,9 @@ export interface UseLiveScopeContext {
   liveOnly: boolean;
   liveOnlyRef: MutableRefObject<boolean>;
   setLiveOnly: Dispatch<SetStateAction<boolean>>;
+  setLiveFromSetting: Dispatch<SetStateAction<boolean>>;
+  /** A search looks past the live scope now (session-list-view.ts). */
+  searchesAll: boolean;
   setViewingListId: Dispatch<SetStateAction<string | null>>;
   resetSelection: () => void;
   viewingListId: string | null;
@@ -37,6 +40,9 @@ export const useLiveScopeState = () => {
   // persisted — it describes this moment, not a preference.
   const [liveOnly, setLiveOnly] = useState(false);
   const liveOnlyRef = useRef(false);
+  // Is the live scope on because the setting turned it on (not the chip)?
+  // Then a search looks at every session (session-list-view.ts).
+  const [liveFromSetting, setLiveFromSetting] = useState(false);
   // Per-row process figures inside the live scope. Off by default: memory
   // and uptime track message count closely enough that on most rows they
   // are noise (user verdict, second live test); the one number that says
@@ -54,6 +60,8 @@ export const useLiveScopeState = () => {
     liveOnly,
     setLiveOnly,
     liveOnlyRef,
+    liveFromSetting,
+    setLiveFromSetting,
     liveStats,
     setLiveStats,
     liveReport,
@@ -69,6 +77,8 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
     liveOnly,
     liveOnlyRef,
     setLiveOnly,
+    setLiveFromSetting,
+    searchesAll,
     setViewingListId,
     resetSelection,
     viewingListId,
@@ -101,10 +111,16 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
       // Same: never replace a good report with nothing.
     }
   };
+  const markFromSetting = (on: boolean) => {
+    liveFromSettingRef.current = on;
+    setLiveFromSetting(on);
+  };
   const toggleLiveOnly = () => {
-    const next = !liveOnly;
+    // While a search looks past the scope the chip is not on: a click asks
+    // for the running sessions only, in this search too.
+    const next = searchesAll || !liveOnly;
     liveOnlyRef.current = next;
-    liveFromSettingRef.current = false;
+    markFromSetting(false);
     setLiveOnly(next);
     // Scopes are exclusive: entering one leaves the other.
     if (next) setViewingListId(null);
@@ -114,7 +130,7 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
   // Settings → Sessions → "When the window opens, show" (sessions-open-scope.ts):
   // with Running only, each open of the Sessions tab starts in the live scope.
   const sessionsOpenScopeRef = useRef<SessionsOpenScope>(readSessionsOpenScope(window.localStorage));
-  // Is the live scope on because the setting turned it on (not the chip)?
+  // The state above, for the listeners below: they are from the first render.
   const liveFromSettingRef = useRef(false);
   const applyOpenScope = () => {
     const change = openScopeChange({
@@ -123,10 +139,14 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
       liveFromSetting: liveFromSettingRef.current,
       viewingList: viewingListIdRef.current !== null,
     });
-    if (!change) return;
+    if (!change) {
+      // On already, maybe by the chip: from this open on it is the setting's.
+      if (sessionsOpenScopeRef.current === 'live' && liveOnlyRef.current) markFromSetting(true);
+      return;
+    }
     const live = change === 'live';
     liveOnlyRef.current = live;
-    liveFromSettingRef.current = live;
+    markFromSetting(live);
     setLiveOnly(live);
     resetSelection();
     if (live) refreshLiveReport();

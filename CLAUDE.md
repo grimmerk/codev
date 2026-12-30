@@ -93,6 +93,7 @@ CodeV is an Electron menu bar app with three main features:
 - `src/cli-launch.ts` — A CLI command line that arrives as the app (no `ELECTRON_RUN_AS_NODE`): it exits, and a running CodeV ignores it; `src/window-front-log.ts` logs why the window came forward (pass a reason to `showSwitcherWindow`)
 - `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
 - `src/shortcut-defaults.ts` — Every global shortcut and its default
+- `src/feature-use.ts` — Opt-in count of feature use per day (names and numbers, local file); a new feature adds its name to `FEATURES` and calls `countUse(name)` (`src/count-use.ts`)
 - `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents
@@ -102,9 +103,16 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
+- `docs/decide-design.md` — "One at a time": the waiting sessions as cards, why ↩ can never reach the next session, when it asks first
+- `docs/quote-reply-design.md` — Quoting selected text into the reply draft (`q`): the form of the list, undo, what the button and key may take; the open questions above the reply box: which turns and words count
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)
+- `docs/session-now-design.md` — `codev session now`: one report of sessions, what they did (facts apart from claims), own pull requests, usage limits (the folder any program can write), machine; null never means nothing
+- `docs/session-start-design.md` — `codev session start` / `finish`: a background session in its own worktree with `node_modules` cloned per package, trust, what is left and the token that says yes to it
 - `docs/session-waiting-design.md` — `codev session waiting`: which sessions wait for the user (prompt, plain-text question, usage limit), the text rule and its measured accuracy, the JSON and how kinds are added; § 10 the list in the Sessions tab
+- `docs/session-load-design.md` — What each session costs the Mac: CPU and memory of its whole process tree (`codev session load`, `stats` in the live view), whose a process is, what a look costs; the warning before memory runs out, and `codev session pause` / `unpause`
+- `docs/session-room-design.md` — The room: running sessions as animals in the Sessions tab; what a pose may claim, the layout, the drawing and its cost
 - `docs/session-suggest-design.md` — `codev session suggest`: sessions (and files) in Claude Code's `@` menu through its `fileSuggestion` setting; caches, ranking, the attached file, measurements
+- `docs/queue-design.md` — `codev queue`: heavy commands take turns, or run together while memory and CPU have room (`--room`); the kernel's lock from Node, whose turn it is, what happens when a holder or a waiter dies, stops or the disk is full; compared with `lockf`, `nq`, `agent-task-queue`
 - `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas

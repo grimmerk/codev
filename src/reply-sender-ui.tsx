@@ -13,22 +13,30 @@ import {
   confirmExtra,
   BACKGROUND_REPLY_HINT,
   isAttachVia,
+  keysStayWith,
   offersAttach,
   pendingActionLabel,
   quickReplyKey,
+  refusedAwayNote,
   replyStep,
   sendingLabel,
   SLOW_SEND_MS,
   textAfterSent,
+  wentAlongNote,
 } from './reply-sender';
-import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { countUse } from './count-use';
+import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ReplySenderTarget {
   sessionId: string;
   project: string;
   accountLabel?: string;
+  /** ReplyTarget.exactAccount */
+  exactAccount?: boolean;
   /** A background session with no viewer (IdentityTarget.background): wording only. */
   background?: boolean;
 }
@@ -41,6 +49,8 @@ export interface ReplySender {
   pending: ReplyResult | null;
   /** The last answer, shown under the box. */
   outcome: ReplyResult | null;
+  /** Said under the answer when a forgotten draft in the session went along with the reply. */
+  note: string | null;
   /**
    * Send `text`; resolves with the answer, or null when nothing was sent.
    * On `ok` the caller sets its box to `textAfterSent(box, text)`.
@@ -54,6 +64,8 @@ export interface ReplySender {
   /** Attach the pending refusal's background session in a new tab (the reply stays in the box). */
   attachPending: () => Promise<void>;
   cancelPending: () => void;
+  /** Something about the box did not work: said where a send says it. Null takes it back. */
+  failed: (message: string | null) => void;
   /** After a send whose box has gone away: another open box showed the answer. */
   answeredElsewhere: () => boolean;
 }
@@ -68,6 +80,8 @@ export const useReplySender = (
   target: ReplySenderTarget,
   /** A reply another box had sent arrived: the caller's text loses it (`textAfterSent`). */
   onJoinedDelivered: (sent: string) => void,
+  /** The same note for a box that has gone away, or moved on to another reply. */
+  onNoteAway?: (note: string) => void,
 ): ReplySender => {
   const [sending, setSending] = useState(() => sendsInFlight.has(target.sessionId));
   const [slow, setSlow] = useState(false);
@@ -81,6 +95,11 @@ export const useReplySender = (
   }, [sending]);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  /** Counts the replies: a note is for the one the box speaks of. */
+  const nthRef = useRef(0);
+  const onNoteAwayRef = useRef(onNoteAway);
+  onNoteAwayRef.current = onNoteAway;
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -92,6 +111,8 @@ export const useReplySender = (
   useEffect(() => {
     setPending(null);
     setOutcome(null);
+    setNote(null);
+    nthRef.current += 1;
   }, [target.sessionId]);
   const sendingRef = useRef(false);
   const elsewhereRef = useRef(false);
@@ -141,16 +162,36 @@ export const useReplySender = (
       };
       setSending(true);
       setOutcome(null);
+      setNote(null);
+      const sentAt = Date.now();
+      const nth = ++nthRef.current;
       try {
         const result = await window.electronAPI.deliverReply(
-          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
+          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, exactAccount: target.exactAccount, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
           text,
         );
         // Before the alive check: a reply sent after the box closed is still
         // sent. A draft typed while it was on its way is not this reply: kept.
-        if (result.ok) replyDrafts.set(target.sessionId, textAfterSent(replyDrafts.get(target.sessionId), text));
+        if (result.ok) {
+          const left = textAfterSent(replyDrafts.get(target.sessionId), text);
+          replyDrafts.set(target.sessionId, left);
+          writtenText.sent(target.sessionId, left);
+          if (!left.trim()) draftNotes.clear(target.sessionId);
+        }
         settle(result);
         if (alive.current) show(result);
+        if (result.ok && result.typed) {
+          window.electronAPI
+            .replyWentAlong({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel }, text, sentAt)
+            .then(
+              (extra) => {
+                if (!extra) return;
+                if (alive.current && nthRef.current === nth) setNote(wentAlongNote(extra));
+                else onNoteAwayRef.current?.(wentAlongNote(extra));
+              },
+              () => undefined, // not known: nothing is said
+            );
+        }
         return result;
       } catch (err) {
         settle(null);
@@ -161,7 +202,7 @@ export const useReplySender = (
         if (alive.current) setSending(false);
       }
     },
-    [target.sessionId, target.project, target.accountLabel],
+    [target.sessionId, target.project, target.accountLabel, target.exactAccount],
   );
 
   /** Attach the background session the pending refusal names; the reply stays in the box. */
@@ -208,15 +249,18 @@ export const useReplySender = (
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
+  const failed = useCallback((message: string | null) => setOutcome(message ? { ok: false, via: 'error', message } : null), []);
   return {
     sending,
     slow,
     pending,
     outcome,
+    note,
     send,
     confirmPending,
     attachPending,
     cancelPending,
+    failed,
     answeredElsewhere: () => elsewhereRef.current,
   };
 };
@@ -268,11 +312,16 @@ export const ReplyPendingBar: FC<{
   </div>
 );
 
-/** ✓ or ✗ and the answer's sentence. */
-export const ReplyOutcomeLine: FC<{ outcome: ReplyResult }> = ({ outcome }) => (
+/** ✓ or ✗ and the answer's sentence, and what else went out. */
+export const ReplyOutcomeLine: FC<{ outcome: ReplyResult; note?: string | null }> = ({ outcome, note }) => (
   <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
     {outcome.ok ? '✓ ' : '✗ '}
     {outcome.message}
+    {note && (
+      <div role="status" style={{ color: STATE.warn.text, wordBreak: 'break-word' }}>
+        ⚠ {note}
+      </div>
+    )}
   </div>
 );
 
@@ -286,17 +335,39 @@ export const QuickReply: FC<{
   target: ReplySenderTarget & { title?: string };
   /** Esc, or the ✕: the host closes the box and puts focus back. */
   onClose: () => void;
-}> = ({ target, onClose }) => {
+  /** The switcher's banner, for something to say after the box was closed; one that `stays` waits to be read. */
+  notify?: (message: string, stays?: boolean) => void;
+}> = ({ target, onClose, notify }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
-  const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
+  const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)), (note) =>
+    notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
+  );
+  const files = useReplyFiles(target.sessionId, sender.failed);
+  useEffect(() => onDraftAdded((id) => id === target.sessionId && setText(replyDrafts.get(id))), [target.sessionId]);
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));
     setTimeout(() => boxRef.current?.focus(), 0);
   }, [target.sessionId]);
 
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
+    if (result?.ok) countUse('reply.row');
+    if (!isOpen.current) {
+      // Closed, or opened on another row, before the answer came: a refusal must not be lost.
+      const refused = sender.answeredElsewhere() ? null : refusedAwayNote(target.title, result);
+      if (refused) notify?.(refused, true);
+      return;
+    }
     if (result?.ok) setText((cur) => textAfterSent(cur, sent));
+    // The answer can take a minute: whoever types elsewhere by then keeps the keys.
+    if (keysStayWith(document.activeElement, boxRef.current, '[data-quick-reply]')) return;
     boxRef.current?.focus();
   };
 
@@ -311,22 +382,28 @@ export const QuickReply: FC<{
       {sender.pending && (
         <ReplyPendingBar
           pending={sender.pending}
-          sending={sender.sending}
+          sending={sender.sending || files.saving}
           onConfirm={() => void sender.confirmPending(text).then(afterSend(text))}
           onCancel={sender.cancelPending}
           onAttach={() => void sender.attachPending()}
         />
       )}
-      {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} />}
+      {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} note={sender.note} />}
+      {text.trim() && draftNotes.get(target.sessionId) && (
+        <div role="note" style={{ fontSize: FONT.sm, marginBottom: '4px', color: STATE.warn.text }}>⚠ {draftNotes.get(target.sessionId)}</div>
+      )}
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
+          {...files.box}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
           placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
+            noteAfterEdit(target.sessionId, text, (e.nativeEvent as InputEvent).inputType);
+            writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
             replyDrafts.set(target.sessionId, e.target.value);
             // A confirmation was for the text as it was.
             if (sender.pending) sender.cancelPending();
@@ -351,6 +428,7 @@ export const QuickReply: FC<{
               else onClose();
             } else if (action === 'send') {
               e.preventDefault();
+              if (e.repeat || files.saving) return;
               void sender.send(text).then(afterSend(text));
             }
           }}
@@ -369,7 +447,7 @@ export const QuickReply: FC<{
         />
         <button
           onClick={() => void sender.send(text).then(afterSend(text))}
-          disabled={sender.sending || !text.trim()}
+          disabled={sender.sending || files.saving || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >
           {sender.sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}

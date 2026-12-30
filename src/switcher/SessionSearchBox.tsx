@@ -98,7 +98,9 @@ export interface SearchBoxContext {
   pinnedOnlyActive: boolean;
   listViewActive: boolean;
   /** "Waiting for you" is open (src/waiting-view). */
-  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; leave: () => void };
+  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; decide: (from: WaitingItem) => void; leave: () => void };
+  /** Set while the room is open (src/session-room). */
+  leaveRoom?: () => void;
 }
 
 /** Everything SessionSearchBox reads, in one object. */
@@ -155,10 +157,12 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     pinnedOnlyActive,
     listViewActive,
     waiting,
+    leaveRoom,
   } = searchBoxContext;
 
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+    // Takes what the chips leave; under 140px they go on a second line instead.
+    <div style={{ position: 'relative', flex: '1 1 140px', minWidth: 0, display: 'flex' }}>
       <input
         ref={sessionSearchRef}
         value={sessionSearchValue}
@@ -268,23 +272,30 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         // take it back. No ⌥D: it is another app's global shortcut (Bob's
         // "translate selection"), and such a key never gets here.
         const waitingItem = held ? undefined : (displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined);
-        if (
-          waiting &&
-          rowKeyActs('d', {
+        const waitingKey = (letter: 'd' | 'a') =>
+          !!waiting &&
+          rowKeyActs(letter, {
             e: keyLike,
             searchText: sessionSearchValue,
             selectedIndex: selectedSessionIndex,
             pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
             actsOn: !!waitingItem,
-          })
-        ) {
+          });
+        if (waitingKey('d')) {
           e.preventDefault();
           if (!e.repeat) waiting.setAway(waitingItem, !waitingItem.putAway);
           return;
         }
-        if (e.key === 'Escape' && waiting && !sessionSearchValue) {
+        // `a`, by the same rule: one card at a time (src/decide), from this row on.
+        if (waitingKey('a')) {
           e.preventDefault();
-          waiting.leave();
+          if (!e.repeat) waiting.decide(waitingItem);
+          return;
+        }
+        if (e.key === 'Escape' && (waiting || leaveRoom) && !sessionSearchValue) {
+          e.preventDefault();
+          if (waiting) waiting.leave();
+          else leaveRoom();
           return;
         }
         if (e.key === 'Escape') {

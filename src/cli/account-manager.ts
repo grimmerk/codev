@@ -480,6 +480,7 @@ export function generateAccountsSh(reg: Registry): string {
     L.push(`        ${cli('codev-session')} "$@"`);
     L.push('      fi');
     L.push('      ;;');
+    L.push(`    queue) shift; ${cli('codev-queue')} "$@" ;;`);
     L.push(`    *) ${cli('codev-account')} "$@" ;;`);
     L.push('  esac');
     L.push('}');
@@ -496,9 +497,11 @@ export function generateAccountsSh(reg: Registry): string {
     L.push('# Tab completion for codev (zsh; needs compinit loaded).');
     L.push('_codev() {');
     L.push('  if (( CURRENT == 2 )); then');
-    L.push('    compadd account session');
+    L.push('    compadd account session queue');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "session" ]; then');
     L.push('    compadd list show view search self resume send threads help');
+    L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "queue" ]; then');
+    L.push('    compadd run show hold release install help');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "account" ]; then');
     L.push(
       '    compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall codex help',

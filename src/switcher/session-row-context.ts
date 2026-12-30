@@ -9,6 +9,7 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { FullTextSessionMatch } from '../claude-session-utility';
+import type { SessionTreeLoad } from '../cli/session-load';
 import type { Checklist } from '../list-checklist';
 import type { MemberLoop } from '../member-loops';
 import type { RowDensity } from '../row-density';
@@ -17,6 +18,9 @@ import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPreviewSettings } from '../session-preview';
 import type { ParsedQuery } from '../session-search';
+import type { AwayPull } from '../away-view/away-view';
+import type { PullMark } from '../pull-state/pull-mark';
+import type { LimitStop } from '../usage-line/usage-line';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import type { SearchHit } from './types';
 
@@ -70,6 +74,8 @@ export interface SessionRowContext {
   archivedSessions: Record<string, true>;
   liveOnlyActive: boolean;
   liveStats: boolean;
+  /** By pid, once measured (src/session-load); null while `stats` is off. */
+  loadByPid?: ReadonlyMap<number, SessionTreeLoad> | null;
   isSearchingSessions: boolean;
   prLinks: Record<string, { prNumber: number; prUrl: string }>;
   terminalApps: Record<string, string>;
@@ -83,7 +89,13 @@ export interface SessionRowContext {
   setExpandedHits: Dispatch<SetStateAction<Set<string>>>;
   recaps: Record<string, { text: string; at: string }>;
   assistantResponses: Record<string, string>;
+  /** Sessions that a usage limit has stopped (src/usage-line). */
+  limitStops?: Record<string, LimitStop>;
   rowDensity: RowDensity;
   /** "Waiting for you": put an item away, or take it back. */
   setWaitingAway?: (item: WaitingItem, on: boolean) => void;
+  /** "Since you were away": the pull requests, once GitHub has answered. */
+  awayPulls?: AwayPull[] | null;
+  /** The state of a pull request, when the setting is on and it is known (src/pull-state). */
+  pullMarkOf?: (url: string | undefined) => PullMark | null;
 }

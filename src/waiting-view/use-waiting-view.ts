@@ -6,7 +6,8 @@
  */
 import { useEffect, useRef, useState } from 'react';
 
-import { composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
+import { countUse } from '../count-use';
+import { askOf, composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
 
 export const WAITING_SETTING_KEY = 'codev-waiting-view';
 export const WAITING_SETTING_EVENT = 'codev-waiting-view-changed';
@@ -42,8 +43,11 @@ export const useWaitingView = (
     scopeKey: string;
     /** While searching nothing is folded: a search that skips the folds says "nothing" of what is there. */
     searching: boolean;
+    /** The pause between two looks, when it is not MIN_GAP_MS. */
+    minGapMs?: number;
   },
 ) => {
+  const gap = facts.minGapMs ?? MIN_GAP_MS;
   const [chip, setChip] = useState(readWaitingSetting);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<WaitingItem[] | null>(null);
@@ -53,6 +57,7 @@ export const useWaitingView = (
   const [note, setNote] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [checkedAt, setCheckedAt] = useState(0);
+  const [lookedAt, setLookedAt] = useState(0);
   const [folds, setFolds] = useState(CLOSED);
   const busy = useRef(false);
   const again = useRef(false);
@@ -71,17 +76,23 @@ export const useWaitingView = (
     }
     busy.current = true;
     setScanning(true);
+    const begun = Date.now();
     const answer = await api.scan().catch((): WaitingAnswer => ({ ok: false, message: 'the request failed' }));
     if (answer.ok === true) {
       setItems(answer.items);
       setWarnings(answer.warnings);
       setError(null);
       setCheckedAt(Date.now());
+      setLookedAt(begun);
     } else setError(answer.message); // the last answer stays on screen, marked as old
     busy.current = false;
     lastEnd.current = Date.now();
     setScanning(false);
   };
+
+  useEffect(() => {
+    if (open) countUse('waiting.open');
+  }, [open]);
 
   const active = open && facts.onSessionsTab;
   const lastScope = useRef(facts.scopeKey);
@@ -108,7 +119,7 @@ export const useWaitingView = (
       return undefined;
     }
     // Opened again at once, it shows the last answer meanwhile.
-    const wait = Math.max(settle, lastEnd.current + MIN_GAP_MS - Date.now());
+    const wait = Math.max(settle, lastEnd.current + gap - Date.now());
     const timer = setTimeout(scanIfSeen, wait);
     return () => clearTimeout(timer);
   }, [active, facts.changeKey]);
@@ -116,12 +127,12 @@ export const useWaitingView = (
   useEffect(() => {
     if (scanning || !again.current || !active) return undefined;
     again.current = false;
-    const timer = setTimeout(scanIfSeen, MIN_GAP_MS);
+    const timer = setTimeout(scanIfSeen, gap);
     return () => clearTimeout(timer);
   }, [scanning, active]);
 
   /** This question of this session: a newer one of the same session is another. */
-  const isSame = (a: WaitingItem, b: WaitingItem) => itemKey(a) === itemKey(b) && a.kind === b.kind && a.since === b.since;
+  const isSame = (a: WaitingItem, b: WaitingItem) => itemKey(a) === itemKey(b) && askOf(a) === askOf(b) && a.since === b.since;
   const mark = (item: WaitingItem, putAway: boolean) =>
     setItems((list) => list?.map((i) => (isSame(i, item) ? { ...i, putAway } : i)) ?? null);
   /** Away until the session says something new, or back again. */
@@ -131,7 +142,7 @@ export const useWaitingView = (
     mark(item, on);
     // A look on its way may have read the store before this.
     if (busy.current) again.current = true;
-    void api.setAway({ key: itemKey(item), kind: item.kind, since: item.since }, on).catch(() => {
+    void api.setAway({ key: itemKey(item), kind: askOf(item), since: item.since }, on).catch(() => {
       mark(item, !on);
       setNote('Not saved, so it is back as it was');
     });
@@ -150,6 +161,10 @@ export const useWaitingView = (
     note,
     scanning,
     checkedAt,
+    /** When the look that found these items began: a session that changed since may say something else. */
+    lookedAt,
+    /** All of them, folded or not, also while the list is not open. */
+    items,
     folds,
     setFolds,
     /** The search looks at everything, so no fold can be opened or closed. */
@@ -166,6 +181,8 @@ export const useWaitingView = (
     leave: () => setOpen(false),
     refresh: () => void scan(),
     setAway,
+    /** An item was put away, or taken back, in another view, which saves it. */
+    markAway: mark,
   };
 };
 

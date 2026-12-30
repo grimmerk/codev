@@ -14,13 +14,16 @@ import { loopMarkTip } from '../list-checklist';
 import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow } from '../session-expired';
 import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
+import { RowLoad } from '../session-load/RowLoad';
 import { matchesSessionId } from '../session-search';
+import { StopBadge } from '../usage-line/UsageLine';
 import {
   backgroundViewerBadge,
   showTerminalBadge,
   terminalBadgeOf,
 } from '../terminal-badge';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { PullMarkText } from '../pull-state/PullMarkText';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import { TERMINAL_GONE_HINT } from './constants';
 import { formatMb, formatRelativeTime, formatUptime } from './format';
@@ -57,6 +60,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     archivedSessions,
     liveOnlyActive,
     liveStats,
+    loadByPid,
     isSearchingSessions,
     parsedSearch,
     prLinks,
@@ -65,7 +69,15 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     terminalBadgesDiffer,
     searchWordsLower,
     setWaitingAway,
+    limitStops,
+    statusEntries,
+    pullMarkOf,
   } = rowContext;
+  // "Waiting for you" says it itself.
+  const stop = session.__waiting ? undefined : limitStops?.[session.sessionId];
+  // No hook tells of a limit: `working` from before it stays. A later one: it has gone on.
+  const status = statusEntries[session.sessionId];
+  const goneOn = !!stop && status?.status === 'working' && Number(status.timestamp) * 1000 > stop.at + 1000;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>
@@ -149,6 +161,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           expired
         </span>
       )}
+      {stop && !goneOn && <StopBadge stop={stop} />}
       {/* A member whose /loop stopped. Not on a running
           one: whether its loop is alive is its own to say. */}
       {checklist?.tickableIds.has(session.sessionId) && stoppedLoops[session.sessionId] && (
@@ -183,6 +196,10 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // or two processes on one id would show one set.
         const live = session.__live || liveBySession[session.sessionId];
         if (!live) return null;
+        // By session too: this list can be older than the figures, and the
+        // number of a process that ended can be another session's by now.
+        const measured = loadByPid?.get(live.pid);
+        const load = measured?.sessionId === session.sessionId ? measured : undefined;
         // Figures only behind the `stats` toggle; the
         // warning below is not a figure and always shows.
         // The tty is for the app (window switching, #142)
@@ -190,7 +207,10 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // on something a person cannot act on.
         return (
           <>
-            {liveStats && (
+            {liveStats && load && (
+              <RowLoad load={load} uptime={formatUptime(live.uptimeSec)} style={LIVE_INFO_STYLE} />
+            )}
+            {liveStats && !load && (
               <span
                 style={LIVE_INFO_STYLE}
                 data-tip={`pid ${live.pid}${live.tty ? ` on ${live.tty}` : ' (no terminal)'} · resident memory · time since the process started`}
@@ -244,6 +264,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         )}
       {prLinks[session.sessionId] && (() => {
         const prInfo = prLinks[session.sessionId];
+        const mark = pullMarkOf?.(prInfo.prUrl) ?? null;
         const searchWords = searchHighlightWords;
         // Highlight badge when search matches PR URL (not just badge text)
         // or names this PR by number in any spelling.
@@ -263,7 +284,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
               cursor: 'pointer',
               backgroundColor: urlMatch ? 'rgba(126, 200, 227, 0.2)' : 'transparent',
             }}
-            data-tip={prInfo.prUrl}
+            data-tip={mark ? `${prInfo.prUrl}\n${mark.tip}` : prInfo.prUrl}
             onClick={(e) => {
               e.stopPropagation();
               window.electronAPI.openExternal(prInfo.prUrl);
@@ -275,6 +296,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
               textToHighlight={`PR #${prInfo.prNumber}`}
               highlightStyle={SEARCH_HIGHLIGHT_STYLE}
             />
+            <PullMarkText mark={mark} />
           </span>
         );
       })()}
@@ -283,7 +305,11 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           style={{ fontSize: FONT.xs, color: STATE.live.text, border: `1px solid ${STATE.live.dim}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}
           data-tip={
             `Codex session of the Codex account “${(session.__codex as CodexRowData).account}”` +
-            (session.isActive ? ' — open now: ↩ goes to its tab when CodeV can tell which one it is' : ' — ↩ resumes it there, in a new tab')
+            (session.isActive
+              ? ' — open now: ↩ goes to its tab when CodeV can tell which one it is'
+              : (session.__codex as CodexRowData).running === 'unknown'
+                ? ' — whether it is open somewhere could not be told, so ↩ does not start it a second time'
+                : ' — ↩ resumes it there, in a new tab')
           }
         >
           <Highlighter
