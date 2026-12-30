@@ -80,7 +80,21 @@ const notShown = (why: string) => {
   return { notShown: `The session was started in a new Rex tab, but Rex could not show it (${why}). Open Rex to see it.` };
 };
 
-export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
+/** A pane as `src/rex-live` connects to it: the server's address, and Rex's ids. */
+export interface RexPaneAddress {
+  endpoint: string;
+  session: string;
+  block: string;
+}
+
+export interface RexTerminal extends DrivenTerminal {
+  /** The pane the program `pid` runs in, confirmed by Rex as for a reply; else why there is none. */
+  paneOf: (pid: number) => Promise<RexPaneAddress | { message: string }>;
+  /** The address of the user's own server. Starts none; rejects when none runs or Rex is not there. */
+  endpoint: () => Promise<string>;
+}
+
+export const createRexTerminal = (deps: RexDeps): RexTerminal => {
   /**
    * One CLI call to `server`: a second Rex server is another set of sessions.
    * A session that runs has its server running, so none is ever started here;
@@ -171,7 +185,25 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     return true;
   };
 
+  const endpoint = async (): Promise<string> => {
+    const address = JSON.parse(await call(undefined, ['whoami', '--json']))?.endpoint;
+    if (typeof address !== 'string') throw new Error(UNREADABLE);
+    return address;
+  };
+
   return {
+    endpoint,
+
+    paneOf: async (pid) => {
+      try {
+        const place = await placeOf(pid);
+        if (!place) return { message: 'Rex did not confirm which pane the session is in.' };
+        return { endpoint: place.server ?? (await endpoint()), session: place.session, block: place.block };
+      } catch (err) {
+        return { message: `Rex could not look at the session's pane: ${reasonOf(err)}` };
+      }
+    },
+
     id: 'rex',
     label: 'Rex',
 
@@ -273,7 +305,7 @@ const run = (file: string, args: string[]): Promise<string> =>
     );
   });
 
-export const rexTerminal: DrivenTerminal = createRexTerminal({
+export const rexTerminal: RexTerminal = createRexTerminal({
   rex: (args) => run(path.join(os.homedir(), REX_CLI_IN_HOME), ['--timeout', `${CALL_TIMEOUT_S}s`, ...args]),
   ps: (args) => run('ps', args).catch(() => ''),
   openApp: async () => void (await run('open', ['-b', REX_BUNDLE_ID])),
