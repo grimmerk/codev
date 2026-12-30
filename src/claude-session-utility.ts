@@ -118,6 +118,7 @@ import {
   scriptTimeoutS,
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
+  IDE_NOT_KNOWN_MESSAGE,
   noteSwitchNotice,
   switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
@@ -137,7 +138,7 @@ const reportSwitchMiss = (terminal: string): void => {
     .catch(() => noteSwitchMissed(terminal, null));
 };
 import type { SwitchTiming } from './switch-timing';
-import { appAncestorPid, parseProcessTable } from './process-tree';
+import { appAncestorPid, parseProcessTable, walkToTerminal } from './process-tree';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { launchTerminalLabel } from './launch-terminals';
@@ -1362,12 +1363,13 @@ export const switchToTabOf = async (
   }
   if (terminal === 'cmux') {
     const tty = await ttyOf(pid);
-    const at = tty ? findCmuxSurfaceByTty(await askCmux(CMUX_TREE), tty) : null;
-    if (at) await showCmuxSurface(at);
+    const { out } = tty ? await askCmux(CMUX_TREE) : { out: '' };
+    const at = tty && findCmuxSurfaceByTty(out, tty);
+    const switched = !!at && !(await showCmuxSurface(at)).error;
     console.log(
-      `[switch] pid ${pid} in cmux: ${at ? 'switched' : 'not found'}`,
+      `[switch] pid ${pid} in cmux: ${switched ? 'switched' : at ? 'not shown' : 'not found'}`,
     );
-    return at ? 'switched' : 'unreachable';
+    return switched ? 'switched' : 'unreachable';
   }
   const script =
     terminal === 'ghostty'
@@ -1443,6 +1445,10 @@ const ttyOf = async (pid: number): Promise<string | null> => {
   return tty && tty !== '??' ? tty : null;
 };
 
+/** The registration of `pid` when it names this session; after a `/branch` the same process has another one. */
+const registrationOf = (sessionId: string, pid: number): Registration | undefined =>
+  readRegistrations(getScannableAccounts(), pid).find((r) => r.sessionId === sessionId);
+
 /**
  * True when `pid` is this terminal session's registered process and that
  * process has lost its terminal (#94: the tab was closed, the process lives
@@ -1456,9 +1462,7 @@ export const terminalGoneRegistrationOf = async (
   sessionId: string,
   pid: number,
 ): Promise<boolean> => {
-  const reg = readRegistrations(getScannableAccounts(), pid).find(
-    (r) => r.sessionId === sessionId,
-  );
+  const reg = registrationOf(sessionId, pid);
   if (!reg) return false;
   const shape = {
     registered: true,
@@ -1588,7 +1592,7 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
     const pid = await runningPidOf(sessionId);
     if (pid !== undefined) return goTo(pid);
     if (!isActive) return openSessionUnguarded(...args);
-    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp), null));
+    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp, getCurrentIDEMode()), null));
     return undefined;
   }
   const mine = resumeGuard.claim(sessionId);
@@ -1748,12 +1752,8 @@ const openSessionUnguarded = async (
   const entrypoint =
     cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
   if (isActive && entrypoint === 'claude-vscode') {
-    timing?.set({ terminal: 'vscode', tool: 'open', branch: 'deep-link' });
-    // In the IDE it runs in, also when Settings name the other one: the link
-    // would start it a second time there.
-    const ide = activePid ? await ideOfProcess(activePid) : null;
-    openSessionInVSCode(sessionId, projectPath, true, ide ?? undefined);
-    return;
+    timing?.set({ terminal: 'vscode' });
+    return showInItsIDE(sessionId, projectPath, activePid, timing);
   }
   // A Claude Desktop Code-tab session, running or not, opens in Desktop: its
   // deep link names the session, so sessions sharing a directory cannot be
@@ -1773,6 +1773,9 @@ const openSessionUnguarded = async (
 
   switch (effectiveTerminal) {
     case 'vscode':
+      // Running after all (the row was older than its process), or in a
+      // terminal nobody could name: only ever shown where it runs.
+      if (isActive) return showInItsIDE(sessionId, projectPath, activePid, timing);
       // User selected VS Code as launch terminal — open project first, then resume
       timing?.set({ tool: 'open', branch: 'deep-link' });
       openSessionInVSCode(sessionId, projectPath);
@@ -2270,13 +2273,38 @@ const waitForVSCodeExtensionReady = (
   });
 };
 
-/** The IDE a process runs in, by the app it runs under; null when `ps` could not say. */
+/**
+ * The IDE a process runs in, by the app it runs under; null when that is not
+ * known (`ps` did not answer, the process is gone) or is a terminal app.
+ */
 const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
-  const ran = await sharedProcessListing(2000);
+  // As long as the running check waits (`readProcessesAsync`): without an
+  // answer nothing is opened, and `ps` is slow on a busy Mac.
+  const ran = await sharedProcessListing(10_000);
   const table = parseProcessTable(ran.error ? '' : ran.stdout);
-  const app = table.get(appAncestorPid(table, pid))?.comm;
-  if (!app) return null;
+  const appPid = appAncestorPid(table, pid);
+  const app = table.get(appPid)?.comm;
+  if (!app || walkToTerminal(table, appPid).terminal !== 'unknown') return null;
   return app.includes('/Cursor.app/') ? IDEMode.Cursor : IDEMode.VSCode;
+};
+
+/**
+ * Show a running session in the IDE it runs in, also when Settings name the
+ * other one. The link resumes a session that its IDE does not run, so in the
+ * wrong one it starts a second process on the transcript. Where nobody can
+ * say which IDE it is, nothing is opened: Settings are no answer to that.
+ */
+const showInItsIDE = async (
+  sessionId: string,
+  projectPath: string,
+  activePid?: number,
+  timing?: SwitchTiming,
+): Promise<void> => {
+  const pid = activePid ?? (await runningPidOf(sessionId));
+  const ide = pid ? await ideOfProcess(pid) : null;
+  timing?.set({ tool: 'open', branch: ide ? 'deep-link' : null });
+  if (ide) openSessionInVSCode(sessionId, projectPath, true, ide);
+  else noteSwitchNotice(IDE_NOT_KNOWN_MESSAGE, { late: true });
 };
 
 /**
@@ -3583,14 +3611,21 @@ const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
 /** Every window's workspaces and surfaces, with title and tty (cmux-tree.ts). */
 const CMUX_TREE = 'tree --all 2>/dev/null';
 
-/** What the cmux CLI prints; '' when it fails or does not answer. */
-const askCmux = (args: string): Promise<string> =>
+/** What the cmux CLI gave. With an `error` (it failed, or was cut short) `out` is '', never a part of an answer. */
+interface CmuxAnswer {
+  out: string;
+  error: { killed?: unknown } | null;
+}
+
+const askCmux = (args: string): Promise<CmuxAnswer> =>
   new Promise((resolve) => {
     const { exec } = require('child_process');
     exec(
       `${CMUX_CLI} ${args}`,
-      { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 },
-      (_e: any, out: string) => resolve(out || ''),
+      // The limit the banner names (`noteSwitchKilled`).
+      { encoding: 'utf-8', timeout: scriptTimeoutS('cmux') * 1000, maxBuffer: 1024 * 1024 },
+      (error: any, out: string) =>
+        resolve({ out: error ? '' : out || '', error: error ?? null }),
     );
   });
 
@@ -3599,14 +3634,17 @@ const activateCmux = (): void => {
   exec('osascript -e \'tell application "cmux" to activate\'');
 };
 
+/** Go to a surface. cmux comes forward only once it has confirmed both steps; else `error` says why not. */
 const showCmuxSurface = async ({
   workspace,
   surface,
-}: CmuxPlace): Promise<void> => {
+}: CmuxPlace): Promise<Pick<CmuxAnswer, 'error'>> => {
   // select-workspace must come first — focus-panel only works on the active workspace
-  await askCmux(`select-workspace --workspace ${workspace}`);
-  await askCmux(`focus-panel --panel ${surface} --workspace ${workspace}`);
-  activateCmux();
+  const selected = await askCmux(`select-workspace --workspace ${workspace}`);
+  if (selected.error) return selected;
+  const focused = await askCmux(`focus-panel --panel ${surface} --workspace ${workspace}`);
+  if (!focused.error) activateCmux();
+  return focused;
 };
 
 /**
@@ -3636,7 +3674,12 @@ export const openSessionInCmux = async (
     timing?.spawned();
     (async () => {
       const tree = await askCmux(CMUX_TREE);
-      if (!tree) {
+      if (tree.error?.killed) {
+        // Too slow, which says nothing about its settings.
+        noteSwitchKilled(tree.error, 'cmux');
+        return;
+      }
+      if (!tree.out) {
         // cmux did not answer (socket access denied, or not running). No
         // resume command: the session may still be running, and a second
         // process must not write its transcript. Say what to check instead.
@@ -3644,15 +3687,22 @@ export const openSessionInCmux = async (
         activateCmux();
         return;
       }
-      // A guessed process can be another session's, and its tty with it.
-      const tty =
-        activePid && !isGuessedPid(activePid) ? await ttyOf(activePid) : null;
-      const at = findSessionSurface(tree, tty, customTitle);
-      console.log('[cmux] switch:', { tty, found: at });
-      timing?.set({ branch: at ? at.by : 'none' });
-      // Not found: nothing is brought forward, as in the other terminals.
-      if (at) await showCmuxSurface(at);
-      else noteSwitchMissed('cmux', null);
+      // Only the tty of the process that runs this session now: a guessed
+      // process can be another session's, and one that did `/branch` has gone
+      // on as another session.
+      const pid =
+        activePid && registrationOf(sessionId, activePid)
+          ? activePid
+          : await runningPidOf(sessionId);
+      const tty = pid ? await ttyOf(pid) : null;
+      const at = findSessionSurface(tree.out, tty, customTitle);
+      const error = at && (await showCmuxSurface(at)).error;
+      console.log('[cmux] switch:', { tty, found: at, error });
+      timing?.set({ branch: !at ? 'none' : error ? null : at.by });
+      // Not found, or cmux did not go there: nothing is brought forward, as
+      // in the other terminals.
+      if (error?.killed) noteSwitchKilled(error, 'cmux');
+      else if (!at || error) noteSwitchMissed('cmux', null);
     })().finally(() => timing?.exited());
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);

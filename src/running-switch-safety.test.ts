@@ -37,6 +37,8 @@ const hoisted = vi.hoisted(() => {
     psFails: false,
     /** The whole process list (`ps -axo pid=,ppid=,lstart=,comm=`). */
     listing: '',
+    /** `ps` was cut short: `listing` is then only what it had printed. */
+    listingKilled: false,
   };
 });
 
@@ -58,7 +60,7 @@ vi.mock('./cli/session-self', async (importOriginal) => {
     },
     sharedProcessListing: async () => ({
       stdout: hoisted.listing,
-      error: null as null,
+      error: hoisted.listingKilled ? { killed: true } : null,
     }),
   };
 });
@@ -106,6 +108,7 @@ import { IDEMode } from './ide-enum';
 import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
+  IDE_NOT_KNOWN_MESSAGE,
   setSwitchKilledListener,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
@@ -125,6 +128,8 @@ let execs: string[];
 /** The arguments of each `open`: an IDE, a link to a session. */
 let opened: string[][];
 let execAnswer: (cmd: string) => string;
+/** The error of a command, with which it may have printed something all the same. */
+let execError: (cmd: string) => { killed: boolean } | null;
 let ttyAnswer: string;
 let ttyAsked: number[];
 
@@ -147,11 +152,13 @@ beforeEach(() => {
   hoisted.starts.clear();
   hoisted.psFails = false;
   hoisted.listing = '';
+  hoisted.listingKilled = false;
   notices = [];
   pbcopies = [];
   execs = [];
   opened = [];
   execAnswer = () => '';
+  execError = () => null;
   ttyAnswer = '??';
   ttyAsked = [];
   setSwitchKilledListener((m) => notices.push(m));
@@ -172,7 +179,8 @@ beforeEach(() => {
       | ((e: unknown, out: string) => void)
       | undefined;
     const out = execAnswer(cmd);
-    setImmediate(() => cb?.(null, out));
+    const error = execError(cmd);
+    setImmediate(() => cb?.(error, out));
     return {} as never;
   }) as never);
   terminalGoneSwitchDeps.psTty = async (pid) => {
@@ -308,6 +316,71 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
     expect(ttyAsked).toEqual([]);
     expect(shown()).toEqual([]);
     expect(notices).toHaveLength(1);
+  });
+
+  const killed = { killed: true };
+  const failed = { killed: false };
+
+  it('cmux that does not confirm the switch: it is not brought forward, and a banner says so', async () => {
+    ttyAnswer = 'ttys012\n';
+    for (const step of ['select-workspace', 'focus-panel']) {
+      notices = [];
+      execError = (cmd) => (cmd.includes(step) ? killed : null);
+      await go('api');
+      expect(notices).toEqual([
+        expect.stringMatching(/^cmux did not answer within 5 s.*may not have completed/),
+      ]);
+      // Closed since the tree was read, for one: cmux answered, with an error.
+      notices = [];
+      execError = (cmd) => (cmd.includes(step) ? failed : null);
+      await go('api');
+      expect(notices).toEqual([
+        expect.stringMatching(/tab in cmux, so nothing was switched/),
+      ]);
+    }
+    expect(shown()).not.toContain('activate');
+  });
+
+  it('a tree that was cut short is no tree: nothing is looked up in the part that came', async () => {
+    execError = (cmd) => (cmd.includes('tree --all') ? killed : null);
+    ttyAnswer = 'ttys011\n';
+    await go('api');
+    expect(shown()).toEqual([]);
+    // Not the advice about its socket: it was slow, which says nothing of that.
+    expect(notices).toEqual([expect.stringMatching(/^cmux did not answer within 5 s/)]);
+  });
+
+  it('`ps` does not tell the tty: a tab whose tty cmux knows is not taken by its title', async () => {
+    ttyAnswer = '';
+    await go('api');
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('a process that has gone on as another session (`/branch`) does not lead to its tab', async () => {
+    register(PID, { sessionId: stopped(), kind: 'interactive', entrypoint: 'cli' });
+    ttyAnswer = 'ttys011\n';
+    await go('no such tab');
+    expect(ttyAsked).toEqual([]);
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+    // The session was resumed in another tab meanwhile: there.
+    notices = [];
+    register(PID + 1, { sessionId: SID, kind: 'interactive', entrypoint: 'cli' });
+    ttyAnswer = 'ttys012\n';
+    await go('no such tab');
+    expect(ttyAsked).toEqual([PID + 1]);
+    expect(shown()).toEqual(TO_API);
+  });
+
+  it('a viewer whose tab cmux did not show is not reported as reached', async () => {
+    hoisted.terminal = 'cmux';
+    ttyAnswer = 'ttys012\n';
+    for (const step of ['tree --all', 'select-workspace', 'focus-panel']) {
+      execError = (cmd) => (cmd.includes(step) ? killed : null);
+      expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+    }
+    expect(shown()).not.toContain('activate');
   });
 
   it('a `claude attach` viewer or a Codex tab is found by its tty too (#238)', async () => {
@@ -557,34 +630,80 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
 });
 
 describe('a running session of the Claude Code extension', () => {
-  it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
+  /** A process of the extension under this app, as `ps` lists it. */
+  const runsIn = (app: string, pid = PID_VS) => {
+    const main = `/Applications/${app}.app/Contents`;
+    hoisted.listing = [
+      `500 1 ${START} ${main}/MacOS/${app}`,
+      `501 500 ${START} ${main}/Frameworks/Helper.app/Contents/MacOS/Helper`,
+      `${pid} 501 ${START} /u/extensions/claude-code/native-binary/claude`,
+    ].join('\n');
+  };
+  /** `↩` on the session. */
+  const go = async (settings: IDEMode, pid?: number) => {
+    updateCurrentIDEMode(settings);
+    opened = [];
+    await openSession(VS, '/w/api', true, pid, 'iterm2', 'tab');
+    return opened;
+  };
+  // By the lock files no IDE has the project open, so this only brings the
+  // window forward: the IDE restores its tabs itself.
+  const code = [['-b', 'com.microsoft.VSCode', '/w/api']];
+  const cursor = [['-b', 'com.todesktop.230313mzl4w4u92', '/w/api']];
+
+  beforeEach(async () => {
     // The entrypoint of its registration: known once sessions were looked at.
     invalidateSessionCache();
     await detectActiveSessions();
-    /** `↩` on the session, with its process under this app as `ps` lists it. */
-    const go = async (settings: IDEMode, app: string) => {
-      const main = `/Applications/${app}.app/Contents`;
-      const rows = [
-        `500 1 ${START} ${main}/MacOS/${app}`,
-        `501 500 ${START} ${main}/Frameworks/Helper.app/Contents/MacOS/Helper`,
-        `${PID_VS} 501 ${START} /u/extensions/claude-code/native-binary/claude`,
-      ];
-      hoisted.listing = app ? rows.join('\n') : '';
-      updateCurrentIDEMode(settings);
-      opened = [];
-      await openSession(VS, '/w/api', true, PID_VS, 'iterm2', 'tab');
-      return opened;
-    };
-    // By the lock files no IDE has the project open, so this only brings the
-    // window forward: the IDE restores its tabs itself.
-    const code = [['-b', 'com.microsoft.VSCode', '/w/api']];
-    const cursor = [['-b', 'com.todesktop.230313mzl4w4u92', '/w/api']];
-    expect(await go(IDEMode.Cursor, 'Visual Studio Code')).toEqual(code);
-    expect(await go(IDEMode.VSCode, 'Cursor')).toEqual(cursor);
-    // `ps` gave no answer: the one of Settings.
-    expect(await go(IDEMode.Cursor, '')).toEqual(cursor);
+  });
+  afterEach(() => {
     updateCurrentIDEMode(IDEMode.VSCode);
     invalidateSessionCache();
+  });
+
+  it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
+    runsIn('Visual Studio Code');
+    expect(await go(IDEMode.Cursor, PID_VS)).toEqual(code);
+    runsIn('Cursor');
+    expect(await go(IDEMode.VSCode, PID_VS)).toEqual(cursor);
+    // No process given: looked up by its registration.
+    expect(await go(IDEMode.VSCode)).toEqual(cursor);
+    expect(notices).toEqual([]);
+  });
+
+  it('nothing is opened while nobody can say which IDE that is', async () => {
+    const unknown = async (settings: IDEMode) => {
+      notices = [];
+      expect(await go(settings, PID_VS)).toEqual([]);
+      expect(notices).toEqual([IDE_NOT_KNOWN_MESSAGE]);
+    };
+    // `ps` gave no answer, or was cut short: what it had printed is no answer.
+    await unknown(IDEMode.Cursor);
+    runsIn('Visual Studio Code');
+    hoisted.listingKilled = true;
+    await unknown(IDEMode.Cursor);
+    await unknown(IDEMode.VSCode);
+  });
+
+  it('a row that is older than the process: the same, with the IDE as launch terminal', async () => {
+    // Registered since the sessions were looked at, so not known as one of the extension.
+    const id = stopped();
+    register(PID_VS + 1, { sessionId: id, kind: 'interactive', entrypoint: 'claude-vscode' });
+    updateCurrentIDEMode(IDEMode.Cursor);
+    const press = async () => {
+      opened = [];
+      await openSession(id, '/w/api', false, undefined, 'vscode', 'tab');
+      return opened;
+    };
+    runsIn('Visual Studio Code', PID_VS + 1);
+    expect(await press()).toEqual(code);
+    expect(notices).toEqual([]);
+    hoisted.listing = '';
+    expect(await press()).toEqual([]);
+    expect(notices).toEqual([IDE_NOT_KNOWN_MESSAGE]);
+    // In a terminal app after all, which the detection did not name in time.
+    runsIn('iTerm', PID_VS + 1);
+    expect(await press()).toEqual([]);
   });
 });
 
@@ -630,7 +749,7 @@ describe('openSession on a session whose terminal is gone (#94)', () => {
     await openSession(VS, hoisted.home, true, PID_VS, 'codev', 'tab', undefined, 'work');
     expect(ttyAsked).toEqual([]);
     expect(hoisted.detectCalls).toEqual([PID_VS]);
-    expect(notices).toEqual([]);
+    expect(notices).not.toContain(TERMINAL_GONE_SWITCH_MESSAGE);
   });
 
   it('a registration for another session under the pid is not trusted', async () => {

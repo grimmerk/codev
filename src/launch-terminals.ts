@@ -5,6 +5,8 @@
  * second argument; main checks a value against this list before using it.
  */
 
+import { IDEMode } from './ide-enum';
+
 export const LAUNCH_TERMINALS = [
   { id: 'iterm2', label: 'iTerm2' },
   { id: 'terminal', label: 'Terminal.app' },
@@ -20,5 +22,11 @@ export type LaunchTerminal = (typeof LAUNCH_TERMINALS)[number]['id'];
 export const isLaunchTerminal = (value: unknown): value is LaunchTerminal =>
   typeof value === 'string' && LAUNCH_TERMINALS.some((t) => t.id === value);
 
-export const launchTerminalLabel = (id: string): string =>
-  LAUNCH_TERMINALS.find((t) => t.id === id)?.label ?? id;
+/**
+ * The name of a choice on screen. `vscode` is the IDE of Settings → General →
+ * IDE (`ide`), so it has the name of the app that will open.
+ */
+export const launchTerminalLabel = (id: string, ide?: string): string =>
+  id === 'vscode' && ide === IDEMode.Cursor
+    ? 'Cursor'
+    : (LAUNCH_TERMINALS.find((t) => t.id === id)?.label ?? id);

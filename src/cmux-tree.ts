@@ -90,10 +90,16 @@ export const findCmuxSurfaceByTty = (
   return null;
 };
 
-/** A tab's title is `title`, or that after the one sign Claude Code puts in front (`✳ api`). */
+/**
+ * The one sign Claude Code puts in front of its title: a star, or a frame of
+ * its spinner (a circle, braille dots). Any other sign is part of a title:
+ * `# api` is not `api`.
+ */
+const CLAUDE_SIGN = /^[\u2722-\u273D\u25D0-\u25D3\u2800-\u28FF]\uFE0F?\s+/u;
+
+/** A tab's title is `title`, or that after Claude Code's sign (`✳ api`). */
 const isTitled = (tabTitle: string, title: string): boolean =>
-  tabTitle === title ||
-  tabTitle.replace(/^[^\p{L}\p{N}\s]\uFE0F?\s+/u, '') === title;
+  tabTitle === title || tabTitle.replace(CLAUDE_SIGN, '') === title;
 
 /**
  * The surface a running session is in, or null: then nothing is known, and a
@@ -105,6 +111,9 @@ const isTitled = (tabTitle: string, title: string): boolean =>
  *   session's: its title then has to be exactly the session's, `api` and not
  *   `api tests`, and only one surface may have it. A surface with another tty
  *   is never it.
+ * - When `tty` is not known, a surface that has one may be the session's or
+ *   not. It is never taken, but it counts: next to it, one without a tty and
+ *   with the same title is not the only one.
  */
 export const findSessionSurface = (
   tree: string,
@@ -118,7 +127,9 @@ export const findSessionSurface = (
   const titled = parseCmuxTree(tree).flatMap((ws) =>
     ws.surfaces
       .filter((s) => !(tty && s.tty) && isTitled(s.title, wanted))
-      .map((s) => ({ workspace: ws.wsId, surface: s.surfaceId })),
+      .map((s) => ({ workspace: ws.wsId, surface: s.surfaceId, tty: s.tty })),
   );
-  return titled.length === 1 ? { ...titled[0], by: 'title' } : null;
+  if (titled.length !== 1 || titled[0].tty) return null;
+  const { workspace, surface } = titled[0];
+  return { workspace, surface, by: 'title' };
 };

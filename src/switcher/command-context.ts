@@ -36,6 +36,7 @@ export interface BuildCommandStateContext {
     remoteAccess: 'on' | 'off' | 'unknown';
     archive: 'running' | 'on' | 'off' | 'unknown';
     defaultTerminal: string;
+    ide: string;
   };
   pathArray: ProjectOption[];
 }
@@ -127,6 +128,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
       name: (o.value.split('/').filter(Boolean).pop() || o.value).replace(/\.code-workspace$/, ' (Workspace)'),
     })),
     defaultTerminal: paletteInfo.defaultTerminal,
+    ide: paletteInfo.ide,
   };
   return { paletteSession, commandState };
 };

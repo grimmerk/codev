@@ -115,9 +115,20 @@ describe('findSessionSurface', () => {
     expect(findSessionSurface(tree, 'ttys012', 'tests')).toBeNull();
     expect(findSessionSurface(tree, 'ttys012', 'API')).toBeNull();
     expect(findSessionSurface(tree, 'ttys012', undefined)).toBeNull();
-    // The tty of the session itself not known: a tab that has one can be it.
+  });
+
+  it('the tty of the session not known: only a tab without one, and no second with the title', () => {
+    const known = '[terminal] "api" tty=ttys011';
+    expect(findSessionSurface(tabs(known), null, 'api')).toBeNull();
     expect(
-      findSessionSurface(tabs('[terminal] "api" tty=ttys011'), null, 'api'),
+      findSessionSurface(tabs('[terminal] "api"', known), null, 'api'),
+    ).toBeNull();
+    expect(
+      findSessionSurface(
+        tabs('[terminal] "api"', '[terminal] "web" tty=ttys011'),
+        null,
+        'api',
+      ),
     ).toEqual(found('surface:1', 'title'));
   });
 
@@ -130,6 +141,16 @@ describe('findSessionSurface', () => {
     expect(
       findSessionSurface(tabs('[terminal] "✳ # api"'), null, '# api'),
     ).toEqual(found('surface:1', 'title'));
+  });
+
+  it('any other sign is part of the title', () => {
+    for (const other of ['# api', '- api', '🔥 api', '✅ api', '✳api']) {
+      const tab = `[terminal] "${other}"`;
+      expect(findSessionSurface(tabs(tab), null, 'api')).toBeNull();
+      expect(
+        findSessionSurface(tabs('[terminal] "✳ api"', tab), null, 'api'),
+      ).toEqual(found('surface:1', 'title'));
+    }
   });
 
   it('does not choose between two tabs with the title', () => {
