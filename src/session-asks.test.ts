@@ -247,6 +247,14 @@ describe('from the phone: the second tap', () => {
     expect(await printed).toBe('');
   });
 
+  it('answered in the terminal before the first tap: it says so at once', async () => {
+    const t = await setup();
+    await t.askFor([COLOR]);
+    const ask = await t.shown();
+    t.answeredInTerminal();
+    expect(answerFromPhone(t.asks, body(ask, [pick(1)]))).toEqual({ ok: false, via: 'over', message: 'Nothing was sent. It was answered in the terminal.' });
+  });
+
   it('a permission prompt cannot be answered, whatever the phone sends', async () => {
     const t = await setup();
     await t.askFor([], { tool_name: 'Bash', tool_input: { command: 'touch x' } });
