@@ -11,7 +11,7 @@ import { isImeKey } from '../reply-sender';
 import { formatRelativeTime } from '../switcher/format';
 import { buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { kindLabel, WaitingItem } from '../waiting-view/waiting-view';
-import { Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
+import { AT_PROMPT, Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
 
 /** What the session's row knows. */
 export interface CardInfo {
@@ -240,7 +240,7 @@ export const DecideView: FC<{
   const closed = isOver
     ? undefined
     : isPrompt
-      ? 'It waits at a prompt: answer that in its terminal'
+      ? AT_PROMPT
       : twin
         ? `The account “${twin}” has a session with the same id, and CodeV keeps one draft for both: answer this one in its terminal`
         : undefined;

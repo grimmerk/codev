@@ -59,6 +59,7 @@ import {
   runBackgroundEnrichmentScan,
   sessionTitleOf,
 } from './claude-session-utility';
+import { pillTitle } from './notch-pill';
 import { NotchPill, type PillSession } from './notch-pill-window';
 import { createActivationGuard, pillAddonDeps } from './pill-no-activate';
 import { PermissionBroker } from './permission-approval';
@@ -68,6 +69,7 @@ import {
   removePermissionHook,
 } from './permission-hook';
 import { PermissionServer } from './permission-server';
+import { createSessionAsks } from './session-asks';
 import {
   mutateSessionMarks,
   watchSessionMarks,
@@ -1787,7 +1789,7 @@ const trayToggleEvtHandler = async () => {
   void applyPillPermission();
 
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
-  initRemoteAccess();
+  initRemoteAccess(sessionAsks);
 
   // Auto backups of the running sessions (on by default; Settings → Sessions)
   initSessionAutoBackup();
@@ -2887,12 +2889,8 @@ const notchPill = new NotchPill({
   open: (s, title) =>
     void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
   decide: (id, sessionId, nonce, behavior, choices) => {
-    const result = permissionBroker.decide(id, sessionId, nonce, behavior, choices);
+    const result = sessionAsks.decide(id, sessionId, nonce, behavior, choices);
     console.log(`[permission] ${behavior} from the pill: ${result}`);
-    if (result !== 'applied') return;
-    // Answered: the pill, the dot and is:waiting let go of it now.
-    answeredStatuses.noteAnswered(sessionId as string);
-    pushTermStatusChange().catch((err) => console.error('[session-status]', err));
   },
 });
 
@@ -2907,7 +2905,10 @@ const permissionBroker = new PermissionBroker({
   randomHex: () => randomBytes(16).toString('hex'),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-  onChange: (pending) => void notchPill.setRequests(pending),
+  onChange: (pending) => {
+    void notchPill.setRequests(pending);
+    asksChanged();
+  },
   onEnd: (r, reason) =>
     console.log(
       `[permission] ${r.request.sessionId.slice(0, 8)} ${r.request.toolName}: back to the terminal (${reason})`,
@@ -2918,6 +2919,46 @@ const permissionServer = new PermissionServer({
   socketPath: permissionSocketPath(INSTANCE_NAME),
   broker: permissionBroker,
   log: (m) => console.error(m),
+  pidsOf: (sessionId) =>
+    readSessionRegistrations()
+      .filter((r) => r.sessionId === sessionId && pidAlive(r.pid))
+      .map((r) => r.pid),
+  isAlive: pidAlive,
+});
+
+/** To the views that show a session's question: ask again (the list itself stays here). */
+const asksChanged = () => switcherWindow?.webContents.send('session-asks-changed');
+
+// Every answer goes through here: the pill's card, ⌘O with the side panel and
+// decide mode, and the phone page (src/session-asks.ts).
+const sessionAsks = createSessionAsks({
+  broker: permissionBroker,
+  look: () => {
+    permissionServer.look();
+    permissionBroker.onStatuses(withTermStatus(readStatusesObject()));
+  },
+  isOn: () => permissionServer.listening,
+  onApplied: (sessionId) => {
+    // Answered: the pill, the dot and is:waiting let go of it now.
+    answeredStatuses.noteAnswered(sessionId);
+    pushTermStatusChange().catch((err) => console.error('[session-status]', err));
+  },
+});
+
+ipcMain.handle('session-ask', (_event, sessionId: unknown, shown: unknown) =>
+  typeof sessionId === 'string' ? sessionAsks.of(sessionId, typeof shown === 'string' ? shown : undefined) : null,
+);
+ipcMain.handle('answer-session-ask', (_event, sessionId: unknown, id: unknown, nonce: unknown, choices: unknown) => {
+  const result = sessionAsks.answer(id, sessionId, nonce, choices);
+  console.log(`[permission] answer from the window: ${result.ok === false ? result.message : 'applied'}`);
+  return result;
+});
+ipcMain.handle('open-asking-session', async (_event, sessionId: unknown) => {
+  const s = typeof sessionId === 'string' ? (await notchPillLiveSessions()).get(sessionId) : undefined;
+  if (!s) return false;
+  const title = pillTitle(s.sessionId, s.titleCandidates());
+  void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel);
+  return true;
 });
 
 const pillPermissionWanted = async (): Promise<boolean> =>
@@ -2942,6 +2983,7 @@ let pillPermissionError = '';
 
 const applyPillPermissionNow = async (): Promise<{ ok: boolean; error?: string }> => {
   const r = await applyPillPermissionOnce();
+  asksChanged();
   pillPermissionError = r.ok ? '' : r.error || 'failed';
   return r;
 };

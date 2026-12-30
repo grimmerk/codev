@@ -11,7 +11,7 @@
  * template literal here.
  */
 
-import { formatDuration } from '../cli/turn-lines';
+import { formatDuration, workingLine } from '../cli/turn-lines';
 import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from '../ui-tokens';
 
 export const PAGE_HTML = `<!DOCTYPE html>
@@ -47,6 +47,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
 <main id="detailView" hidden>
   <button id="older" class="older" hidden>Load older messages</button>
   <div id="msgs"></div>
+  <div id="ask" class="ask open" hidden></div>
+  <div id="askSaid" class="note" role="status" hidden></div>
   <div id="now" class="now" hidden></div>
   <p id="detailNote" class="note" hidden></p>
 </main>
@@ -147,6 +149,19 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .ask .opt { margin:6px 0 0 6px; }
 .ask .opt .desc { display:block; font-size:12px; color:var(--dim); }
 .ask .opt.chosen .label { color:var(--idle); font-weight:600; }
+#ask { margin:0 10px 12px; }
+.ask button.opt { display:flex; gap:9px; width:100%; margin:8px 0 0; padding:10px 11px; text-align:left; background:var(--field); }
+.ask button.opt.on { border-color:var(--primary); background:var(--user); }
+.ask button.opt .mark { flex:0 0 auto; color:var(--dim); }
+.ask button.opt.on .mark { color:var(--primary); }
+.ask .own { display:block; width:100%; margin-top:8px; font:inherit; font-size:16px; resize:none; padding:8px 10px; border-radius:10px; border:1px solid var(--border); background:var(--field); color:var(--text); }
+.ask .own.on { border-color:var(--primary); }
+.ask .askSend { display:block; width:100%; margin-top:12px; background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
+.ask .askConfirm { margin-top:10px; padding:8px 10px; border:1px solid var(--attn); border-radius:10px; background:rgba(255,159,10,.10); }
+.ask .askConfirm p { margin:0 0 8px; white-space:pre-wrap; }
+.ask .askYes { background:var(--attn); border-color:var(--attn); color:${SURFACE.list}; font-weight:600; }
+.ask .askNote:empty { display:none; }
+button:focus-visible, textarea:focus-visible, summary:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .line.turn { font-size:12px; color:var(--dim); }
 .now { padding:0 14px 12px; font-size:13px; }
 .now.working { color:var(--working); animation:pulse 1.4s infinite; }
@@ -173,7 +188,10 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0,
+    ask: null, chosen: {} };
+  // ask: the open question on the page, with what its card needs. It is built once and stays while the
+  // same question is open, so a poll loses neither a choice nor the keyboard. chosen: choices not sent, by question.
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -339,22 +357,143 @@ export const PAGE_JS = `
     return el('div', 'line ' + i.kind, mark + i.text);
   }
 
+  // A card takes nothing for this long after it came: a tap meant for the question before it.
+  var SETTLE_MS = 600;
+
+  // The open question, with its options as buttons, an own text for each, and one Send.
+  // What a choice means is decided on the Mac, from the numbers (src/pill-question.ts).
+  function buildAsk(ask) {
+    var box = $('ask'); box.textContent = ''; while (box.children.length) box.removeChild(box.children[0]);
+    var a = { id: ask.id, nonce: ask.nonce, session: state.id, at: Date.now(), key: '', posting: false,
+      choices: state.chosen[ask.id] || ask.questions.map(function () { return { picked: [], text: '' }; }) };
+    state.chosen[ask.id] = a.choices;
+    var redraw = [];
+    function settled() { return Date.now() - a.at > SETTLE_MS; }
+    function changed() {
+      withdraw();
+      note.textContent = '';
+      redraw.forEach(function (f) { f(); });
+    }
+    function withdraw() { a.key = ''; confirm.hidden = true; send.hidden = false; }
+    box.appendChild(el('div', 'state', 'Claude asks'));
+    ask.questions.forEach(function (q, n) {
+      box.appendChild(el('div', 'q', (q.header ? q.header + ' \\u00b7 ' : '') + q.question + (q.multiSelect ? ' (choose one or more)' : '')));
+      var group = el('div', 'opts');
+      group.setAttribute('role', q.multiSelect ? 'group' : 'radiogroup');
+      group.setAttribute('aria-label', q.question);
+      box.appendChild(group);
+      q.options.forEach(function (o, i) {
+        var b = el('button', 'opt');
+        b.type = 'button';
+        b.setAttribute('role', q.multiSelect ? 'checkbox' : 'radio');
+        var mark = el('span', 'mark'); b.appendChild(mark);
+        var words = el('span', 'words'); b.appendChild(words);
+        words.appendChild(el('span', 'label', o.label));
+        if (o.description) words.appendChild(el('span', 'desc', o.description));
+        b.addEventListener('click', function () {
+          if (state.busy || !settled()) return;
+          var c = a.choices[n], had = c.picked.indexOf(i) >= 0;
+          var rest = c.picked.filter(function (x) { return x !== i; });
+          c.picked = q.multiSelect ? (had ? rest : rest.concat(i).sort()) : (had ? [] : [i]);
+          changed();
+        });
+        redraw.push(function () {
+          var on = a.choices[n].picked.indexOf(i) >= 0;
+          b.className = 'opt' + (on ? ' on' : '');
+          b.setAttribute('aria-checked', String(on));
+          mark.textContent = q.multiSelect ? (on ? '\\u2611' : '\\u2610') : (on ? '\\u25c9' : '\\u25cb');
+        });
+        group.appendChild(b);
+      });
+      var own = el('textarea', 'own');
+      own.rows = 1; own.maxLength = 4000; own.value = a.choices[n].text;
+      own.placeholder = q.multiSelect ? 'Other: add your own text' : 'Other: write your own answer';
+      own.setAttribute('aria-label', 'Your own answer: ' + q.question);
+      own.addEventListener('input', function () {
+        own.style.height = 'auto'; own.style.height = own.scrollHeight + 'px';
+        a.choices[n].text = own.value;
+        // One answer only: a text takes the place of the option.
+        if (!q.multiSelect && own.value.trim()) a.choices[n].picked = [];
+        changed();
+      });
+      redraw.push(function () { own.className = 'own' + (used(q, a.choices[n]).text.trim() ? ' on' : ''); });
+      box.appendChild(own);
+      if (q.hasPreviews) box.appendChild(el('div', 'desc', 'Its options have previews: only the terminal shows them.'));
+    });
+    function used(q, c) { return !q.multiSelect && c.picked.length ? { picked: c.picked, text: '' } : { picked: c.picked, text: c.text }; }
+    var send = el('button', 'askSend', 'Send');
+    send.type = 'button';
+    var confirm = el('div', 'askConfirm'); confirm.hidden = true;
+    var words = el('p', ''); confirm.appendChild(words);
+    var row = el('div', 'confirmRow'); confirm.appendChild(row);
+    var yes = el('button', 'askYes', 'Send this answer'); yes.type = 'button'; row.appendChild(yes);
+    var no = el('button', 'askNo', 'Cancel'); no.type = 'button'; row.appendChild(no);
+    var note = el('div', 'note askNote'); note.setAttribute('role', 'status');
+    box.appendChild(send); box.appendChild(confirm); box.appendChild(note);
+    // One POST. The first tap has no key and sends nothing: CodeV answers with the words
+    // it would send and a key for them, and only the second tap brings that back.
+    function post(key) {
+      if (state.busy || !settled() || state.ask !== a) return Promise.resolve();
+      state.busy = a.posting = true; setReplyState();
+      send.disabled = yes.disabled = true;
+      note.textContent = key ? 'Sending\\u2026' : 'Looking\\u2026';
+      var body = { id: a.session, request: a.id, nonce: a.nonce, choices: ask.questions.map(function (q, n) { return used(q, a.choices[n]); }) };
+      if (key) body.confirm = key;
+      return api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
+        var d = r.data || {};
+        note.textContent = '';
+        if (d.ok || d.via === 'over') {
+          if (state.ask === a) dropAsk((d.ok ? '\\u2713 ' : '') + d.message);
+          setTimeout(function () { loadDetail('poll'); }, 1000);
+        } else if (d.via === 'confirm-answer') {
+          a.key = d.key; words.textContent = d.message; confirm.hidden = false; send.hidden = true;
+          if (confirm.scrollIntoView) confirm.scrollIntoView({ block: 'nearest' });
+        } else note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
+      }).catch(function (e) { withdraw(); note.textContent = 'No answer from the Mac: ' + (e && e.message || e) + '. Look at the session before you send again.'; })
+        .then(function () {
+          state.busy = a.posting = false; send.disabled = yes.disabled = false; setReplyState();
+          state.detailKey = ''; // what a poll said meanwhile about this question was not drawn
+        });
+    }
+    send.addEventListener('click', function () { post(''); });
+    yes.addEventListener('click', function () { if (a.key) post(a.key); });
+    no.addEventListener('click', function () { withdraw(); note.textContent = 'Not sent.'; });
+    redraw.forEach(function (f) { f(); });
+    box.hidden = false;
+    $('askSaid').hidden = true;
+    state.ask = a;
+  }
+
+  // The question is not open any more: say what came of it, until the next one.
+  function dropAsk(said) {
+    delete state.chosen[state.ask.id];
+    state.ask = null;
+    $('ask').hidden = true;
+    $('askSaid').textContent = said; $('askSaid').hidden = !said;
+  }
+
+  function drawAsk(ask) {
+    if (ask && state.ask && state.ask.id === ask.id && state.ask.session === state.id) return;
+    if (ask) buildAsk(ask);
+    // A tap is on its way: its answer says what came of it.
+    else if (state.ask && !state.ask.posting) dropAsk('The question was answered somewhere else, or the session went on. Nothing was sent from here.');
+  }
+
   // Only what changed is drawn again: a running turn answers every poll, and
   // redrawing it all would drop a text selection and close an opened run.
   var formatDuration = ${formatDuration.toString()};
-  // "Working · 1m 20s · Bash yarn test"; drawn again each second by the timer below.
+  var workingLine = ${workingLine.toString()};
+  // "Working · 1m 20s · 14 tools · Bash 0:42 · yarn test"; drawn again each second by the timer below.
   function drawWorking() {
     var w = state.working;
     if (!w) return;
-    var text = 'Working';
-    if (w.since) text += ' \\u00b7 ' + formatDuration(Math.max(0, Date.now() - w.since));
-    $('now').textContent = text + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
+    $('now').textContent = w.turn ? workingLine(w.turn, w.step, Date.now(), formatDuration) : 'Working' + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
   }
   function newestStep(items) {
     var n = items.length - 1;
     while (n >= 0 && (items[n].kind === 'note' || (items[n].kind === 'user' && items[n].midTurn))) n -= 1;
     var last = items[n];
-    if (last && last.kind === 'tools') return last.calls[last.calls.length - 1];
+    if (last && last.kind === 'tools') return 'after ' + last.calls[last.calls.length - 1];
     return last && last.kind === 'progress' ? last.text : '';
   }
 
@@ -387,15 +526,14 @@ export const PAGE_JS = `
     if (d.account) bits.push(d.account);
     $('sub').textContent = bits.join(' \\u00b7 ');
     drawItems(d.items || []);
-    var asks = (d.items || []).some(function (i) { return i.kind === 'question' && i.state === 'open'; });
+    drawAsk(d.ask);
     var now = $('now');
-    now.hidden = d.status !== 'working' && d.status !== 'needs-attention';
+    now.hidden = !!d.ask || (d.status !== 'working' && d.status !== 'needs-attention');
     now.className = 'now ' + (d.status || '');
-    // A question is only in the transcript while open when a hook makes
-    // Claude Code write it early; without the text, say what is known.
-    state.working = d.status === 'working' ? { since: d.workingSince, step: newestStep(d.items || []) } : null;
+    // What it waits for, when CodeV has the question, stands above with its options.
+    state.working = d.status === 'working' ? { turn: d.turn, step: newestStep(d.items || []) } : null;
     if (state.working) drawWorking();
-    else now.textContent = asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
+    else now.textContent = 'Waiting for you at a prompt in the session. ' + (d.why || '');
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
     note.hidden = (d.items || []).length > 0;
@@ -455,6 +593,7 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
+      state.ask = null; $('ask').hidden = true; $('askSaid').hidden = true;
       state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {

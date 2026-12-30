@@ -319,8 +319,11 @@ const completeRecords = (text: string): any[] => {
 
 // --- the broker: pending requests and their decisions ---
 
-/** Why a request ended without a decision from the pill. */
-export type EndReason = 'timeout' | 'answered-elsewhere' | 'hook-gone' | 'turned-off';
+/** Why a request ended without a decision from CodeV. */
+export type EndReason = 'timeout' | 'answered-elsewhere' | 'hook-gone' | 'session-ended' | 'turned-off';
+
+/** The same, or the way CodeV decided it. For somebody who comes too late (`PermissionBroker.ended`). */
+export type HowEnded = EndReason | Behavior | 'answer';
 
 export type DecideResult =
   | 'applied'
@@ -381,7 +384,12 @@ const sameSecret = (a: string, b: string): boolean => {
   return diff === 0;
 };
 
+/** So many ended requests are remembered, for a view that still shows one of them. */
+const ENDED_KEPT = 50;
+
 export class PermissionBroker {
+  /** Request id → its session, and how it ended; oldest first. */
+  private readonly over = new Map<string, { sessionId: string; how: HowEnded }>();
   private pending = new Map<
     string,
     PendingRequest & { respond: (line: string | null) => void; timer: unknown; watch: TranscriptWatch }
@@ -412,6 +420,31 @@ export class PermissionBroker {
     return req;
   }
 
+  /** The pending request these three name, or why there is none. */
+  private find(id: unknown, sessionId: unknown, nonce: unknown) {
+    const p = typeof id === 'string' ? this.pending.get(id) : undefined;
+    if (!p) return 'no-such-request' as const;
+    if (p.request.sessionId !== sessionId) return 'wrong-session' as const;
+    if (!sameSecret(p.nonce, nonce as string)) return 'wrong-nonce' as const;
+    return p;
+  }
+
+  /**
+   * The answers that `decide` would send for these choices, question → answer,
+   * or why it would refuse. Decides nothing: for a second, confirming tap.
+   */
+  answersFor(
+    id: unknown,
+    sessionId: unknown,
+    nonce: unknown,
+    choices: unknown,
+  ): Record<string, string> | Exclude<DecideResult, 'applied' | 'cannot-allow'> {
+    const p = this.find(id, sessionId, nonce);
+    if (typeof p === 'string') return p;
+    const questions = questionsOf(p.request);
+    return (questions && buildAnswers(questions, choices)) || 'bad-answer';
+  }
+
   /**
    * A click on Allow, Deny or, on a question, Send (`answer`, with the
    * choices). Applied only when `id` is pending now, belongs to `sessionId`,
@@ -426,16 +459,13 @@ export class PermissionBroker {
     choices?: unknown,
   ): DecideResult {
     if (behavior !== 'allow' && behavior !== 'deny' && behavior !== 'answer') return 'no-such-request';
-    const p = typeof id === 'string' ? this.pending.get(id) : undefined;
-    if (!p) return 'no-such-request';
-    if (p.request.sessionId !== sessionId) return 'wrong-session';
-    if (!sameSecret(p.nonce, nonce as string)) return 'wrong-nonce';
+    const p = this.find(id, sessionId, nonce);
+    if (typeof p === 'string') return p;
     const { toolName, toolInput } = p.request;
     let line: string;
     if (behavior === 'answer') {
-      const questions = questionsOf(p.request);
-      const answers = questions && buildAnswers(questions, choices);
-      if (!answers) return 'bad-answer';
+      const answers = this.answersFor(id, sessionId, nonce, choices);
+      if (typeof answers === 'string') return answers;
       line = answerOutput(toolInput, answers);
     } else if (behavior === 'allow') {
       if (!canPlainAllow(toolName)) return 'cannot-allow';
@@ -445,15 +475,30 @@ export class PermissionBroker {
       // with an error where it wanted an answer, and may ask again.
       line = decisionOutput('deny', toolName === QUESTION_TOOL);
     }
-    this.remove(id as string);
+    this.remove(id as string, behavior);
     p.respond(line);
     this.changed();
     return 'applied';
   }
 
+  /** How a request that is not pending any more ended; null when it is not known (any more). */
+  ended(id: unknown): HowEnded | null {
+    return this.over.get(id as string)?.how ?? null;
+  }
+
+  /** How the newest ended request of a session ended. */
+  lastEnded(sessionId: string): HowEnded | null {
+    return [...this.over.values()].filter((o) => o.sessionId === sessionId).pop()?.how ?? null;
+  }
+
   /** The hook's connection closed (Claude Code dropped the hook). */
   hookGone(id: string): void {
     this.end(id, 'hook-gone');
+  }
+
+  /** The process that asked is gone; its hook can outlive it and still hold the line. */
+  sessionEnded(id: string): void {
+    this.end(id, 'session-ended');
   }
 
   /** New statuses: end each request whose session moved on. */
@@ -506,17 +551,19 @@ export class PermissionBroker {
   private end(id: string, reason: EndReason): void {
     const p = this.pending.get(id);
     if (!p) return;
-    this.remove(id);
+    this.remove(id, reason);
     p.respond(null);
     this.deps.onEnd?.(p, reason);
     this.changed();
   }
 
-  private remove(id: string): void {
+  private remove(id: string, how: HowEnded): void {
     const p = this.pending.get(id);
     if (!p) return;
     this.deps.clearTimer(p.timer);
     this.pending.delete(id);
+    this.over.set(id, { sessionId: p.request.sessionId, how });
+    if (this.over.size > ENDED_KEPT) this.over.delete(this.over.keys().next().value as string);
   }
 
   private changed(): void {

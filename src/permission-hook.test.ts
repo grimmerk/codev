@@ -31,7 +31,7 @@ import {
   permissionSocketPath,
   removePermissionHookAt,
 } from './permission-hook';
-import { PermissionServer, prepareSocketDir } from './permission-server';
+import { PermissionServer, type PermissionServerDeps, prepareSocketDir } from './permission-server';
 
 let tmp: string;
 let script: string;
@@ -91,7 +91,8 @@ const runHook = (sock: string, input = hookInput()) =>
     p.stdin.end(input);
   });
 
-const startServer = async (holdMs = 10_000) => {
+const startServer = async (over: number | Pick<PermissionServerDeps, 'pidsOf' | 'isAlive'> = 10_000) => {
+  const holdMs = typeof over === 'number' ? over : 10_000;
   const sock = path.join(tmp, 's', 'codev.sock');
   const views: PendingView[][] = [];
   const waiters: ((v: PendingView[]) => void)[] = [];
@@ -106,7 +107,7 @@ const startServer = async (holdMs = 10_000) => {
     },
     holdMs,
   });
-  const server = new PermissionServer({ socketPath: sock, broker });
+  const server = new PermissionServer({ socketPath: sock, broker, ...(typeof over === 'number' ? {} : over) });
   servers.push(server);
   await server.start();
   const nextPending = () => new Promise<PendingView[]>((r) => waiters.push(r));
@@ -134,6 +135,17 @@ describe('the hook against a real socket', () => {
     const { out } = await run;
     const input = JSON.parse(out).hookSpecificOutput.decision.updatedInput;
     expect(input).toEqual({ ...QUESTION.tool_input, answers: { [QUESTION.tool_input.questions[0].question]: own } });
+  });
+
+  it('a session that was killed leaves its hook waiting: the card goes within a second or two', async () => {
+    const s = await startServer({ pidsOf: () => [1], isAlive: () => alive });
+    let alive = true;
+    const pending = s.nextPending();
+    const run = runHook(s.sock, hookInput(QUESTION));
+    const [p] = await pending;
+    alive = false;
+    expect((await run).out).toBe('');
+    expect(s.broker.ended(p.id)).toBe('session-ended');
   });
 
   it('a question stopped in the pill prints the deny that ends the turn', async () => {

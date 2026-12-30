@@ -1,0 +1,82 @@
+/**
+ * What a person has chosen on the card of an open question, and which key
+ * does what there. Pure. What a choice means and when it is complete is
+ * `pill-question.ts`, the same rules as on the notch pill.
+ */
+import type { OpenAsk } from '../session-asks';
+import { buildAnswers, type Choice, noChoice, pickOption, type Question, usedChoice } from '../pill-question';
+
+/**
+ * A card takes nothing for this long after it came up: a click or a key that
+ * was meant for the question before it must not answer this one.
+ */
+export const SETTLE_MS = 600;
+
+/** The choices as they would be sent. */
+export const usedChoices = (questions: readonly Question[], choices: readonly Choice[]): Choice[] =>
+  questions.map((q, n) => usedChoice(q, choices[n] ?? noChoice()));
+
+export const isAnswered = (q: Question, c: Choice | undefined): boolean =>
+  !!c && buildAnswers([q], [usedChoice(q, c)]) !== null;
+
+export const isComplete = (questions: readonly Question[], choices: readonly Choice[]): boolean =>
+  buildAnswers([...questions], usedChoices(questions, choices)) !== null;
+
+/** The question a number is for, with the keyboard on none of them: the first without an answer, else the last. */
+export const nextQuestion = (questions: readonly Question[], choices: readonly Choice[]): number => {
+  const at = questions.findIndex((q, n) => !isAnswered(q, choices[n]));
+  return at < 0 ? questions.length - 1 : at;
+};
+
+/**
+ * Number `i + 1` was pressed for question `n`. In a one-choice question it
+ * chooses and never takes back: a second press must not undo the first.
+ * Null: there is no such option.
+ */
+export const pickByNumber = (questions: readonly Question[], choices: readonly Choice[], n: number, i: number): Choice[] | null => {
+  const q = questions[n];
+  const c = choices[n] ?? noChoice();
+  if (!q || !q.options[i]) return null;
+  const next = !q.multiSelect && c.picked.includes(i) ? c : pickOption(q, c, i);
+  return questions.map((_, m) => (m === n ? next : choices[m] ?? noChoice()));
+};
+
+/** 1 to 9 as 0 to 8, by the key's place, so that other layouts and input methods have it too; else null. */
+export const digitOf = (e: { key: string; code?: string }): number | null => {
+  const d = /^[1-9]$/.test(e.key) ? e.key : /^(?:Digit|Numpad)([1-9])$/.exec(e.code ?? '')?.[1];
+  return d ? Number(d) - 1 : null;
+};
+
+/** What was chosen and not sent, by request: the view can be closed and opened again. */
+export const askDrafts = (() => {
+  const drafts = new Map<string, Choice[]>();
+  return {
+    get: (id: string): Choice[] | undefined => drafts.get(id),
+    set: (id: string, choices: Choice[]): void => {
+      drafts.delete(id);
+      drafts.set(id, choices);
+      if (drafts.size > 20) drafts.delete(drafts.keys().next().value as string);
+    },
+    drop: (id: string): void => void drafts.delete(id),
+  };
+})();
+
+/** "Red · Apple, Pear": the answers in one line. */
+export const answersLine = (answers: Record<string, string>): string =>
+  Object.values(answers).join(' · ').replace(/\s+/g, ' ');
+
+/** Is this question of the transcript the one that is open? Long texts are cut there. */
+export const isSameAsk = (asked: readonly { question: string }[], ask: Pick<OpenAsk, 'questions'>): boolean =>
+  asked.length === ask.questions.length &&
+  asked.every((q, n) => q.question.slice(0, 1000) === ask.questions[n].question.slice(0, 1000));
+
+/**
+ * The transcript has another answer than the one that was sent: the terminal
+ * was answered at the same moment, and Claude Code took that one. Null while
+ * the transcript has none for these questions.
+ */
+export const wasOvertaken = (sent: Record<string, string>, got: Record<string, string>): boolean | null => {
+  const texts = Object.keys(sent);
+  if (!texts.length || !texts.every((q) => got[q] !== undefined)) return null;
+  return texts.some((q) => got[q] !== sent[q]);
+};

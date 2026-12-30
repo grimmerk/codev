@@ -25,6 +25,10 @@ import { FC, Fragment, memo, MutableRefObject, useCallback, useEffect, useLayout
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { AskCard, AskCardHandle } from './answer-question/AskCard';
+import { answersLine, digitOf, isSameAsk, wasOvertaken } from './answer-question/ask-choices';
+import { useSessionAsk } from './answer-question/use-session-ask';
+import { WaitingLine } from './answer-question/WaitingLine';
 import type { EngineNews } from './cli/reply-engine';
 import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
@@ -32,7 +36,7 @@ import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
 import type { OpenQuestion } from './cli/open-questions';
 import { countUse } from './count-use';
-import { wentOn } from './decide/decide-queue';
+import { AT_PROMPT, wentOn } from './decide/decide-queue';
 import { OpenQuestions, quotesByKey } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
@@ -42,6 +46,8 @@ import { textSelectedIn } from './quote-reply/selection';
 import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
+import type { Choice } from './pill-question';
+import type { AnswerResult } from './session-asks';
 import type { ReplyResult } from './session-reply';
 import {
   cutPrompt,
@@ -159,7 +165,6 @@ const MAX_JUMP_PAGES = 400;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
 const POLL_MS = 1500;
-const AT_PROMPT = 'It waits at a prompt: answer that in its terminal';
 /** A question that just came on screen is not answered by a key that was on its way. A double ↩ is over by then. */
 const READ_FIRST_MS = 600;
 /** While new messages arrive, the memory list is asked for again at most this often. */
@@ -335,7 +340,7 @@ const ToolRow: FC<{
 );
 
 /** Above the reply box while a turn runs. It counts by itself: the view renders only for new items. */
-const WorkingLine: FC<{ startedAt: number; step: string }> = memo(({ startedAt, step }) => {
+const WorkingLine: FC<{ turn: Extract<TurnState, { state: 'running' }>; step: string }> = memo(({ turn, step }) => {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -344,10 +349,10 @@ const WorkingLine: FC<{ startedAt: number; step: string }> = memo(({ startedAt, 
   return (
     <div
       data-working-line
-      title={`Since ${clockTime(new Date(startedAt).toISOString())}`}
+      title={`Since ${clockTime(new Date(turn.startedAt).toISOString())}`}
       style={{ padding: '2px 20px 4px', fontSize: FONT.sm, color: STATE.working.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
     >
-      {workingLine(Math.max(now, startedAt) - startedAt, step)}
+      {workingLine(turn, step, now)}
     </div>
   );
 });
@@ -552,6 +557,7 @@ export const SessionConversation: FC<{
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const inPanel = !!panel;
+  const openedAtMs = useRef(Date.now());
 
   const scrollToBottom = () => {
     const el = listRef.current;
@@ -798,7 +804,6 @@ export const SessionConversation: FC<{
   // a turn starts and ends without a new line in the file.
   const [turn, setTurn] = useState<TurnState>({ state: 'unknown' });
   const running = turn.state === 'running';
-  const turnStart = turn.state === 'running' ? turn.startedAt : null;
   useEffect(() => {
     if (!path || fromArchive) return;
     let asking = false;
@@ -822,7 +827,93 @@ export const SessionConversation: FC<{
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
   /** Decide mode: why no reply goes out from this card. Claude Code's own word on a prompt counts, also with the hooks off. */
-  const closed = panel?.deciding && (panel.deciding.closed ?? (turn.state === 'waiting' ? AT_PROMPT : undefined));
+  const noReply = panel?.deciding && (panel.deciding.closed ?? (turn.state === 'waiting' ? AT_PROMPT : undefined));
+  // The question it waits with. Not on a card that is closed for another reason (two accounts with one id).
+  const { ask, why, over } = useSessionAsk(
+    path && !fromArchive && !target.expired && (!panel?.deciding?.closed || panel.deciding.closed === AT_PROMPT) ? target.sessionId : null,
+    turn.state,
+  );
+  const closed = ask && noReply === AT_PROMPT ? 'It waits for your answer to the question above' : noReply;
+  const askRef = useRef<AskCardHandle | null>(null);
+  /** What came of the last question that stood here. */
+  const [askSaid, setAskSaid] = useState<{ text: string; ok: boolean } | null>(null);
+  /** The answer that was sent from here: the terminal may have been faster. */
+  const answerSent = useRef<{ id: string; answers: Record<string, string> } | null>(null);
+  const answerTried = useRef('');
+  useEffect(() => {
+    if (ask) setAskSaid(null);
+  }, [ask?.id]);
+  useEffect(() => {
+    if (over && over.id !== answerTried.current) setAskSaid({ text: over.text, ok: false });
+  }, [over]);
+  useEffect(() => {
+    if (!askSaid) return undefined;
+    const timer = setTimeout(() => setAskSaid(null), 20_000);
+    return () => clearTimeout(timer);
+  }, [askSaid]);
+  useEffect(() => {
+    const sent = answerSent.current;
+    if (!sent) return;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      const got = item.kind === 'question' ? results[item.toolUseId]?.answers : undefined;
+      if (item.kind !== 'question') continue;
+      const overtaken = got ? wasOvertaken(sent.answers, got) : null;
+      if (overtaken === null) return;
+      answerSent.current = null;
+      if (overtaken) setAskSaid({ text: 'The terminal was answered at the same moment, and that answer counts: see above.', ok: false });
+      return;
+    }
+  }, [items, results]);
+  const sendAnswer = (choices: Choice[]): Promise<AnswerResult> => {
+    if (!ask) return Promise.resolve({ ok: false, open: false, message: 'Nothing was sent.' });
+    answerTried.current = ask.id;
+    return window.electronAPI.answerSessionAsk(target.sessionId, ask.id, ask.nonce, choices);
+  };
+  const afterAnswer = (id: string) => (result: AnswerResult) => {
+    if (result.ok) {
+      countUse(isDeciding ? 'answer.decide' : inPanel ? 'answer.panel' : 'answer.conversation');
+      answerSent.current = { id, answers: result.answers };
+    }
+    if (!alive.current) return;
+    setAskSaid(result.ok === false ? { text: result.message, ok: false } : { text: `✓ Answered: ${answersLine(result.answers)}`, ok: true });
+    if (result.ok === false) return;
+    if (panelRef.current) panelRef.current.onLeave();
+    else focusAtEnd(replyRef.current);
+  };
+  const openTerminal = () => {
+    void window.electronAPI.openAskingSession(target.sessionId).then((opened) => {
+      if (!opened && alive.current) setNotice('CodeV did not find the terminal of this session.');
+    });
+  };
+  // Whoever is at the end sees the question come; the others are told.
+  const atEnd = useRef(true);
+  const [askBelow, setAskBelow] = useState(false);
+  const goToAsk = () => {
+    const el = listRef.current;
+    const card = el?.querySelector<HTMLElement>('[data-ask-card]');
+    setAskBelow(false);
+    if (!el || !card) return;
+    // A long one from its beginning.
+    if (card.offsetHeight > el.clientHeight) card.scrollIntoView({ block: 'start' });
+    else scrollToBottom();
+  };
+  useEffect(() => {
+    const el = listRef.current;
+    if (!ask || !el || loadState !== 'ready') return setAskBelow(false);
+    // Nobody has scrolled since the view landed: it may go on to the question.
+    const untouched = atEnd.current || el.scrollTop === landedAt.current;
+    if (!untouched || textSelectedIn(el)) return setAskBelow(true);
+    // After the load's own scroll to the end (a 0 ms timeout).
+    const timer = setTimeout(() => {
+      goToAsk();
+      // The view was opened for it, and nothing is being written: the numbers choose at once.
+      const at = document.activeElement;
+      const isFree = !at || at === document.body || (at === replyRef.current && !replyRef.current?.value);
+      if (!inPanel && isFree && Date.now() - openedAtMs.current < 2500) askRef.current?.focus();
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [ask?.id, loadState]);
   const closedRef = useRef(closed);
   closedRef.current = closed;
   // What it asked since the last message: read again when the user wrote or a
@@ -1136,7 +1227,8 @@ export const SessionConversation: FC<{
     }
     return <Message key={item.id} item={item} current={current} cutLong={inPanel} />;
   };
-  const drawn = withoutRepeatedEnds(items);
+  // The open question stands at the end, with its choices, and not twice.
+  const drawn = withoutRepeatedEnds(items).filter((i) => !(ask && i.kind === 'question' && !results[i.toolUseId] && isSameAsk(i.questions, ask)));
   const rows = inPanel
     ? foldToolRuns(drawn).map((row) => {
         if (row.kind === 'item') return rowOf(row.item);
@@ -1205,6 +1297,13 @@ export const SessionConversation: FC<{
         e.stopPropagation();
         // Esc belongs to the input method while it composes: it takes back the letters.
         if (e.key === 'Escape' && isImeKey({ keyCode: e.keyCode, isComposing: (e.nativeEvent as KeyboardEvent).isComposing })) return;
+        // With a question open the numbers are its options, from the reply box too.
+        const option = ask && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? digitOf(e) : null;
+        if (option !== null && askRef.current) {
+          e.preventDefault();
+          askRef.current.pick(option);
+          return;
+        }
         const nth = (unfolded || isDeciding) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? quotesByKey(questions, isDeciding)[Number(e.key) - 1] : undefined;
         if (nth) {
           e.preventDefault();
@@ -1343,6 +1442,8 @@ export const SessionConversation: FC<{
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
+            atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+            if (atEnd.current && askBelow) setAskBelow(false);
             // Opening near the top is not someone scrolling up for more.
             if (el.scrollTop < 60 && el.scrollTop !== landedAt.current) loadEarlier();
             if (inPanel && el.scrollHeight - el.scrollTop - el.clientHeight < 40) setNewBelow(0);
@@ -1378,6 +1479,14 @@ export const SessionConversation: FC<{
                 </div>
               )}
               {rows}
+              {ask && (
+                <AskCard key={ask.id} ask={ask} handleRef={askRef} send={sendAnswer} onDone={afterAnswer(ask.id)} onOpenTerminal={openTerminal} />
+              )}
+              {askSaid && !ask && (
+                <div data-ask-said role="status" style={{ margin: '6px 0', padding: '0 10px', fontSize: FONT.sm, color: askSaid.ok ? STATE.live.text : STATE.warn.text }}>
+                  {askSaid.text}
+                </div>
+              )}
             </Fragment>
           )}
         </div>
@@ -1392,7 +1501,18 @@ export const SessionConversation: FC<{
             onTooLong={(max) => setNotice(`Too much to quote: at most ${max.toLocaleString('en')} characters.`)}
           />
         )}
-        {(newBelow > 0 || behind) && (
+        {askBelow && !behind && (
+          <button
+            onClick={() => {
+              goToAsk();
+              if (!inPanel) askRef.current?.focus();
+            }}
+            style={{ ...navButton, position: 'absolute', bottom: '8px', left: '50%', transform: 'translateX(-50%)', borderRadius: RADIUS.round, padding: '3px 12px', color: STATE.attention.text, borderColor: STATE.attention.text }}
+          >
+            ↓ Claude asks a question
+          </button>
+        )}
+        {(newBelow > 0 || behind) && !(askBelow && !behind) && (
           <button
             onClick={() => {
               if (behind) return void load();
@@ -1406,7 +1526,8 @@ export const SessionConversation: FC<{
         )}
       </div>
 
-      {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
+      {turn.state === 'running' && loadState === 'ready' && <WorkingLine turn={turn} step={behind ? '' : newestStep(items)} />}
+      {turn.state === 'waiting' && !ask && why && !isDeciding && loadState === 'ready' && <WaitingLine why={why} onOpenTerminal={openTerminal} />}
 
       <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} deciding={isDeciding} />
 

@@ -31,6 +31,10 @@ export const FEATURES = [
   'reply.row',
   'reply.several', // one per press of Send to several sessions
   'reply.phone',
+  'answer.conversation', // a question with options answered, by where
+  'answer.panel',
+  'answer.decide',
+  'answer.phone',
   'waiting.open', // "Waiting for you"
   'reference.copy', // ⌃⌘I, when it copied one
   'palette.command',
