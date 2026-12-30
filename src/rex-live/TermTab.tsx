@@ -7,8 +7,8 @@ import { FC, useCallback, useEffect, useState } from 'react';
 
 import TerminalTab from '../terminal-tab';
 import { FONT, LINE, RADIUS, SURFACE, TEXT } from '../ui-tokens';
-import type { ListedPane, PaneSession, PanesAnswer } from './live-service';
-import { RexTerminal } from './RexTerminal';
+import type { ListedPane, PanesAnswer } from './live-service';
+import { RexTerminal, ShownPane } from './RexTerminal';
 import type { RexLive } from './use-rex-live';
 
 const SHELL = 'codev';
@@ -22,7 +22,7 @@ export const paneLabel = (p: Pick<ListedPane, 'name' | 'about' | 'claude'>): str
 const Chooser: FC<{
   live: RexLive;
   visible: boolean;
-  is: { name: string; claude: PaneSession | null } | null;
+  is: ShownPane | null;
   /** The place beside the list, for the line of the pane that is shown. */
   slotRef: (place: HTMLElement | null) => void;
 }> = ({ live, visible, is, slotRef }) => {
@@ -42,7 +42,7 @@ const Chooser: FC<{
   }, [visible, read]);
   const panes = answer?.ok ? answer.panes : [];
   const { source } = live;
-  const chosen = source && 'address' in source.target ? source.target.address.block : null;
+  const chosen = is?.address.block ?? (source && 'address' in source.target ? source.target.address.block : null);
   const inList = chosen && panes.some((p) => p.block === chosen);
   return (
     <div
@@ -105,7 +105,7 @@ const Chooser: FC<{
 };
 
 export const TermTab: FC<{ visible: boolean; live: RexLive; onLaunchExternal: () => void }> = ({ visible, live, onLaunchExternal }) => {
-  const [is, setIs] = useState<{ name: string; claude: PaneSession | null } | null>(null);
+  const [is, setIs] = useState<ShownPane | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const { source } = live;
   return (

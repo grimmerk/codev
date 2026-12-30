@@ -14,6 +14,7 @@ import { fontFor, ZOOMS } from './fit';
 import { planKey } from './keys';
 import { followView, newViewId } from './live-client';
 import type { LiveMessage, OpenAnswer, OpenTarget, PaneSession } from './live-service';
+import type { RexPaneAddress } from '../terminals/rex';
 import type { PaneInput } from './pane-view';
 import { createTypingGuard } from './typing-guard';
 
@@ -38,6 +39,13 @@ const button: CSSProperties = {
   cursor: 'pointer',
 };
 
+/** What is in the pane, and which pane it is. */
+export interface ShownPane {
+  name: string;
+  claude: PaneSession | null;
+  address: RexPaneAddress;
+}
+
 type State = { kind: 'opening' } | { kind: 'live' } | { kind: 'over'; message: string };
 
 export const RexTerminal: FC<{
@@ -47,7 +55,7 @@ export const RexTerminal: FC<{
   /** Where its line goes: beside the list, so that the picture has the rest. */
   slot: HTMLElement | null;
   /** What the pane is, once Rex has said it: the list above shows it. */
-  onIs?: (is: { name: string; claude: PaneSession | null } | null) => void;
+  onIs?: (is: ShownPane | null) => void;
 }> = ({ target, visible, slot, onIs }) => {
   const boxRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -57,7 +65,7 @@ export const RexTerminal: FC<{
   const guardRef = useRef(createTypingGuard(() => performance.now()));
   const zoomRef = useRef(0);
   const [state, setState] = useState<State>({ kind: 'opening' });
-  const [is, setIs] = useState<{ name: string; claude: PaneSession | null } | null>(null);
+  const [is, setIs] = useState<ShownPane | null>(null);
   const [typing, setTyping] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -196,7 +204,7 @@ export const RexTerminal: FC<{
             if (guardRef.current.typing()) say('Another program is in this pane now. Typing was stopped.');
             stopTyping();
           }
-          setIs({ name: m.name, claude: m.session });
+          setIs((was) => was && { ...was, name: m.name, claude: m.session });
         } else if (m.kind === 'ended') {
           stopTyping();
           setState({ kind: 'over', message: m.message });
@@ -222,13 +230,16 @@ export const RexTerminal: FC<{
     setState({ kind: 'opening' });
     const leave = followView(view, take);
     window.electronAPI
-      .rexLiveOpen(view, JSON.parse(targetKey) as OpenTarget)
+      // Coming back is to the same pane, also when the session it was opened for has ended there.
+      .rexLiveOpen(view, isRef.current ? { address: isRef.current.address } : (JSON.parse(targetKey) as OpenTarget))
       .then((answer: OpenAnswer) => {
         if (viewRef.current !== view) return;
         if (answer.ok) {
-          setIs({ name: answer.name, claude: answer.claude });
+          setIs({ name: answer.name, claude: answer.claude, address: answer.address });
           setState((s) => (s.kind === 'over' ? s : { kind: 'live' }));
         } else {
+          // The pane may be gone, and the session in another one by now.
+          setIs(null);
           setState({ kind: 'over', message: (answer as { message: string }).message });
         }
       })
@@ -350,44 +361,44 @@ export const RexTerminal: FC<{
   const over = state.kind === 'over';
   const line = (
     <>
-        {state.kind === 'live' && (
-          <span
-            data-rex-mode={typing ? 'typing' : 'watching'}
-            style={{ ...chip, backgroundColor: typing ? ACCENT.base : SURFACE.raised, color: typing ? TEXT.onAccent : TEXT.raisedHint, fontWeight: 600 }}
-          >
-            {typing ? 'TYPING' : 'WATCHING'}
-          </span>
-        )}
-        <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over ? STATE.warn.text : undefined }}>
-          {hint ??
-            (over
-              ? state.message
-              : state.kind === 'opening'
-                ? 'Connecting to Rex …'
-                : typing
-                  ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops</>
-                  : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ↩ to type</>)}
+      {state.kind === 'live' && (
+        <span
+          data-rex-mode={typing ? 'typing' : 'watching'}
+          style={{ ...chip, backgroundColor: typing ? ACCENT.base : SURFACE.raised, color: typing ? TEXT.onAccent : TEXT.raisedHint, fontWeight: 600 }}
+        >
+          {typing ? 'TYPING' : 'WATCHING'}
         </span>
-        {typing && (
-          <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
-            Stop
-          </button>
-        )}
-        {over ? (
-          <button style={button} onClick={() => setAttempt((n) => n + 1)}>
-            Try again
-          </button>
-        ) : (
-          <button
-            style={button}
-            title="Draw it anew, when something looks wrong. ⌘+ and ⌘− change the size of the letters."
-            aria-label="Draw anew"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => window.electronAPI.rexLiveRedraw(viewRef.current)}
-          >
-            ⟳
-          </button>
-        )}
+      )}
+      <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over ? STATE.warn.text : undefined }}>
+        {hint ??
+          (over
+            ? state.message
+            : state.kind === 'opening'
+              ? 'Connecting to Rex …'
+              : typing
+                ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops</>
+                : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ↩ to type</>)}
+      </span>
+      {typing && (
+        <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
+          Stop
+        </button>
+      )}
+      {over ? (
+        <button style={button} onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </button>
+      ) : (
+        <button
+          style={button}
+          title="Draw it anew, when something looks wrong. ⌘+ and ⌘− change the size of the letters."
+          aria-label="Draw anew"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => window.electronAPI.rexLiveRedraw(viewRef.current)}
+        >
+          ⟳
+        </button>
+      )}
     </>
   );
   return (

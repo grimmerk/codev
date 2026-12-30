@@ -37,7 +37,6 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean } = {}) 
     if (method === 'data.connect') return { ticket: Buffer.alloc(16, Number(p.block_id.slice(-1))).toString('base64url') };
     if (method.endsWith('.process')) return { foreground: { pid: foreground[p.block_id], name: 'zsh', cwd: '/work/acme' }, ancestors: [] };
     if (method.endsWith('.size')) return { columns: 150, rows: 42 };
-    if (method.endsWith('.title')) return { title: '' };
     if (method.endsWith('.format')) return { content: `screen of ${p.block_id.slice(-1)}` };
     return {};
   };

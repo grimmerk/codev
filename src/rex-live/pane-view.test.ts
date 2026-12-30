@@ -26,7 +26,6 @@ const setup = async (opts: { duringFormat?: (n: number) => void } = {}) => {
   const call = vi.fn(async (method: string, payload: any) => {
     calls.push([method, payload]);
     if (method.endsWith('.size')) return { columns: 80, rows: 24 };
-    if (method.endsWith('.title')) return { title: 'zsh' };
     if (method.endsWith('.format')) {
       const content = screen;
       opts.duringFormat?.(++formats);
@@ -78,7 +77,7 @@ describe('a pane', () => {
     expect(p.shown()).toBe('hello');
     view.close();
     expect(p.closed).toEqual({ control: true, stream: true });
-    expect(new Set(p.calls.map(([m]) => m.replace(/^com\.superlogical\.terminal\./, '')))).toEqual(new Set(['session.attach', 'title', 'size', 'format']));
+    expect(new Set(p.calls.map(([m]) => m.replace(/^com\.superlogical\.terminal\./, '')))).toEqual(new Set(['session.attach', 'size', 'format']));
   });
 
   it('what is written while the picture is on its way is there once', async () => {

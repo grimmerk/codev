@@ -33,7 +33,6 @@ export type PaneMessage =
   | { kind: 'paint'; cols: number; rows: number; text: string }
   | { kind: 'size'; cols: number; rows: number }
   | { kind: 'output'; bytes: Uint8Array }
-  | { kind: 'title'; title: string }
   /** Nothing comes any more. */
   | { kind: 'ended'; message: string };
 
@@ -176,8 +175,7 @@ export const openPane = async (
     // It follows every change of a name, a tab or a pane (reference/events in Rex's docs).
     if (event.type === 'session_view_changed' && event.session === pane.session) handlers.onChanged?.();
     if (event.block !== pane.block) return;
-    if (event.type === 'title_changed') push({ kind: 'title', title: String(event.payload?.title ?? '') });
-    else if (event.type === 'process_changed') handlers.onChanged?.();
+    if (event.type === 'process_changed') handlers.onChanged?.();
     else if (event.type === 'block_closed') end('This terminal was closed in Rex.');
   };
 
@@ -269,8 +267,6 @@ export const openPane = async (
       stream.close();
       throw new Error('Rex closed the connection');
     }
-    const title = await method('title').catch(() => null);
-    if (typeof title?.title === 'string') push({ kind: 'title', title: title.title });
     await paint();
   } catch (e) {
     close();
