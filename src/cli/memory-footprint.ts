@@ -8,7 +8,8 @@
  */
 import { execFile } from 'child_process';
 
-const TOP_TIMEOUT_MS = 20_000;
+/** Long: it is asked just when the Mac is at its slowest. At a load of 50 on 10 cores 20 s were not enough. */
+const TOP_TIMEOUT_MS = 60_000;
 export const FOOTPRINT_ARGS = ['-l', '1', '-stats', 'pid,mem'];
 
 const KB: Record<string, number> = { B: 1 / 1024, K: 1, M: 1024, G: 1024 ** 2, T: 1024 ** 3 };
