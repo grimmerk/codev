@@ -96,6 +96,7 @@ import {
 } from './pending-loop';
 import { createBackgroundJobReader } from './background-jobs';
 import { runLoadCli } from './session-load-cli';
+import { runPauseCli } from './session-pause-cli';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
 import { readPulls } from './pr-github';
 import { holdsFile, readMachine } from './resources';
@@ -225,6 +226,10 @@ Usage:
                                      stopped, works or finished since your last break
                                      and what it did, your pull requests, usage limits,
                                      this machine. codev session now --help for more
+  codev session pause <title | id> [--dry-run]
+                                     Stop the heavy programs a session started, until
+                                     codev session unpause <title | id> (or --all) lets
+                                     them go on — see "Pausing" below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -361,6 +366,19 @@ Load (load): takes about two seconds: CPU is what the processes used between
   processes, with their pids, that a session started which does not run now;
   rest = everything else on this Mac. What began and ended between the two looks
   is not seen, so read the figures as "at least". Nothing is stopped or changed.
+
+Pausing (pause, unpause): for a Mac that runs out of memory. pause stops
+  (SIGSTOP) what the session started and weighs something: each part of its tree
+  with 300 MB together, or a whole core. Its claude process, any other session
+  below it and small helpers such as MCP servers go on; nothing is stopped that
+  is not proven to be the session's. A paused program keeps its memory, but macOS
+  can move it out to the disk, and it asks for no more. Claude Code's time limit
+  for a command goes on meanwhile: after it Claude is told that the command did
+  not finish in time, and may start it again. What is paused is written down
+  first (paused-programs.json, beside CodeV's other files), so the app shows it
+  too, also after a restart. --dry-run only says what would be done:
+  unpause --all --dry-run lists what is paused. memoryIs in the output:
+  footprint = with what macOS moved out, resident = without it, so at least.
 
 memoryChanges (show only, when memsaga is set up): how many commits memsaga
   made for the session in its data repository (memory files, CLAUDE.md,
@@ -558,6 +576,9 @@ const COMMANDS: Record<
   // Run by runStartCli (async, session-start-cli.ts), which parses them; listed for help.
   start: { value: [], bool: [], positional: true, pretty: true },
   finish: { value: [], bool: [], positional: true, pretty: true },
+  // Run by runPauseCli (async, session-pause-cli.ts); listed for help.
+  pause: { value: [], bool: ['--dry-run'], positional: true, pretty: true },
+  unpause: { value: [], bool: ['--dry-run', '--all'], positional: true, pretty: true },
   // Run by runArchiveCli (async); listed here for parsing and help.
   archive: { value: [], bool: ['--dry-run'], positional: false, pretty: true },
   // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
@@ -1162,6 +1183,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'now') {
     return fail(2, 'now runs asynchronously: call runNowMain');
+  }
+  if ((cmd === 'pause' || cmd === 'unpause') && !rest.includes('--help') && !rest.includes('-h')) {
+    return fail(2, `${cmd} runs asynchronously: call runPauseCli`);
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -2725,6 +2749,23 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
       },
       (e) => {
         process.stderr.write(`✗ load: ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
+  }
+  if ((sub === 'pause' || sub === 'unpause') && !argv.includes('--help') && !argv.includes('-h')) {
+    runPauseCli(sub, argv.slice(argv[0] === 'session' ? 2 : 1), {
+      out: (l) => process.stdout.write(l + '\n'),
+      err: (l) => process.stderr.write(l + '\n'),
+      accounts: registryAccounts,
+      resolve: resolveClaudeForSend,
+    }).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ ${sub}: ${(e as Error).message}\n`);
         process.exitCode = 1;
       },
     );

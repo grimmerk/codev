@@ -3,6 +3,7 @@
  * words, and the order of the rows. Pure; the reading is src/cli/session-load.ts.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad, TreeLoad } from '../cli/session-load';
+import type { MemoryNow } from './memory';
 
 export type LoadAnswer =
   | {
@@ -13,6 +14,8 @@ export type LoadAnswer =
       /** One-minute load average, and the cores it is shared by. */
       loadAverage: number;
       cores: number;
+      /** Null when it could not be read. */
+      memory: MemoryNow | null;
     }
   | { ok: false; message: string };
 
@@ -42,7 +45,10 @@ export const rowTip = (s: SessionTreeLoad): string =>
   ].join('\n');
 
 export const restTip = (r: LoadReport): string =>
-  ['Processes that no session started, as far as can be told', ...programLines(r.rest)].join('\n');
+  [
+    r.incomplete ? 'Processes of no session, and some of which could not be found out whose they are' : 'Processes that no session started, as far as can be told',
+    ...programLines(r.rest),
+  ].join('\n');
 
 /**
  * Worth telling from here on. Many short programs slow a Mac down without any

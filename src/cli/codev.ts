@@ -31,7 +31,7 @@ export const OVERVIEW = `codev — find, read and resume Claude Code sessions; m
 
 Usage:
   codev session <command> …   list · show · view · self · resume · start ·
-                              finish · now · load · send · scheduled ·
+                              finish · now · load · pause · unpause · send · scheduled ·
                               threads · mcp · suggest · help
                               (codev session help for the details)
   codev account <command> …   list · add · default · remove · rename · share ·

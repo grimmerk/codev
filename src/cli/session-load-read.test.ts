@@ -17,7 +17,7 @@ const setup = (listings: string[][], over: Partial<LoadDeps> = {}) => {
       calls.push(args);
       if (args[0] === '-axo') return (listings.length > 1 ? listings.shift()! : listings[0]).join('\n');
       return args[0] === 'eww'
-        ? ` 300 node /p/server.js SECRET=x CLAUDE_CODE_SESSION_ID=${S1}\n`
+        ? ` 300 node /p/node_modules/.bin/vite --token secret SECRET=x CLAUDE_CODE_SESSION_ID=${S1}\n`
         : ' 300 node /p/node_modules/.bin/vite --token secret\n';
     },
     registrations: () => [registration()],
@@ -39,7 +39,7 @@ describe('createLoadReader', () => {
     expect(first.seconds).toBe(1.5);
     expect(first.sessions[0]).toMatchObject({ sessionId: S1, processes: 2, adopted: 1 });
     expect(first.sessions[0].programs[0]).toMatchObject({ name: 'vite', cpu: 200 });
-    expect(calls.map((c) => c[0])).toEqual(['-axo', '-axo', 'eww', '-o']);
+    expect(calls.map((c) => c[0])).toEqual(['-axo', '-axo', 'eww', '-ww']);
     pass(5000);
     const second = await read();
     expect(second.seconds).toBe(5);
@@ -55,7 +55,7 @@ describe('createLoadReader', () => {
     const before = calls.length;
     pass(5000);
     await read();
-    expect(calls.slice(before).map((c) => c[0])).toEqual(['-axo', 'eww', '-o']);
+    expect(calls.slice(before).map((c) => c[0])).toEqual(['-axo', 'eww', '-ww']);
   });
 
   it('knows its own ps by its parent, not that of another program', async () => {
@@ -147,5 +147,28 @@ describe('createLoadReader', () => {
     const r = await read();
     expect(r.sessions[0]).toMatchObject({ processes: 1 });
     expect(r.rest).toMatchObject({ processes: 1 });
+    // It says that this is not the whole answer, and asks again.
+    expect(r.incomplete).toBe(true);
+    expect((await setup([LISTING, LATER]).read()).incomplete).toBe(false);
+  });
+
+  it('with footprints: the memory macOS moved out counts, and the heaviest is the one with the most of it', async () => {
+    const S2 = '22222222-aaaa-4aaa-8aaa-000000000002';
+    const rows = (busy: string) => [line(100, 1, 20, busy, 'claude'), line(200, 1, 300, '0:10.00', 'claude'), line(210, 200, 5, '0:01.00', '/bin/bash')];
+    const over = { registrations: () => [registration(), registration({ pid: 200, sessionId: S2 })] };
+    const top = async () => 'PID MEM\n100 40M\n200 310M\n210 9G+\n';
+    const { read, calls, pass } = setup([rows('0:10.00'), rows('0:12.00')], { ...over, top });
+    const reading = await read({ footprint: true });
+    expect(reading.memoryIs).toBe('footprint');
+    expect(reading.sessions.map((s) => s.pid)).toEqual([200, 100]);
+    expect(reading.sessions[0].programs[0]).toMatchObject({ name: 'bash', rssKb: 9 * 1024 * 1024 });
+    // The view's own reading stays as it was: resident sizes, by CPU, and no `top`.
+    pass(5000);
+    const usual = await read();
+    expect(usual).toMatchObject({ memoryIs: 'resident', sessions: [{ rssKb: 305 * 1024 }, { rssKb: 20 * 1024 }] });
+    expect(calls.length).toBeGreaterThan(0);
+    // `top` that fails: resident sizes, and it says so.
+    const without = setup([rows('0:10.00'), rows('0:12.00')], { ...over, top: () => Promise.reject(new Error('no')) });
+    expect(await without.read({ footprint: true })).toMatchObject({ memoryIs: 'resident', sessions: [{ pid: 200, rssKb: 305 * 1024 }, { pid: 100 }] });
   });
 });

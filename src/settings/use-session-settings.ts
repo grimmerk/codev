@@ -62,6 +62,7 @@ export const useSessionSettings = ({ settingsTab }: SessionSettingsContext) => {
   const [pillPermission, setPillPermission] = useState(false);
   const [pillPermissionError, setPillPermissionError] = useState('');
   const [autoBackup, setAutoBackup] = useState(true);
+  const [memoryWarning, setMemoryWarning] = useState(true);
   const [transcriptArchive, setTranscriptArchive] = useState<
     import('../transcript-archive-service').TranscriptArchiveStatus | null
   >(null);
@@ -93,6 +94,7 @@ export const useSessionSettings = ({ settingsTab }: SessionSettingsContext) => {
     window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getSessionAutoBackupEnabled().then(setAutoBackup).catch(() => undefined);
+    window.electronAPI.getMemoryWarningEnabled().then(setMemoryWarning).catch(() => undefined);
   }, []);
 
   return {
@@ -118,6 +120,8 @@ export const useSessionSettings = ({ settingsTab }: SessionSettingsContext) => {
     setPillPermissionError,
     autoBackup,
     setAutoBackup,
+    memoryWarning,
+    setMemoryWarning,
     transcriptArchive,
     setTranscriptArchive,
   };

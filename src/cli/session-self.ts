@@ -25,7 +25,10 @@ import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { isClaudeCommand } from './claude-command';
 import { IdentityAccount, isSessionId } from './session-identity';
+
+export { isClaudeCommand };
 
 export interface ProcessInfo {
   pid: number;
@@ -477,15 +480,6 @@ export const readProcessesAsync = async (
   if (all.size === 0) return { processes: new Map(), failed: true };
   return { processes: pick(all, pids), failed: false };
 };
-
-/**
- * Does a command column of `ps` name Claude Code? Takes `comm` and `args`:
- * `claude`, its helpers' titles (`claude bg-spare`), and the program by its
- * path (`…/bin/claude`, `…/share/claude/versions/2.1.358`), in which a folder
- * can have a space (`Application Support`). Pure.
- */
-export const isClaudeCommand = (command: string): boolean =>
-  /^(?:\S*\/|\/(?:[^/]*[^\s/]\/)+)?(?:claude|share\/claude\/versions\/[^\s/]+)(?=\s|$)/.test(command);
 
 /** The part of a registration that says which process wrote it. */
 export type RegisteredStart = Pick<Registration, 'pid' | 'procStart' | 'startedAt'>;

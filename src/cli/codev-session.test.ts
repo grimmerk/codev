@@ -181,11 +181,13 @@ describe('codev session resume', () => {
     }
   });
 
-  it('load runs elsewhere, but its help is printed here', () => {
-    for (const flag of ['--help', '-h']) {
-      const r = run('load', flag);
-      expect(r.code).toBe(0);
-      expect(r.out.join('\n')).toContain('codev session load');
+  it('load, pause and unpause run elsewhere, but their help is printed here', () => {
+    for (const cmd of ['load', 'pause', 'unpause']) {
+      for (const flag of ['--help', '-h']) {
+        const r = run(cmd, flag);
+        expect(r.code).toBe(0);
+        expect(r.out.join('\n')).toContain(`codev session ${cmd}`);
+      }
     }
   });
 

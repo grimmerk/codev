@@ -1,6 +1,6 @@
 /**
  * Settings → Sessions: what the rows show, the status hook, the notch pill,
- * the transcript archive and the auto-backup.
+ * the transcript archive, the memory warning and the auto-backup.
  *
  * Split out of PopupDefaultExample (src/popup.tsx) by
  * scripts/split/split-component.ts (docs/refactor-split-plan.md).
@@ -59,6 +59,8 @@ export const SessionsTab = ({
   setPillPermissionError,
   autoBackup,
   setAutoBackup,
+  memoryWarning,
+  setMemoryWarning,
   transcriptArchive,
   setTranscriptArchive,
 }: Props) => {
@@ -476,6 +478,68 @@ export const SessionsTab = ({
             transcriptArchive.lastRun.totalArchiveBytes / 1048576
           ).toFixed(0)} MB in the archive${transcriptArchive.lastRun.failed ? `, ${transcriptArchive.lastRun.failed} failed` : ''}.`}
         {transcriptArchive?.running && ' Archiving now…'}
+      </div>
+      <div style={rowStyle}>
+        <span
+          style={labelStyle}
+          title="A notification when so much is swapped out that the Mac gets slow, and a second one before it can freeze. It names the session that uses most of the memory"
+        >
+          Warn before memory runs out
+        </span>
+        <label
+          style={{
+            position: 'relative',
+            display: 'inline-block',
+            width: '40px',
+            height: '22px',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            aria-label="Warn before memory runs out"
+            checked={memoryWarning}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              setMemoryWarning(enabled);
+              // A failed save leaves CodeV on the old value: show it.
+              window.electronAPI
+                .setMemoryWarningEnabled(enabled)
+                .then(setMemoryWarning)
+                .catch(() => setMemoryWarning(!enabled));
+            }}
+            style={{ opacity: 0, width: 0, height: 0 }}
+          />
+          <span
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: memoryWarning ? THEME.primary : LINE.strong,
+              borderRadius: RADIUS.round,
+              transition: 'background-color 0.2s',
+            }}
+          />
+          <span
+            style={{
+              position: 'absolute',
+              top: '2px',
+              left: memoryWarning ? '20px' : '2px',
+              width: '18px',
+              height: '18px',
+              backgroundColor: TEXT.bright,
+              borderRadius: '50%',
+              transition: 'left 0.2s',
+            }}
+          />
+        </label>
+      </div>
+      <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
+        One notification when macOS has swapped out 40% of the memory’s size, one more at 60%, with the session
+        that uses most and what it runs. A click opens the running sessions with their figures, where its heavy
+        programs can be paused and continued. Looks every 30 seconds; off, it does not look at all.
       </div>
       <div style={rowStyle}>
         <span

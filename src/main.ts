@@ -148,6 +148,8 @@ import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
 import { buildSendDeps, deliverScheduledWith, reachableSessionIds } from './cli/codev-session';
 import { selfSendCommand } from './cli/session-send';
 import { scheduleDir } from './cli/scheduled-send';
+import { pausedFile } from './cli/session-pause-run';
+import { watchStoreFile } from './atomic-json-store';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { createReplyDeps } from './session-reply-deps';
@@ -1790,6 +1792,9 @@ const trayToggleEvtHandler = async () => {
   // Auto backups of the running sessions (on by default; Settings → Sessions)
   initSessionAutoBackup();
 
+  // The warning before memory runs out (on by default; Settings → Sessions)
+  void sessionLoadIpc.startMemoryWatch();
+
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
   // moves/renames; no-op for single-account users.
@@ -2594,6 +2599,8 @@ app.once('before-quit', () => {
   // may go down with the machine (synchronous: no `ps` here).
   sessionAutoBackup.beforeQuit();
   sessionAutoBackup.stop();
+  // What is paused stays paused and written down: the next start shows it.
+  sessionLoadIpc.stopMemoryWatch();
   // Pending permission requests go back to their terminals; the socket file
   // goes, so the hook exits at once while CodeV is not running.
   void permissionServer.stop();
@@ -3316,9 +3323,6 @@ registerCodexSessionsIpc();
 import { registerWaitingIpc } from './main/ipc/waiting';
 registerWaitingIpc();
 
-import { registerSessionLoadIpc } from './main/ipc/session-load';
-registerSessionLoadIpc();
-
 // A user-level store watched on disk and pushed to the renderer. One factory
 // for the marks store and the saved-lists store: the recreate-with-backoff
 // logic must behave identically for both, and two hand-written copies of it
@@ -3398,6 +3402,35 @@ const ensureAutoListsWatcher = makeStoreWatcher(
       if (manual.known) onChange(combineLists(manual.value, auto));
     }, onError),
 );
+
+// What is paused (src/cli/session-pause-run.ts): only that the file changed; the
+// renderer then asks, since the file alone does not say what is still stopped.
+const ensurePausedWatcher = makeStoreWatcher(
+  'paused-programs',
+  'paused-programs-changed',
+  (onChange: (value: null) => void, onError: (err: Error) => void) =>
+    watchStoreFile(pausedFile(), () => ({ value: null, known: true }), onChange, onError),
+);
+
+import { registerSessionLoadIpc } from './main/ipc/session-load';
+const sessionLoadIpc = registerSessionLoadIpc({
+  showLoad: () => {
+    const open = getSwitcherWindow();
+    showSwitcherWindow('notification:memory');
+    const window = getSwitcherWindow();
+    const tell = () => window.webContents.send('show-session-load');
+    // A new page has no listener yet: sent once it has loaded.
+    if (open && !window.webContents.isLoading()) tell();
+    else window.webContents.once('did-finish-load', tell);
+  },
+  watchPaused: ensurePausedWatcher,
+  windowSeen: () => {
+    const window = getSwitcherWindow();
+    return !!window && window.isVisible() && !window.isMinimized();
+  },
+  usersChanged: () => getSwitcherWindow()?.webContents.send('memory-users-changed'),
+  titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
+});
 
 import { registerSessionMarksIpc } from './main/ipc/session-marks';
 registerSessionMarksIpc({ ensureMarksWatcher });

@@ -380,6 +380,19 @@ interface IElectronAPI {
 
   /** CPU and memory of each running session with all it started; takes two seconds the first time. */
   sessionLoad: () => Promise<import('./session-load/load-view').LoadAnswer>;
+  /** Who uses the memory, by footprint; costs about a second of CPU, one answer serves a minute. */
+  memoryUsers: () => Promise<import('./session-load/use-memory').UsersAnswer>;
+  /** Stops the heavy programs that the session in this process started. */
+  pauseSession: (pid: number, sessionId: string) => Promise<import('./session-load/use-memory').ActionAnswer>;
+  unpauseSession: (sessionPid: number, sessionStart: string) => Promise<import('./session-load/use-memory').ActionAnswer>;
+  pausedPrograms: () => Promise<import('./session-load/use-memory').PausedAnswer>;
+  onPausedProgramsChanged: (callback: () => void) => void;
+  /** A memory warning has measured again who uses the memory. */
+  onMemoryUsersChanged: (callback: () => void) => void;
+  /** A click on the memory warning: show the live view with `stats` on. */
+  onShowSessionLoad: (callback: () => void) => void;
+  getMemoryWarningEnabled: () => Promise<boolean>;
+  setMemoryWarningEnabled: (enabled: boolean) => Promise<boolean>;
 
   /**
    * Stop a session whose terminal is gone (#94), after the user confirms in

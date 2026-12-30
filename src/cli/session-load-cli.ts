@@ -45,6 +45,8 @@ export const loadJson = (r: LoadReading, titles: Map<string, string>, machine: {
   }),
   leftBehind: r.leftBehind.map((l) => ({ title: titles.get(l.sessionId) ?? '', sessionId: l.sessionId, ...treeJson(l), pids: l.pids })),
   rest: treeJson(r.rest),
+  /** Whose some processes are could not be asked: `rest` can hold a session's. */
+  incomplete: r.incomplete,
 });
 
 type LoadJson = ReturnType<typeof loadJson>;
@@ -75,7 +77,7 @@ export const prettyLoad = (j: LoadJson): string[] => {
       lines.push(`${' '.repeat(16)}pid ${l.pids.slice(0, 12).join(' ')}${l.pids.length > 12 ? ` and ${l.pids.length - 12} more` : ''}`);
     }
   }
-  lines.push('', `${figures(j.rest)}  not in a session: ${worthNaming(j.rest).map(program).join(' · ')}`);
+  lines.push('', `${figures(j.rest)}  ${j.incomplete ? 'not in a session, or not known to be (ps did not say it of all)' : 'not in a session'}: ${worthNaming(j.rest).map(program).join(' · ')}`);
   lines.push('', `Measured over ${j.measuredSeconds} s; 100% is one of ${j.cores} cores. Load average ${j.loadAverage}.${j.newProgramsPerSecond === null ? '' : ` About ${j.newProgramsPerSecond} programs started per second.`}`);
   return lines;
 };

@@ -9,6 +9,7 @@
  */
 import { execFile } from 'child_process';
 
+import { parseFootprints, runTop } from './memory-footprint';
 import type { IdentityAccount } from './session-identity';
 import { isInteractiveRegistration, isLive, readAllRegistrations, Registration } from './session-self';
 import {
@@ -17,6 +18,8 @@ import {
   LoadReport,
   LoadSample,
   LoadTable,
+  Owner,
+  ownersOf,
   parseLoadTable,
   pidsToAsk,
   pidsToName,
@@ -57,6 +60,8 @@ export interface LoadDeps {
   wait: (ms: number) => Promise<void>;
   /** This process: the `ps` it starts is its child. */
   pid?: number;
+  /** `top`, for a reading with footprints. */
+  top?: () => Promise<string>;
 }
 
 export const realLoadDeps = (accounts: () => IdentityAccount[]): LoadDeps => ({
@@ -65,6 +70,7 @@ export const realLoadDeps = (accounts: () => IdentityAccount[]): LoadDeps => ({
   clock: () => performance.now(),
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
   pid: process.pid,
+  top: runTop,
 });
 
 export interface LoadReading extends LoadReport {
@@ -72,6 +78,23 @@ export interface LoadReading extends LoadReport {
   registrations: Map<number, Registration>;
   /** How long `ps` took for it, without the wait between two listings. */
   busyMs: number;
+  /**
+   * What the memory figures are. `footprint` when it was asked for and `top`
+   * answered; else resident sizes, which leave out what is swapped out.
+   */
+  memoryIs: 'footprint' | 'resident';
+  /** What it was made of, for the pause (session-pause.ts). */
+  facts: LoadFacts;
+}
+
+export interface LoadFacts {
+  before: LoadSample;
+  /** With `memoryIs` `footprint`, `rssKb` in it is the footprint. */
+  now: LoadSample;
+  owners: Map<number, Owner>;
+  /** Those with a Claude Code registration of their own, one-shot runs too. */
+  registered: Set<number>;
+  scriptOf: (pid: number) => string | null | undefined;
 }
 
 /** A sample younger than this gives percentages that jump. */
@@ -108,16 +131,18 @@ export const createLoadReader = (deps: LoadDeps) => {
     return { at: (from + deps.clock()) / 2, table, ...(lister ? { lister: { pid: lister, at: from } } : {}) };
   };
 
-  /** `pid rest-of-line` for these pids. A failure leaves them unknown, to be asked again. */
-  const ask = async (args: string[], pids: number[], use: (pid: number, text: string) => void): Promise<void> => {
-    if (!pids.length) return;
+  /** The rest of the line by pid; null when `ps` failed: they stay unknown, and are asked again. */
+  const ask = async (args: string[], pids: number[]): Promise<Map<number, string> | null> => {
+    const answers = new Map<number, string>();
+    if (!pids.length) return answers;
     try {
       for (const line of (await deps.ps([...args, '-p', pids.join(',')])).split('\n')) {
         const m = /^\s*(\d+)\s(.*)$/.exec(line);
-        if (m) use(Number(m[1]), m[2]);
+        if (m) answers.set(Number(m[1]), m[2]);
       }
+      return answers;
     } catch {
-      // Named by its program alone, and counted as not in a session.
+      return null;
     }
   };
 
@@ -126,14 +151,28 @@ export const createLoadReader = (deps: LoadDeps) => {
     for (const m of [named, scripts]) for (const k of m.keys()) if (!alive.has(k)) m.delete(k);
   };
 
-  return async (): Promise<LoadReading> => {
+  /** The same listing with footprints; null when `top` did not answer. */
+  const withFootprints = (sampled: LoadSample, out: string | null): LoadSample | null => {
+    const footprints = parseFootprints(out ?? '');
+    if (footprints.size === 0) return null;
+    const table: LoadTable = new Map();
+    // One that began after `top` looked keeps its resident size: it is new, so nothing of it is moved out.
+    for (const p of sampled.table.values()) table.set(p.pid, { ...p, rssKb: footprints.get(p.pid) ?? p.rssKb });
+    return { ...sampled, table };
+  };
+
+  return async ({ footprint = false }: { footprint?: boolean } = {}): Promise<LoadReading> => {
     busyMs = 0;
     let before = last;
     if (!before || deps.clock() - before.at > MAX_SPAN_MS) before = await timed(sample);
     const early = MIN_SPAN_MS - (deps.clock() - before.at);
     if (early > 0) await deps.wait(early);
-    const now = await timed(sample);
-    last = now;
+    const [sampled, top] = await timed(() =>
+      Promise.all([sample(), footprint && deps.top ? deps.top().catch((): null => null) : null]),
+    );
+    last = sampled;
+    const measured = footprint ? withFootprints(sampled, top) : null;
+    const now = measured ?? sampled;
     forget(now.table);
 
     const registrations = new Map<number, Registration>();
@@ -151,20 +190,31 @@ export const createLoadReader = (deps: LoadDeps) => {
     const weighty = weightyPids(before, now);
     const toName = pidsToAsk(now.table, roots).filter((pid) => weighty.has(pid) && !named.has(keyOf(pid)));
     const toRead = pidsToName(before, now).filter((pid) => !scripts.has(keyOf(pid)));
-    await timed(() =>
+    const [environments, commands] = await timed(() =>
       Promise.all([
-        ask(['eww', '-o', 'pid=,command='], toName, (pid, text) => named.set(keyOf(pid), sessionInEnvironment(commOf(pid), text))),
-        ask(['-o', 'pid=,command='], toRead, (pid, text) => scripts.set(keyOf(pid), scriptName(text))),
+        ask(['eww', '-o', 'pid=,command='], toName),
+        ask(['-ww', '-o', 'pid=,command='], [...new Set([...toName, ...toRead])]),
       ]),
     );
+    if (commands) for (const pid of toRead) if (commands.has(pid)) scripts.set(keyOf(pid), scriptName(commands.get(pid) as string));
+    // One that has ended meanwhile answers nothing, and leaves nothing open.
+    let incomplete = toName.length > 0 && (!environments || !commands);
+    for (const pid of toName) {
+      const command = commands?.get(pid);
+      const withEnvironment = environments?.get(pid);
+      if (command === undefined || withEnvironment === undefined) continue;
+      const session = sessionInEnvironment(commOf(pid), command, withEnvironment);
+      if (session === undefined) incomplete = true;
+      else named.set(keyOf(pid), session);
+    }
+    const sessionOfPid = (pid: number) => named.get(keyOf(pid)) ?? null;
+    const scriptOf = (pid: number) => scripts.get(keyOf(pid));
     return {
-      ...composeLoad(before, now, roots, {
-        sessionOfPid: (pid) => named.get(keyOf(pid)) ?? null,
-        oneShots,
-        scriptOf: (pid) => scripts.get(keyOf(pid)),
-      }),
+      ...composeLoad(before, now, roots, { sessionOfPid, oneShots, scriptOf, incomplete }, footprint ? 'memory' : 'cpu'),
       registrations,
       busyMs,
+      memoryIs: measured ? 'footprint' : 'resident',
+      facts: { before, now, owners: ownersOf(now.table, roots, sessionOfPid, oneShots), registered: new Set([...roots, ...oneShots].map((r) => r.pid)), scriptOf },
     };
   };
 };

@@ -15,6 +15,9 @@ const tree = (cpu: number, mb: number, programs: [string, number, number, number
 const reading: LoadReading = {
   seconds: 2.04,
   busyMs: 700,
+  memoryIs: 'resident',
+  facts: undefined as never,
+  incomplete: false,
   newPerSecond: 151.6,
   sessions: [
     { ...tree(243.4, 3000, [['vitest', 8, 240.2, 2500], ['claude', 1, 3.2, 300], ['zsh', 2, 0, 4]]), pid: 100, sessionId: S1, own: { cpu: 3.2, rssKb: 300 * MB }, adopted: 0 },
@@ -53,6 +56,9 @@ describe('codev session load', () => {
       title: 'registered name', sessionId: S1, account: 'main', projectPath: '/p/shop', cpu: 243, memoryMb: 3000, processes: 11, own: { cpu: 3, memoryMb: 300 },
     });
     expect(j.sessions[0].programs[0]).toEqual({ name: 'vitest', processes: 8, cpu: 240, memoryMb: 2500 });
+    expect(j.incomplete).toBe(false);
+    const open = await run(['--pretty'], { read: async () => ({ ...reading, incomplete: true }) });
+    expect(open.out.join('\n')).toContain('not in a session, or not known to be');
     expect(j.leftBehind[0]).toMatchObject({ title: 'old shop tests', pids: reading.leftBehind[0].pids });
   });
 
