@@ -1,6 +1,6 @@
 # What each session costs this Mac: design
 
-Status: `codev session load`, and `stats` in the live view of the Sessions tab. Written 2026-12-25.
+Status: `codev session load`, and `stats` in the live view of the Sessions tab. Written 2026-12-25; §6 and §7 (the memory warning, pause and continue) added 2026-12-31.
 
 ## Contents
 
@@ -9,7 +9,9 @@ Status: `codev session load`, and `stats` in the live view of the Sessions tab. 
 3. CPU and memory
 4. What a look costs
 5. In the Sessions tab
-6. Not done, and known limits
+6. Memory runs short: the warning
+7. Pause and continue
+8. Not done, and known limits
 
 ## 1. The question
 
@@ -41,7 +43,7 @@ Details that matter:
 
 **CPU is measured between two listings**: the CPU time each process used from one to the next, divided by the time between them; 100% is one core. `ps`'s own `%cpu` is an average that decays, so a build that ended seconds ago still looks busy. A process that began and ended between the two is not seen, so the figures are "at least"; `ps -S`, which should add ended children to their parent, does not do so on macOS (tried with children of known CPU time).
 
-**Memory** is the sum of resident sizes. Pages that several processes share are counted once for each, so a browser's sum is higher than what it really takes. macOS has a truer figure (`vmmap`, the "physical footprint"), but it takes seconds per process.
+**Memory** is the sum of resident sizes. Pages that several processes share are counted once for each, so a browser's sum is higher than what it really takes. What macOS has compressed or moved out to the disk is missing from it. The truer figure is the footprint, which `top` prints for every process at about 0.8 s of CPU: too much for a look every few seconds, so it is taken only for the warning (§6) and for a pause (§7).
 
 **Names.** `programName` shows an app's helpers as the app and an interpreter as what it runs: `vitest`, `tsc`, `make-build.sh`. Only the script's name is taken from a command line, never its arguments; where a command line names no script (`sh -s`, `-c`, `--eval`), none is shown, since the next word could be a secret. From an environment only the session id is taken. Neither text is kept, logged or returned.
 
@@ -70,9 +72,52 @@ The first look needs two listings, 1.5 s apart; a view that stays open pays for 
 - What sessions that do not run now left behind, when it is at least 5% of a core or 50 MB, with its pids in the tooltip. A line that was shown stays while the view is open, because one that comes and goes would move every row.
 - *heaviest first* sorts the rows, in one list without project groups. A search keeps its own order, because its first row is the best match and `↩` opens it. **The order is taken once and then stays** while the figures change; *sort again*, or the window coming back, takes a new one. Rows that move by themselves would put another session under the key that is about to be pressed. The selected row keeps its session when the order changes.
 
-## 6. Not done, and known limits
+## 6. Memory runs short: the warning
 
-- Nothing is stopped, paused or given another priority. The pids are there for whoever wants to.
+A session that starts several type checks and test runs at once can fill the memory of a Mac within an hour or so, and in the end the terminal app freezes with every session in it. CodeV says so before: Settings → Sessions → **Warn before memory runs out** (on by default; off means that no timer runs).
+
+`src/session-load/memory.ts` holds the rules and every limit (`MEMORY`), `src/memory-watch.ts` looks. A look is one `sysctl -n vm.swapusage kern.memorystatus_vm_pressure_level`, every 30 s, and every 10 s while the next warning is near.
+
+| When | What happens |
+|---|---|
+| Swap in use is 40% of the physical memory, and macOS's pressure level is at least 2 ("warning") | The first notification |
+| 60%, and the level is at least 2 | A second, stronger one |
+| Level 4 ("critical"), at any swap | The stronger one |
+| Swap is below 30% | Armed again. After a critical level at little swap, only ten minutes after the last one |
+
+**Why swap, and not macOS's own level.** In two weeks of readings on a Mac with many sessions the level was "warning" more than half of the time and never "critical", also not shortly before a freeze. Swap against the size of the memory did tell: from about half of it on, switching sessions took five times as long. The level still counts as a second condition, because swap stays in use after the memory is free again.
+
+**Who it is** is measured only when there is a warning to give, with one load reading and the footprints of `top`. Resident sizes would name the wrong one: what is swapped out is missing from them, and at that moment that is most of it. When `top` does not answer they are used, and the text says "at least". The notification names the heaviest session and a second one if it uses at least a quarter as much (and 1 GB), or the app that uses more than any session. A click opens the live view with `stats` on; there a line says the same, with a button to pause that session's heavy programs.
+
+## 7. Pause and continue
+
+`codev session pause <session>` and `codev session unpause <session>` (or `--all`), the button in the line above the rows, and *Pause its heavy programs* in the right-click menu of a running session. Nothing is ever paused without one of these. The rules are in `src/cli/session-pause.ts`, the signals and the file in `src/cli/session-pause-run.ts`.
+
+Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program keeps its memory**, but macOS can move it out to the disk, and the program asks for no more. So a pause ends the growth at once and frees memory little by little.
+
+**What is paused.** The parts of the session's tree (§2) that weigh something: 300 MB together, or one whole core. A part is everything below one program that `claude` started; of the programs whose parent has ended, all with one name are one part. Small helpers such as MCP servers stay below the limit and go on, since Claude would wait for them. An MCP server that is heavy itself, with a browser for example, is paused like any other program.
+
+**What never is:**
+
+- a `claude`: the session's own, another session's, or a one-shot run (`claude -p`) below it, and whatever one of them runs in, because stopping the `tmux` around another session freezes that session too;
+- a terminal multiplexer, where the person's own windows can be;
+- CodeV, or the command itself, with what it runs in and its own children;
+- processes of another user;
+- a process that is stopped already: somebody else did that, and *continue* must not undo it.
+
+**Order.** Parents are stopped before their children and continued after them. A shell with job control that sees a stopped child takes the terminal back ("suspended"); a shell that is stopped first sees nothing. After the signals the processes are listed again, and what was started meanwhile is stopped too, up to three times.
+
+**The right process.** A fresh listing is taken right before the signals, and each process must still have the number *and* the start time of the plan. What remains is the moment between that listing and the signal, a few milliseconds.
+
+**Nothing is forgotten.** Paused programs stay paused when CodeV quits. They are therefore written to `~/.config/codev/paused-programs.json` before the first signal, and leave it only when a listing shows that they run again or are gone. The app and the command share the file, and whoever changes it holds its lock from the listing to the last signal. After a start CodeV shows what is paused above the rows of the Sessions tab, in every scope, until it is continued. A file that cannot be understood is left alone, and nothing is paused then. (A test instance, `CODEV_INSTANCE`, has a file of its own: the installed app does not show what that one paused.) When there has been room in the memory for five minutes and something is still paused, one notification says so. "Room" is little swap *or* pressure level 1, because what is paused stays swapped out for as long as it is.
+
+**What Claude notices.** Claude Code's time limit for a command goes on while the command is paused. Tried with a Bash call whose program was stopped: when the limit was over, the call answered that the command did not complete in time and was moved to the background. Claude may then start the same command again. The tooltip and `--help` say so.
+
+## 8. Not done, and known limits
+
+- Nothing is paused without a click or the command. No limits for memory, no queue, no other priority.
+- What a closed session left behind cannot be paused, only what a running one started. The pids are there.
+- The live rows keep showing resident sizes, so in the line above them a session can have a higher figure than in its row.
 - Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. They are in "everything else" as `codex`.
 - Whether `CLAUDE_CODE_SESSION_ID` follows `/clear` and `/branch` for new children was not tested.
 - No history: it says what is, not what was.
