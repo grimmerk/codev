@@ -7,6 +7,7 @@
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { Terminal } from '@xterm/xterm';
 import { CSSProperties, FC, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { fontFor, ZOOMS } from './fit';
@@ -43,9 +44,11 @@ export const RexTerminal: FC<{
   target: OpenTarget;
   /** The tab is in front. Without it, and in a hidden window, nothing is connected. */
   visible: boolean;
+  /** Where its line goes: beside the list, so that the picture has the rest. */
+  slot: HTMLElement | null;
   /** What the pane is, once Rex has said it: the list above shows it. */
   onIs?: (is: { name: string; claude: PaneSession | null } | null) => void;
-}> = ({ target, visible, onIs }) => {
+}> = ({ target, visible, slot, onIs }) => {
   const boxRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -58,6 +61,7 @@ export const RexTerminal: FC<{
   const [typing, setTyping] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
   const [seen, setSeen] = useState(!document.hidden);
   const isRef = useRef(is);
   isRef.current = is;
@@ -288,6 +292,7 @@ export const RexTerminal: FC<{
 
   const zoom = (step: number) => {
     zoomRef.current = step === 0 ? 0 : Math.min(Math.max(zoomRef.current + step, 0), ZOOMS.length - 1);
+    setZoomed(zoomRef.current > 0);
     fitSoon();
     requestAnimationFrame(placeField);
   };
@@ -343,21 +348,8 @@ export const RexTerminal: FC<{
 
   const down = useRef({ x: 0, y: 0 });
   const over = state.kind === 'over';
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: SURFACE.base }} data-rex-live={state.kind}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          padding: '3px 8px',
-          minHeight: '20px',
-          fontSize: FONT.sm,
-          color: TEXT.secondary,
-          backgroundColor: typing ? SURFACE.cursor : SURFACE.panel,
-          borderBottom: `1px solid ${typing ? ACCENT.base : LINE.subtle}`,
-        }}
-      >
+  const line = (
+    <>
         {state.kind === 'live' && (
           <span
             data-rex-mode={typing ? 'typing' : 'watching'}
@@ -373,8 +365,8 @@ export const RexTerminal: FC<{
               : state.kind === 'opening'
                 ? 'Connecting to Rex …'
                 : typing
-                  ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b>{is?.claude ? ` in Rex, ${is.name}` : ' in Rex'} · ⌘. stops</>
-                  : <><b style={{ color: TEXT.primary }}>{title}</b>{is?.claude ? ` in Rex, ${is.name}` : ' in Rex'} · click it or press ↩ to type</>)}
+                  ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops</>
+                  : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ↩ to type</>)}
         </span>
         {typing && (
           <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
@@ -396,7 +388,11 @@ export const RexTerminal: FC<{
             ⟳
           </button>
         )}
-      </div>
+    </>
+  );
+  return (
+    <div style={{ width: '100%', height: '100%', backgroundColor: SURFACE.base }} data-rex-live={state.kind}>
+      {slot && createPortal(line, slot)}
       <div
         ref={boxRef}
         data-rex-box
@@ -410,9 +406,9 @@ export const RexTerminal: FC<{
           else fieldRef.current?.focus({ preventScroll: true });
         }}
         style={{
-          flex: 1,
-          minHeight: 0,
-          overflow: 'auto',
+          height: '100%',
+          // Not made larger, all of it fits; xterm.js keeps helpers outside its picture that would still count.
+          overflow: zoomed ? 'auto' : 'hidden',
           position: 'relative',
           opacity: over ? 0.45 : 1,
           boxShadow: typing ? `inset 0 0 0 1px ${ACCENT.base}` : undefined,

@@ -19,7 +19,13 @@ const SHOWN = 'shown';
 export const paneLabel = (p: Pick<ListedPane, 'name' | 'about' | 'claude'>): string =>
   p.claude ? `${p.claude.title} · ${p.name}` : p.about ? `${p.name} (${p.about})` : p.name;
 
-const Chooser: FC<{ live: RexLive; visible: boolean; is: { name: string; claude: PaneSession | null } | null }> = ({ live, visible, is }) => {
+const Chooser: FC<{
+  live: RexLive;
+  visible: boolean;
+  is: { name: string; claude: PaneSession | null } | null;
+  /** The place beside the list, for the line of the pane that is shown. */
+  slotRef: (place: HTMLElement | null) => void;
+}> = ({ live, visible, is, slotRef }) => {
   const [answer, setAnswer] = useState<PanesAnswer | null>(null);
   const read = useCallback(() => {
     window.electronAPI
@@ -63,7 +69,7 @@ const Chooser: FC<{ live: RexLive; visible: boolean; is: { name: string; claude:
           } else if (e.target.value === SHELL) live.showShell();
         }}
         style={{
-          maxWidth: '60%',
+          maxWidth: '45%',
           padding: '2px 4px',
           fontSize: FONT.sm,
           color: TEXT.primary,
@@ -85,28 +91,33 @@ const Chooser: FC<{ live: RexLive; visible: boolean; is: { name: string; claude:
           </optgroup>
         )}
       </select>
-      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} data-rex-note>
-        {answer && !answer.ok
-          ? `Rex: ${'message' in answer ? answer.message : ''}`
-          : 'Sessions in Ghostty, iTerm2 and other terminals cannot be shown here, only those in Rex.'}
-      </span>
+      {source ? (
+        <div ref={slotRef} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: '8px', color: TEXT.secondary }} />
+      ) : (
+        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} data-rex-note>
+          {answer && !answer.ok
+            ? `Rex: ${'message' in answer ? answer.message : ''}`
+            : 'Sessions in Ghostty, iTerm2 and other terminals cannot be shown here, only those in Rex.'}
+        </span>
+      )}
     </div>
   );
 };
 
 export const TermTab: FC<{ visible: boolean; live: RexLive; onLaunchExternal: () => void }> = ({ visible, live, onLaunchExternal }) => {
   const [is, setIs] = useState<{ name: string; claude: PaneSession | null } | null>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const { source } = live;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-      {live.on && <Chooser live={live} visible={visible} is={is} />}
+      {live.on && <Chooser live={live} visible={visible} is={is} slotRef={setSlot} />}
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div style={{ position: 'absolute', inset: 0, visibility: source ? 'hidden' : 'inherit' }}>
           <TerminalTab visible={visible && !source} onLaunchExternal={onLaunchExternal} />
         </div>
         {source && (
           <div style={{ position: 'absolute', inset: 0 }}>
-            <RexTerminal key={JSON.stringify(source.target)} target={source.target} visible={visible} onIs={setIs} />
+            <RexTerminal key={JSON.stringify(source.target)} target={source.target} visible={visible} slot={slot} onIs={setIs} />
           </div>
         )}
       </div>
