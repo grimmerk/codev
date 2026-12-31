@@ -146,7 +146,7 @@ Known limits:
 - The clear comes when the approved tool **finishes**: a long command keeps the status **file** at `needs-attention` while it runs. No hook fires earlier. What CodeV shows does not wait for it: see "Answered" below.
 - Two requests waiting at once, from the main thread and a subagent, are one status file: the later one is recorded, and its answer clears the status while the other may still wait.
 - A Claude Code version without `PostToolBatch` gets no clearing (the earlier behaviour).
-- `PostToolBatch` does not refresh the timestamp of a `working` file, so a turn longer than ten minutes still turns green early under the stale-working rule (`src/session-dot-status.ts`). Refreshing it would cost a `date` and an `mv` per batch.
+- `PostToolBatch` does not refresh the timestamp of a `working` file, so the file alone calls a turn longer than ten minutes idle (the stale-working rule, `src/session-dot-status.ts`). Since 2026-12-31 the registration keeps such a turn working ("One rule for the state", below); a VS Code or Claude Desktop session still turns green early. Refreshing it would cost a `date` and an `mv` per batch.
 
 ### Answered: what CodeV shows before the tool finishes
 
@@ -180,9 +180,9 @@ The rules, for a session whose file says `needs-attention`:
 | The registration has no status (an older Claude Code), or the session runs in VS Code or Claude Desktop | the file decides, as before, plus the pill's own click |
 | Two registrations name the session (a reply's hidden `claude --resume` registers itself for about 3 s) | one that says `waiting` decides |
 
-In doubt the request stays shown: a pill that stays too long is a nuisance, a pill that hides an open prompt is a failure. While a running session waits, its registration is read once a second (`src/answered-registrations.ts`): only that session's file, with a scan of all of them every 10 s, because a full scan took 19 ms at the median on a loaded machine (34 files). Nothing is read while every session is idle; a working session is read too ("Dialogs that no hook reports", below).
+In doubt the request stays shown: a pill that stays too long is a nuisance, a pill that hides an open prompt is a failure. While a running session waits, its registration is read once a second (`src/answered-registrations.ts`): only that session's file, with a scan of all of them every 10 s, because a full scan took 19 ms at the median on a loaded machine (34 files). While every session is idle nothing is read again and again, only once with each status that arrives; a working session is read too ("Dialogs that no hook reports", below).
 
-Known limits: the remote page (phone) and `codev session` still read the files as they are. A main-thread `Stop` while a background subagent's request is open writes `idle` over its `needs-attention`, so that request leaves the pill although the registration still says `waiting`; this is older than the view, which only ever clears.
+Known limit: `codev session list` and `waiting` do not read these files at all; they go by the registration and the transcript.
 
 
 ### Dialogs that no hook reports
@@ -193,11 +193,25 @@ The registration (`sessions/<pid>.json`) knows it. Measured on Claude Code 2.1.3
 
 **The rule** (`AnsweredStatuses`, the same view as "Answered"): a session whose hook file says `working` while its registration has said `waiting` for 2 seconds is shown as waiting, with the line "Asks something in the terminal". It stops at the answer, when the registration says `busy` again.
 
-- **An idle session that says `waiting` is not shown.** The registration says `dialog open` also when you open `/config`, `/permissions` or `/help` in an idle session yourself (measured), so `waitingFor` cannot tell the two apart; whether a turn is running can. If you open such a dialog while a turn runs, the session is shown until you close it.
+- **An idle session that says `dialog open` is not shown.** The registration says so also when you open `/config`, `/permissions` or `/help` in an idle session yourself (measured), so `waitingFor` cannot tell the two apart; whether a turn is running can. If you open such a dialog while a turn runs, the session is shown until you close it.
 - **An ordinary idle prompt is not `waiting`.** Its registration says `idle` or `shell`.
 - **2 seconds** so that a dialog answered at once does not flash.
-- **Cost.** While at least one session works, CodeV reads the registrations of the working and waiting sessions once a second, and looks for new pids every 10 seconds. Measured on a machine with 21 registrations in two accounts at a load of 25: 0.3 ms for 3 sessions, 1.1 ms for 8, 4.5 ms for all 21; a scan for new pids 1.2 to 4.2 ms (medians). Nothing is read while every session is idle.
+- **Cost.** While at least one session works, CodeV reads the registrations of the working and waiting sessions once a second, and looks for new pids every 10 seconds. Measured on a machine with 21 registrations in two accounts at a load of 25: 0.3 ms for 3 sessions, 1.1 ms for 8, 4.5 ms for all 21; a scan for new pids 1.2 to 4.2 ms (medians). While every session is idle nothing is read once a second.
 - **A read that finds nothing** (the file is just being rewritten, or the session has a new process that the next scan will find) changes nothing. After 20 seconds without a registration the status file counts as the leftover of a session that has ended.
+
+### One rule for the state
+
+**What a session does is decided in one place, for the window, the pill, and the list and the conversation of the remote page: the hook's file, corrected by the registration (`AnsweredStatuses`), then the dot's clock (`dotStatus`).** Until 2026-12-31 the remote page's list read the files as they were, and its conversation view had a rule of its own. A usage limit ends a turn and fires no hook, so on the phone eight sessions that a limit had stopped at one in the morning still said "working" at eight, and only opening one told the truth.
+
+| The file says | The registration says | Shown |
+|---|---|---|
+| `working` | `idle` or `shell`, in a later second | idle, since then |
+| `working`, for over nine minutes | `busy` | working, for as long as it says so |
+| `idle` | `busy`, in a later second (a finished background task or a wake-up began the turn) | working |
+| `idle` | `waiting` for anything but `dialog open` (a subagent's request, after the main turn has ended) | waiting |
+| anything | nothing, or a VS Code or Claude Desktop session | the file, and a `working` of over ten minutes is idle |
+
+An `idle` file is compared only when statuses arrive or are asked for, not once a second, so the third and fourth row can show late. With the status hook off no dots are drawn; the remote page's conversation view then goes by the registration alone (`readTurnState`).
 - **There is no Allow or Deny**, because no request reaches CodeV: click the pill to go to the session.
 
 **Still not seen:** a session without a status file (hooks off, or no event since it started); VS Code and Claude Desktop sessions, whose registration is not known to be right; the dialogs of a Claude Code version that does not write the field. That computer use's own dialogs say `waiting` is what the program's code suggests (`dialog open` is its word for a dialog a tool draws); it was not tried, because that would have asked for control of the user's Mac.

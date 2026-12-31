@@ -4,8 +4,12 @@
  * Pure: `main.ts` gathers the inputs with the producers the renderer's IPC
  * handlers call, and this only shapes them.
  */
+import { dotStatus } from '../session-dot-status';
 
 export type RemoteStatus = 'working' | 'idle' | 'needs-attention' | null;
+
+/** The statuses as the window has them (answered-status.ts laid over the hook's files), by session id. */
+export type RemoteStatuses = Record<string, { status?: string; timestamp?: number; source?: string; busy?: boolean } | undefined>;
 
 export interface RemoteSessionInput {
   sessionId: string;
@@ -40,7 +44,7 @@ export interface BuildRowsArgs {
   titles: Map<string, string> | Record<string, string>;
   /** null when the `ps` join failed — unknown, never "nothing is running". */
   liveIds: Set<string> | null;
-  statuses: Map<string, { status: string | null; timestamp: number }>;
+  statuses: RemoteStatuses;
 }
 
 const MAX_TEXT = 300;
@@ -50,8 +54,15 @@ export const clip = (text: string, max = MAX_TEXT): string => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
-const knownStatus = (s: string | null | undefined): RemoteStatus =>
-  s === 'working' || s === 'idle' || s === 'needs-attention' ? s : null;
+/**
+ * What a session does, for its row and for its conversation: the colour its
+ * dot has in the window. `live` false: a leftover file means nothing.
+ */
+export const remoteStatus = (statuses: RemoteStatuses, id: string, live: boolean | null, now = Date.now()): RemoteStatus => {
+  const entry = live === false ? undefined : statuses[id];
+  const s = entry && dotStatus(entry, now / 1000);
+  return s === 'working' || s === 'idle' || s === 'needs-attention' ? s : null;
+};
 
 const rank = (r: RemoteSessionRow): number =>
   r.status === 'needs-attention' ? 0 : r.live ? 1 : 2;
@@ -75,9 +86,8 @@ export const buildRemoteRows = ({
     seen.add(s.sessionId);
     const custom = titleOf(s.sessionId)?.trim();
     const live = liveIds ? liveIds.has(s.sessionId) : null;
-    const st = statuses.get(s.sessionId);
-    const status = live === false ? null : knownStatus(st?.status);
-    const statusAt = status && st ? st.timestamp * 1000 : 0;
+    const status = remoteStatus(statuses, s.sessionId, live);
+    const statusAt = status ? (statuses[s.sessionId]?.timestamp ?? 0) * 1000 : 0;
     rows.push({
       id: s.sessionId,
       title: clip(custom || s.firstUserMessage || s.projectName || s.sessionId, 160),

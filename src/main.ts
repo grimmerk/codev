@@ -1787,7 +1787,7 @@ const trayToggleEvtHandler = async () => {
   void applyPillPermission();
 
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
-  initRemoteAccess();
+  initRemoteAccess({ statuses: () => withTermStatus(readStatusesObject()) });
 
   // Auto backups of the running sessions (on by default; Settings → Sessions)
   initSessionAutoBackup();

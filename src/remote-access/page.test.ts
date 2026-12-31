@@ -91,7 +91,7 @@ const loadPage = (
       data = { title: 't', project: 'p', live: true, status: 'working', items: [], key: 'k1', hasMore: false, replyAvailable: true, ...session };
       if (typeof session.httpStatus === 'number') status = session.httpStatus;
     } else {
-      data = { rows: [], replyAvailable: true };
+      data = { rows: session.rows ?? [], replyAvailable: true };
     }
     return { status, json: async () => data };
   };
@@ -496,5 +496,20 @@ describe('the conversation', () => {
     expect(p.$('msgs').children[0]).toBe(first);
     expect(p.$('msgs').children[1]).not.toBe(tools);
     expect(p.$('msgs').children[1].all).toContain('3 tool calls');
+  });
+});
+
+describe('remote page: the list', () => {
+  const row = (id: string, live: boolean | null) => ({ id, title: id, lastPrompt: '', project: 'p', account: '', live, status: null, lastActivity: 0 });
+
+  it('says how many run, and that it is not known when the process list gave no answer', async () => {
+    const p = loadPage(() => ({ status: 200, data: {} }), { rows: [row('a', true), row('b', false)] });
+    p.go();
+    await p.settle();
+    await p.settle();
+    expect(p.$('sub').textContent).toBe('1 running');
+    p.session.rows = [row('a', null), row('b', null)];
+    await p.poll();
+    expect(p.$('sub').textContent).toBe('not known what runs');
   });
 });

@@ -24,7 +24,7 @@ export const createRegistrationReader = (deps: RegistrationReaderDeps) => {
   const read = deps.read ?? readRegistrations;
   let scannedAt = -Infinity;
   let scannedFor = new Set<string>();
-  let pids: number[] = [];
+  let pidsOf = new Map<string, number[]>();
 
   /** The registrations of these sessions whose process still exists. */
   return (sessionIds: string[]): Registration[] => {
@@ -32,12 +32,14 @@ export const createRegistrationReader = (deps: RegistrationReaderDeps) => {
     const running = (r: Registration) => wanted.has(r.sessionId) && deps.isAlive(r.pid);
     const now = deps.now();
     if (now - scannedAt < RESCAN_MS && sessionIds.every((id) => scannedFor.has(id))) {
-      return pids.flatMap((pid) => read(deps.accounts(), pid)).filter(running);
+      const pids = new Set(sessionIds.flatMap((id) => pidsOf.get(id) ?? []));
+      return [...pids].flatMap((pid) => read(deps.accounts(), pid)).filter(running);
     }
     const found = scan(deps.accounts()).filter(running);
     scannedAt = now;
     scannedFor = wanted;
-    pids = [...new Set(found.map((r) => r.pid))];
+    pidsOf = new Map();
+    for (const r of found) pidsOf.set(r.sessionId, [...(pidsOf.get(r.sessionId) ?? []), r.pid]);
     return found;
   };
 };

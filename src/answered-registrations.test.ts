@@ -43,6 +43,13 @@ describe('createRegistrationReader', () => {
     expect(reads).toEqual([2]);
   });
 
+  it('reads only the files of the sessions asked for, also after a scan for more', () => {
+    read(['a', 'b', 'c']);
+    now += 1_000;
+    read(['b']);
+    expect([scans, reads]).toEqual([1, [2]]);
+  });
+
   it('scans again for a session it has not looked up, and after RESCAN_MS', () => {
     read(['b']);
     expect(read(['b', 'c']).map((r) => r.pid)).toEqual([2, 3]);

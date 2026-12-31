@@ -14,6 +14,7 @@ import {
   LATE_HOOK_MS,
   UNSEEN_MS,
 } from './answered-status';
+import { dotStatus, STALE_WORKING_SEC } from './session-dot-status';
 
 const S = 's1';
 const T = 1_800_000_000; // the request's second
@@ -239,6 +240,7 @@ describe('a dialog that no hook reported', () => {
     publish(works);
     expect(view.watching).toBe(true);
     expect(view.recheck()).toBe(false);
+    regs = [reg('idle', 0.5)];
     publish({ [S]: { status: 'idle', timestamp: T } });
     expect(view.watching).toBe(false);
     // A status file whose process is gone keeps nothing running for long.
@@ -293,5 +295,70 @@ describe('a dialog that no hook reported', () => {
     regs = [reg('waiting', 5, { entrypoint: 'claude-vscode' })];
     now = ms(60);
     expect(view.apply(works)).toEqual(works);
+  });
+});
+
+describe('a turn that began or ended without a hook', () => {
+  const entry = (status: string) => ({ [S]: { status, timestamp: T, project: 'p' } });
+  const dot = (hook: Record<string, any>) => dotStatus(view.apply(hook)[S], now / 1000);
+
+  it('a usage limit ended it: idle at once, and the window is told', () => {
+    regs = [reg('busy', 0.1)];
+    publish(entry('working'));
+    regs = [reg('idle', 40)];
+    now = ms(41);
+    expect(view.recheck()).toBe(true);
+    expect(view.apply(entry('working'))[S]).toEqual({ status: 'idle', timestamp: T + 40, project: 'p' });
+    // One read that finds nothing does not bring it back.
+    regs = [];
+    expect(view.recheck()).toBe(false);
+    expect(dot(entry('working'))).toBe('idle');
+  });
+
+  it('the idle from before the prompt, or of its own second, ends nothing', () => {
+    for (const sec of [-60, 0.4]) {
+      regs = [reg('idle', sec)];
+      expect(view.apply(entry('working'))).toEqual(entry('working'));
+    }
+  });
+
+  it('a turn of more than ten minutes works for as long as Claude Code says so', () => {
+    regs = [reg('busy', 0.1)];
+    publish(entry('working'));
+    now = ms(STALE_WORKING_SEC - 30);
+    // Told before the dot would turn: the window asks nobody when it does.
+    expect(view.recheck()).toBe(true);
+    now = ms(3 * STALE_WORKING_SEC);
+    expect(dot(entry('working'))).toBe('working');
+    regs = []; // the process is gone, its file too
+    now += UNSEEN_MS;
+    expect(view.recheck()).toBe(true);
+    expect(dot(entry('working'))).toBe('idle');
+  });
+
+  it('a background task began one while the file says idle', () => {
+    regs = [reg('idle', 0.4)];
+    publish(entry('idle'));
+    expect(view.watching).toBe(false);
+    regs = [reg('busy', 30)];
+    now = ms(31);
+    // A mere read (the remote page) sees it first; the window is told too.
+    expect(dot(entry('idle'))).toBe('working');
+    expect(view.recheck()).toBe(true);
+    regs = [reg('idle', 45)];
+    expect(view.recheck()).toBe(true);
+    expect(dot(entry('idle'))).toBe('idle');
+    expect(view.watching).toBe(false);
+  });
+
+  it('a subagent asks for permission after the turn of its session has ended', () => {
+    now = ms(60);
+    for (const waitingFor of ['permission prompt', 'input needed']) {
+      regs = [reg('waiting', 5, { waitingFor })];
+      publish(entry('idle'));
+      expect(dot(entry('idle'))).toBe('needs-attention');
+    }
+    regs = [reg('waiting', 5, { waitingFor: 'dialog open' })]; // /config
+    expect(dot(entry('idle'))).toBe('idle');
   });
 });
