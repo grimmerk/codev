@@ -3851,7 +3851,8 @@ setReplyDeps(
         }
         if (!(await typeAtPrompt(() => ptyProcess, command)).ok) return false;
         showSwitcherWindow('run-in-terminal-tab');
-        switcherWindow?.webContents.send('switch-to-terminal');
+        // `true`: CodeV's own shell, also when the tab shows a pane of Rex.
+        switcherWindow?.webContents.send('switch-to-terminal', true);
         return true;
       }
       showSwitcherWindow('run-in-terminal-tab');
