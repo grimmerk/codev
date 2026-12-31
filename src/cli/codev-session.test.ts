@@ -6,7 +6,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runArchiveCli, runSessionCli, startAccount } from './codev-session';
+import { CliDeps, endedSessions, runArchiveCli, runSessionCli, startAccount } from './codev-session';
 import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 import { AgentsResult } from './waiting';
@@ -1557,6 +1557,19 @@ describe('codev session waiting', () => {
     expect(ids(waiting('--ended', '1'))).toEqual([ID_B, ID_A]);
     fs.utimesSync(path.join(main.dir, 'projects', transcriptSlug(app), `${ID_A}.jsonl`), 1000, 1000);
     expect(ids(waiting('--ended', '1'))).toEqual([ID_B]);
+  });
+
+  it('a closed session of the user that a script gave one more turn is theirs still; a script\'s own run is not', () => {
+    const file = (id: string) => path.join(main.dir, 'projects', transcriptSlug(app), `${id}.jsonl`);
+    const lines = [said('Done.', NOW - 60 * MIN), said('It failed. Shall I roll it back?', NOW - MIN, 'sdk-cli')];
+    addSession(main, ID_D, app, { title: 'nightly import', at: 1, extra: lines }); // by `oneTurnCommand`
+    const script = '4444dddd-dddd-4ddd-8ddd-000000000005';
+    addSession(main, script, app, { at: 1, extra: [said('Shall I roll it back?', NOW - MIN, 'sdk-cli')] });
+    fs.unlinkSync(path.join(main.dir, 'sessions', '101.json'));
+    for (const id of [ID_D, script]) fs.utimesSync(file(id), NOW / 1000, NOW / 1000);
+    expect(waiting('--ended', '1').items.map((i: { text: string; session: { sessionId: string } }) => [i.session.sessionId, i.text])).toContainEqual([ID_D, 'It failed. Shall I roll it back?']);
+    expect(ids(waiting('--ended', '1'))).not.toContain(script);
+    expect(endedSessions([ID_D, script].map((sessionId) => ({ sessionId, account: 'main', file: file(sessionId) })))).toMatchObject([{ sessionId: ID_D, title: 'nightly import' }]);
   });
 
   it('a question that was open when the Mac restarted is still asked, once the session is open again', () => {

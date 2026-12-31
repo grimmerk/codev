@@ -104,7 +104,7 @@ import { readSessionFacts } from './session-facts';
 import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
-import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
+import { readLastActivity, readLastMessages, readStartCwd, readStartEntrypoint } from './session-transcript';
 import {
   cdAndResume,
   createTranscriptIndex,
@@ -147,7 +147,7 @@ import { runCommand } from './run-command';
 import { runStartCli } from './session-start-cli';
 import { startsDir } from './session-starts';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
-import { readEarlierTexts, readTurnEnd } from './turn-end';
+import { readEarlierTexts, readTurnEnd, TurnEnd } from './turn-end';
 import { readUsage } from './usage-reading';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
@@ -1450,8 +1450,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             }
           }
           const end = file ? readTurnEnd(file) : null;
-          // Asked of a script, not of a person.
-          if (opts.endedSince && end?.entrypoint.startsWith('sdk-')) return;
+          if (opts.endedSince && isScriptRun(file, end)) return;
           if (opts.endedSince && end && end.at < opts.endedSince) return;
           const mine = allLive.filter((r) => r.sessionId === sessionId && r.accountLabel === accountLabel);
           const reported: Reported = { statuses: mine, state: opts.state };
@@ -2557,6 +2556,27 @@ const runWaitingMain = async (argv: string[], io: CliIo): Promise<number> => {
   });
 };
 
+/**
+ * A script's own run (`claude -p`): what it says is not said to a person. Who
+ * began the session decides, and whether they took it over: one of the user's
+ * that got its last turn from a script (`oneTurnCommand`) is theirs still.
+ */
+const isScriptRun = (file: string | null, end: TurnEnd | null): boolean =>
+  !!file && !!end?.entrypoint.startsWith('sdk-') && readStartEntrypoint(file).startsWith('sdk-');
+
+/** The sessions of these transcripts that the user can have left, for `codev session now`. */
+export const endedSessions = (sessions: RecentTranscript[]): ReturnType<NowCliDeps['ended']> => {
+  const mine = sessions.filter((s) => !isScriptRun(s.file, readTurnEnd(s.file)));
+  const titles = readTranscriptTitles(mine.map((s) => s.file));
+  return mine.map((s) => ({
+    sessionId: s.sessionId,
+    account: s.account,
+    title: titles.get(s.file)?.title ?? '',
+    projectPath: readStartCwd(s.file),
+    lastActivity: readLastActivity(s.file),
+  }));
+};
+
 /** The real sources of `codev session now` (session-now-cli.ts). */
 const nowDeps = (io: CliIo): NowCliDeps => {
   const accounts = registryAccounts();
@@ -2623,18 +2643,7 @@ const nowDeps = (io: CliIo): NowCliDeps => {
       }
       return { found, unread };
     },
-    ended: (sessions) => {
-      // A script's own run (`claude -p`) is not a session anybody left.
-      const mine = sessions.filter((s) => !readTurnEnd(s.file)?.entrypoint.startsWith('sdk-'));
-      const titles = readTranscriptTitles(mine.map((s) => s.file));
-      return mine.map((s) => ({
-        sessionId: s.sessionId,
-        account: s.account,
-        title: titles.get(s.file)?.title ?? '',
-        projectPath: readStartCwd(s.file),
-        lastActivity: readLastActivity(s.file),
-      }));
-    },
+    ended: endedSessions,
     facts: (file, since) => readSessionFacts(file, since),
     pulls: (since, now) => readPulls(since, now),
     // A Codex home can have readings there too; they name it by its folder.

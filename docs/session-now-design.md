@@ -26,6 +26,8 @@ What existed answered parts of it: `list --live` (which sessions run), `waiting`
 
 All are asked at the same time. `now.ts` puts the answers together and is pure.
 
+A session that no longer runs is left out only when it was a script's own run (`docs/session-waiting-design.md` § 2, "Whose session it is").
+
 ### What a session did
 
 Record shapes, as real transcripts have them (Claude Code 2.1.35x, 2026-12-25):
