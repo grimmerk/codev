@@ -173,7 +173,7 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, lost: null, drawn: {}, open: {}, visit: 0 };
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -181,6 +181,7 @@ export const PAGE_JS = `
   // every session, so leaving a session takes its text out of the box.
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
+  // lost: the last reply whose answer has not come: { same: what it was, attempt: its name }.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -487,8 +488,13 @@ export const PAGE_JS = `
     if (!state.pasted[id]) body.typed = true;
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
+    // The same words after a request that failed are the same try (once.ts).
+    var same = [id, text, confirm || '', body.state || ''].join('\\n');
+    if (!state.lost || state.lost.same !== same) state.lost = { same: same, attempt: newAttempt() };
+    body.attempt = state.lost.attempt;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
+      state.lost = null;
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }
@@ -508,8 +514,14 @@ export const PAGE_JS = `
         if ($('replyText').value === text) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; }
         autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500);
       }
-    }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
+    }).catch(function (err) { clearPending(); note.textContent = 'Not certain: the connection broke (' + (err && err.message || err) + '). It may have arrived. Send asks CodeV again, and does not send it twice.'; })
       .then(function () { state.busy = false; setReplyState(); });
+  }
+
+  function newAttempt() {
+    var bytes = crypto.getRandomValues(new Uint8Array(16)), name = '';
+    for (var i = 0; i < bytes.length; i++) name += (bytes[i] + 256).toString(16).slice(1);
+    return name;
   }
 
   // What the box held at the last edit. Something long that came in with one

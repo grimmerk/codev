@@ -75,13 +75,16 @@ const loadPage = (
   }
   const docListeners: Record<string, (() => void)[]> = {};
   const posts: Post[] = [];
+  /** The name of each try, apart from what it says. */
+  const attempts: unknown[] = [];
   const gets: string[] = [];
   let poll = () => {};
   const fetch = async (path: string, opts: { method?: string; body?: string }) => {
     let status = 200;
     let data: unknown = {};
     if (opts.method === 'POST') {
-      const body = JSON.parse(opts.body || '{}');
+      const { attempt, ...body } = JSON.parse(opts.body || '{}');
+      attempts.push(attempt);
       posts.push({ path, body });
       ({ status, data } = answer(body));
       await hold.post;
@@ -111,6 +114,8 @@ const loadPage = (
     clearTimeout: () => undefined,
     setInterval: (fn: () => void) => ((poll = fn), 0),
     Date,
+    Uint8Array,
+    crypto,
     JSON,
     Math,
     Promise,
@@ -123,6 +128,7 @@ const loadPage = (
   return {
     $,
     posts,
+    attempts,
     gets,
     session,
     poll: async () => {
@@ -282,6 +288,35 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.submit();
     await p.submit();
     expect(p.posts.map((x) => x.body.confirm)).toEqual([undefined, undefined]);
+  });
+
+  it('a request that breaks may have arrived: the same words again are the same try, others are not', async () => {
+    let broken = true;
+    const p = loadPage(() => {
+      if (broken) throw new TypeError('Load failed');
+      return SENT;
+    });
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not certain.*may have arrived/);
+    expect(p.$('replyText').value).toBe('do it');
+    await p.submit();
+    await p.settle();
+    p.type('do it now');
+    await p.submit();
+    await p.settle();
+    broken = false;
+    await p.submit();
+    await p.settle();
+    p.type('do it now');
+    await p.submit();
+    const [a, b, c, d, e] = p.attempts;
+    expect([a, c, d, e].every((name) => /^[0-9a-f]{32}$/.test(String(name)))).toBe(true);
+    expect([b, d]).toEqual([a, c]);
+    // The answer came: the same words are a new reply.
+    expect(new Set([a, c, e]).size).toBe(3);
   });
 
   it('Cancel hides the confirmation and sends nothing', async () => {

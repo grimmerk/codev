@@ -14,6 +14,7 @@ import { isSessionId } from '../cli/session-identity';
 import { isConfirmKey } from '../session-reply';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
+import { createOnce } from './once';
 import type { PhoneItem } from './phone-items';
 import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
 import type { RemoteSessionRow } from './session-rows';
@@ -145,6 +146,7 @@ const readBody = (req: http.IncomingMessage, limit: number): Promise<string | nu
   });
 
 export const createRemoteHandler = (deps: RemoteServerDeps) => {
+  const replyOnce = createOnce<RemoteReplyResult>();
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => undefined);
   const allowReply = createRateLimiter(REPLY_LIMIT.count, REPLY_LIMIT.windowMs);
@@ -198,7 +200,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       }
       const body = await readBody(req, MAX_BODY_BYTES);
       if (body === null) return sendJson(res, 413, { error: 'body too large' });
-      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown; typed?: unknown };
+      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown; typed?: unknown; attempt?: unknown };
       try {
         parsed = JSON.parse(body);
       } catch {
@@ -215,7 +217,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       if (!allowReply(now())) {
         return sendJson(res, 429, { error: 'too many replies; wait a minute' });
       }
-      const result = await deps.reply(id, text, confirm, parsed?.typed === true);
+      const result = await replyOnce(parsed?.attempt, () => deps.reply(id, text, confirm, parsed?.typed === true));
       return sendJson(res, result.ok ? 200 : 409, result);
     }
     return sendJson(res, 404, { error: 'not found' });
