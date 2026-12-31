@@ -23,10 +23,21 @@ export const watchLeftBehind = (keys: {
   };
   // Before the letter reaches the page: the box that has the focus then gets it.
   const onKey = (e: KeyboardEvent) => {
-    if (!left || !/^\S$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) return;
-    if ((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (!left || !/^\S$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey)
+      return;
+    if (
+      (e.target as Element | null)?.closest?.(
+        'input, textarea, select, [contenteditable]',
+      )
+    )
+      return;
     const selection = window.getSelection();
-    if (!selection?.toString() || !isLeftBehind(selection.anchorNode?.parentElement) || keys.taken()) return;
+    if (
+      !selection?.toString() ||
+      !isLeftBehind(selection.anchorNode?.parentElement) ||
+      keys.taken()
+    )
+      return;
     selection.removeAllRanges();
     keys.toSearch();
   };
@@ -41,4 +52,5 @@ export const watchLeftBehind = (keys: {
 };
 
 /** Is what is selected in this element from before the window was left? */
-export const isLeftBehind = (el: Element | null | undefined): boolean => left && !!el?.closest(PANEL);
+export const isLeftBehind = (el: Element | null | undefined): boolean =>
+  left && !!el?.closest(PANEL);
