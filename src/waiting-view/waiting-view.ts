@@ -5,7 +5,7 @@
 import { OLD_MS } from '../cli/now';
 import type { ListViewSession } from '../session-list-view';
 import { compileQuery, hasFullText, parseQuery } from '../session-search';
-import { limitReset } from './usage-limit';
+import { limitReset, stopIsNews } from './usage-limit';
 
 /** One item of the command's JSON (docs/session-waiting-design.md § 6): the fields used here. */
 export interface WaitingRaw {
@@ -57,18 +57,20 @@ export interface WaitingView {
   /** Folded, by why. */
   old: number;
   away: number;
-  /** One limit stops many sessions at once: one line per account. `reset`: when it ends, in Claude Code's words. */
-  limits: { account: string; count: number; open: boolean; text: string; reset: string | null }[];
+  /**
+   * One limit stops many sessions at once: one line per account. `reset`: when
+   * it ends, in Claude Code's words. `over`: it has ended, and they stand still.
+   */
+  limits: { account: string; count: number; open: boolean; text: string; reset: string | null; over: boolean }[];
 }
 
 const timeOf = (i: WaitingItem): number => (i.since ? Date.parse(i.since) : 0);
 
-/**
- * Whether a usage limit still holds. Its reset time decides when the text
- * says it for certain, else its age: a limit that ended is only an old stop.
- */
+const resetOf = (i: WaitingItem): number | null => limitReset(i.text, i.since ? Date.parse(i.since) : null)?.at ?? null;
+
+/** Whether a usage limit still holds. Its reset time decides when the text says it for certain, else its age. */
 export const limitHolds = (i: WaitingItem, now: number): boolean => {
-  const at = limitReset(i.text, i.since ? Date.parse(i.since) : null)?.at ?? null;
+  const at = resetOf(i);
   return at === null ? now - timeOf(i) <= OLD_MS : at > now;
 };
 
@@ -76,11 +78,14 @@ export const limitHolds = (i: WaitingItem, now: number): boolean => {
 export const composeWaiting = (items: readonly WaitingItem[], folds: WaitingFolds, now: number): WaitingView => {
   const away = items.filter((i) => i.putAway);
   const open = items.filter((i) => !i.putAway);
-  const limited = open.filter((i) => i.kind === 'usage-limit' && limitHolds(i, now));
+  const limited = open.filter((i) => i.kind === 'usage-limit' && stopIsNews(resetOf(i), timeOf(i), now));
   const accounts = [...new Set(limited.map((i) => i.session.account))].sort();
   const limits = accounts.map((account) => {
     const mine = limited.filter((i) => i.session.account === account).sort((a, b) => timeOf(b) - timeOf(a));
-    return { account, count: mine.length, open: folds.limits.has(account), text: mine[0].text, reset: limitReset(mine[0].text, timeOf(mine[0]) || null)?.phrase ?? null };
+    // One that holds speaks for all: until then none of them can go on.
+    const holds = mine.find((i) => limitHolds(i, now));
+    const first = holds ?? mine[0];
+    return { account, count: mine.length, open: folds.limits.has(account), text: first.text, reset: limitReset(first.text, timeOf(first) || null)?.phrase ?? null, over: !holds };
   });
   const rest = open.filter((i) => !limited.includes(i));
   // Not known since when: as old as any.

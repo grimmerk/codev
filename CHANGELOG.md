@@ -75,6 +75,7 @@
 - Fix: **a session that a restart of the Mac cut off is not forgotten.** When you opened it again, a question it had asked was gone from *Waiting for you*, and *Since you were away* said that nothing had happened there. Now the question is listed as before, and a session that was in the middle of something stands under *Stopped*: `cut off in a turn`, with the command it was in. It goes on when you tell it to. `codev session waiting` has the new kind `cut-off`.
 - Fix: **a closed session that got one more turn from a script is still yours.** When another session or a script went on with it through `claude -p --resume`, *Since you were away* and `codev session waiting --ended` took it for the script's own and left it out, also when that turn had failed or ended in a question for you.
 - Fix: **"No session is waiting for you" is no longer said when CodeV could not look.** When the files in which Claude Code notes its running sessions could not be read, the list was empty without a word. It says now what is missing; so do `codev session list`, `waiting` and `now`.
+- Sessions: **what a usage limit stopped in the night is still there in the morning.** *Waiting for you* keeps the account's line for a day after the limit has ended, `limit over` with the number of sessions that wait for a word from you. Until now they were folded among the older ones as soon as the limit was over; `codev session now --pretty` counted them there too.
 
 ## 1.0.105
 

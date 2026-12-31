@@ -12,7 +12,7 @@
 import { PullChange, pullChanges, PullState } from './pr-state';
 import type { MachineState } from './resources';
 import type { SessionFacts, TestRun } from './session-facts';
-import { limitReset } from './usage-limit';
+import { limitReset, stopIsNews } from './usage-limit';
 import type { UsageReading } from './usage-reading';
 
 /** What the sources know of one session. */
@@ -89,7 +89,7 @@ export interface NowItem extends NowSession {
   asks: { kind: string; text: string; since: number; recap?: true } | null;
   /** For a usage limit: when it ends, null when its text does not say for certain. */
   limitResetsAt: number | null;
-  /** Asked over two days ago, or stopped by a limit that is over: it is still so, but no news. */
+  /** Asked over two days ago, or stopped by a limit that ended over a day ago: it is still so, but no news. */
   old: boolean;
   /**
    * The user has been there: they wrote in it since they came back from the
@@ -203,7 +203,7 @@ export const composeNow = (i: NowInputs): NowReport => {
         ...s,
         asks,
         limitResetsAt: resetsAt,
-        old: !!asks && (resetsAt !== null ? resetsAt <= at : at - asks.since > OLD_MS),
+        old: !!asks && (resetsAt !== null ? !stopIsNews(resetsAt, asks.since, at) : at - asks.since > OLD_MS),
         seen: !!f && f.wroteAt > 0 && f.wroteAt >= (asks?.since ?? 0) && (f.wroteAt >= f.didAt || (back > 0 && f.wroteAt >= back)),
       });
     }

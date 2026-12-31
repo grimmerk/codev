@@ -33,20 +33,25 @@ describe('composeWaiting', () => {
     expect(ids(v.shown)).toEqual(['a', 'b', 'unsure']);
     expect([v.old, v.away]).toEqual([2, 1]);
     expect(v.limits).toEqual([
-      { account: 'main', count: 1, open: false, text: 'limit l3', reset: null },
-      { account: 'work', count: 2, open: false, text: 'limit l2', reset: null },
+      { account: 'main', count: 1, open: false, text: 'limit l3', reset: null, over: false },
+      { account: 'work', count: 2, open: false, text: 'limit l2', reset: null, over: false },
     ]);
   });
 
-  it('a usage limit that ended is an old stop, not a line that looks like a limit now', () => {
+  it('a usage limit that ended keeps its line for a day: the sessions stand still until he writes to them', () => {
     const at = (id: string, h: number, text: string) => ({ ...limit(id, h, 'main'), text });
     const over = at('over', 5, "You've hit your weekly limit · resets 8am (UTC)"); // written at 7:00, over at 8:00
     const holds = at('holds', 60, "You've hit your weekly limit · resets Dec 25 at 3pm (UTC)"); // old, and still in force
     const unclear = at('unclear', 60, 'limit reached');
-    const v = composeWaiting([over, holds, unclear], folds(), NOW);
-    expect(v.limits).toEqual([expect.objectContaining({ count: 1, reset: 'resets Dec 25 at 3pm' })]);
-    expect([v.old, v.shown]).toEqual([2, []]);
-    expect(ids(composeWaiting([over, holds, unclear], folds({ old: true }), NOW).shown)).toEqual(['over', 'unclear']);
+    const v = composeWaiting([over, { ...over, session: { ...over.session, sessionId: 'over2' } }, unclear], folds(), NOW);
+    expect(v.limits).toEqual([expect.objectContaining({ count: 2, reset: 'resets 8am', over: true })]);
+    expect([v.old, v.shown]).toEqual([1, []]);
+    // A limit of the account that still holds speaks for all of them.
+    expect(composeWaiting([over, holds], folds(), NOW).limits).toEqual([expect.objectContaining({ count: 2, reset: 'resets Dec 25 at 3pm', over: false })]);
+    // Another day later it folds with the old ones.
+    const later = composeWaiting([over, unclear], folds(), NOW + 24 * HOUR);
+    expect([later.limits, later.old]).toEqual([[], 2]);
+    expect(ids(composeWaiting([over, unclear], folds({ old: true }), NOW + 24 * HOUR).shown)).toEqual(['over', 'unclear']);
   });
 
   it('nothing is lost when everything is unfolded', () => {

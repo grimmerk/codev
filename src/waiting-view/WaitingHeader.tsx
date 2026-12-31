@@ -32,7 +32,7 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState; onDecide: () => void
           {waiting.scanning && !waiting.loading && ' · looking again…'}
         </span>
         {!!view?.old && !waiting.searching && (
-          <Button tip="Asked more than 2 days ago, or stopped by a usage limit that is over" onClick={() => setFolds({ ...folds, old: !folds.old })}>
+          <Button tip="Asked more than 2 days ago, or stopped by a usage limit that ended more than a day ago" onClick={() => setFolds({ ...folds, old: !folds.old })}>
             {`${folds.old ? 'fold' : 'show'} ${view.old} older`}
           </Button>
         )}
@@ -48,9 +48,9 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState; onDecide: () => void
       </div>
       {view?.limits.map((l) => (
         <div key={l.account} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px' }}>
-          <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, whiteSpace: 'nowrap', flexShrink: 0 }}>usage limit</span>
+          <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, whiteSpace: 'nowrap', flexShrink: 0 }}>{l.over ? 'limit over' : 'usage limit'}</span>
           <span data-tip={l.text} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-            {`${l.account}: ${l.reset ? `${l.reset} · ` : ''}${l.count} session${l.count === 1 ? '' : 's'} stopped${l.reset ? '' : ` · ${l.text}`}`}
+            {`${l.account}: ${l.reset ? `${l.reset} · ` : ''}${l.count} session${l.count === 1 ? '' : 's'} stopped${l.over ? ' and waiting for a word from you' : ''}${l.reset ? '' : ` · ${l.text}`}`}
           </span>
           {!waiting.searching && <Button
             onClick={() => {

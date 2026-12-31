@@ -91,7 +91,7 @@ describe('composeNow', () => {
     expect(seen(facts())).toBe(false);
   });
 
-  it('marks as old what was asked over two days ago and a limit that is over', () => {
+  it('marks as old what was asked over two days ago and a limit that ended over a day ago', () => {
     const old = (kind: string, text: string, since: number) => {
       const s = composeNow(inputs({ sessions: [session('a')], waiting: [asks('a', kind, text, since)] })).sessions;
       return [...(s?.waiting ?? []), ...(s?.stopped ?? [])][0].old;
@@ -102,8 +102,10 @@ describe('composeNow', () => {
     const limit = "You've hit your weekly limit · resets Dec 25 at";
     const zone = '(UTC)';
     const now = Date.UTC(2026, 11, 25, 3);
-    const holds = (hour: string) => composeNow(inputs({ at: now, sessions: [session('a')], waiting: [asks('a', 'usage-limit', `${limit} ${hour} ${zone}`, at)] })).sessions?.stopped[0];
-    expect(holds('2am')).toMatchObject({ old: true, limitResetsAt: Date.UTC(2026, 11, 25, 2) });
+    const holds = (hour: string, later = 0) => composeNow(inputs({ at: now + later, sessions: [session('a')], waiting: [asks('a', 'usage-limit', `${limit} ${hour} ${zone}`, at)] })).sessions?.stopped[0];
+    // Over for an hour: it stands still until he writes to it, and he may not know yet.
+    expect(holds('2am')).toMatchObject({ old: false, limitResetsAt: Date.UTC(2026, 11, 25, 2) });
+    expect(holds('2am', 24 * HOUR)).toMatchObject({ old: true });
     expect(holds('4am')).toMatchObject({ old: false });
   });
 
