@@ -577,25 +577,70 @@ describe('no answer is not "nothing runs"', () => {
     expect(incomplete).toBeUndefined();
   });
 
-  it('a closed VS Code session stays in the list when its kind cannot be read again', async () => {
+  describe('closed VS Code and Desktop sessions, the kind of each transcript', () => {
     const dir = path.join(hoisted.home, '.claude', 'projects', 'p');
-    fs.mkdirSync(dir, { recursive: true });
-    // Its first line is longer than what is read for the kind, so grep is asked.
-    fs.writeFileSync(path.join(dir, `${VSCODE}.jsonl`), JSON.stringify({ type: 'user', pad: 'x'.repeat(5000) }) + '\n');
-    const scan = async (kind: string | null) => {
-      hoisted.shell = (line) => (line.startsWith('grep -m1') ? kind : '');
-      return (await scanClosedVSCodeSessions(new Set(), new Map())).map((s) => s.sessionId);
+    const file = (id: string) => path.join(dir, `${id}.jsonl`);
+    // Further in than the first 4 KB, as after a pasted image or many small records.
+    const transcript = (kind: string) =>
+      JSON.stringify({ type: 'attachment', pad: 'x'.repeat(200_000) }) + '\n' + JSON.stringify({ type: 'user', entrypoint: kind }) + '\n';
+    const scan = async (minute: number) => {
+      vi.setSystemTime(T0 + minute * 60_000); // each scan is kept for 30 s
+      const shells: string[] = [];
+      hoisted.shell = (line) => (shells.push(line), '');
+      const opened = vi.spyOn(fs.promises, 'open');
+      const ids = (await scanClosedVSCodeSessions(new Set(), new Map())).map((s) => s.sessionId).sort();
+      const read = opened.mock.calls.map((c) => path.basename(String(c[0]), '.jsonl'));
+      opened.mockRestore();
+      return { ids, shells, read };
     };
-    vi.useFakeTimers({ toFake: ['Date'], now: T0 });
-    try {
-      expect(await scan('"entrypoint":"claude-vscode"')).toEqual([VSCODE]);
-      vi.setSystemTime(T0 + 60_000);
-      expect(await scan(null)).toEqual([VSCODE]);
-      vi.setSystemTime(T0 + 120_000);
-      expect(await scan('')).toEqual([]);
-    } finally {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: T0 });
+      fs.mkdirSync(dir, { recursive: true });
+    });
+    afterEach(() => {
       vi.useRealTimers();
-    }
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('is read once for each, by no program, and only new ones are opened after that', async () => {
+      fs.writeFileSync(file(VSCODE), transcript('claude-vscode'));
+      fs.writeFileSync(file(OTHER), transcript('cli'));
+      const first = await scan(10);
+      expect(first).toMatchObject({ ids: [VSCODE], shells: [] });
+      expect(first.read).toContain(OTHER);
+
+      fs.writeFileSync(file(OLDER), transcript('claude-desktop'));
+      const second = await scan(20);
+      expect(second).toMatchObject({ ids: [OLDER, VSCODE], shells: [] });
+      expect(second.read).not.toContain(OTHER);
+    });
+
+    it('one that has only just begun is asked again, from where the last look ended', async () => {
+      fs.writeFileSync(file(CLEARED), JSON.stringify({ type: 'mode', pad: 'x'.repeat(5000) }) + '\n');
+      expect((await scan(30)).ids).toEqual([]);
+      fs.appendFileSync(file(CLEARED), JSON.stringify({ type: 'user', entrypoint: 'claude-vscode' }) + '\n');
+      expect((await scan(40)).ids).toEqual([CLEARED]);
+    });
+
+    it('another file under the same name is asked for its own', async () => {
+      fs.writeFileSync(file(VSCODE), transcript('claude-vscode'));
+      fs.writeFileSync(file(OTHER), transcript('cli'));
+      expect((await scan(60)).ids).toEqual([VSCODE]);
+      // Of the same size, so that only the file and its time tell.
+      fs.writeFileSync(`${file(VSCODE)}.new`, transcript('cli'));
+      fs.renameSync(`${file(VSCODE)}.new`, file(VSCODE));
+      fs.writeFileSync(file(OTHER), transcript('claude-vscode'));
+      fs.utimesSync(file(OTHER), 1_900_000_000, 1_900_000_000);
+      const again = await scan(70);
+      expect(again).toMatchObject({ ids: [OTHER], shells: [] });
+    });
+
+    it('one that was seen running stays in the list when its transcript cannot be read', async () => {
+      register(PID_C, CHILD, { entrypoint: 'claude-vscode' });
+      await detect();
+      fs.writeFileSync(file(CHILD), transcript('claude-vscode'), { mode: 0o000 });
+      expect((await scan(80)).ids).toEqual([CHILD]);
+    });
   });
 
   it('who asks while a look is under way waits for that one', async () => {

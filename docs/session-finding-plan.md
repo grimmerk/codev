@@ -367,9 +367,10 @@ Three things the sketch did not have:
   text blocks and tool-call inputs of assistant records only — never tool output, so a session
   that merely ran `gh pr list` did not "work on" twenty PRs. Measured on the reference machine:
   91 transcripts / 739MB mined in 2.0s cold (largest file, 65MB, in 157ms), 3,889 references,
-  65 sessions with at least one. It runs **in process over whole lines**, not through grep: a
-  fixed-string grep on the 65MB file takes 0.03s, `grep -oE` with the reference alternation
-  takes 4.0s, and reading lines lets the miner skip the ~70% of bytes that are not assistant
+  65 sessions with at least one. It runs **in process over whole lines**, not through grep:
+  `grep -oE` with the reference alternation takes 4.0s on the 65MB file (a fixed-string grep
+  0.03s, but that was the fast `grep` of a Claude Code shell; macOS's own, which an app gets,
+  needs 1.3s of processor time for 100MB), and reading lines lets the miner skip the ~70% of bytes that are not assistant
   records. Because a transcript is append-only the miner remembers the byte it stopped at, so the
   steady state reads only what was appended. **The record layout is parsed, not pattern-matched**:
   an assistant record carries `message` *before* its top-level `type`, so "the first `"type":"`

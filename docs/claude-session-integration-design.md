@@ -410,7 +410,7 @@ Measured on one machine at a 1-minute load of 10–12 on 10 cores. With one or t
 2. **Background (~5ms)**: Active session detection via `~/.claude/sessions/` PID files
 3. **Background (~0.5s after 2)**: Last assistant responses for active sessions via `tail -n 200` (~19ms/file)
 4. **Background (~0.5s after 2)**: Terminal app detection: one process listing, parents walked in memory
-5. **Background (~2s)**: Custom titles + branch names via async parallel grep/tail on 100 JSONL files
+5. **Background**: Titles, branch names, PR links and recaps, from the ends of the transcripts and from what was added to them (see "What a changed transcript costs")
 
 All background operations use async `exec` (not `execSync`) to avoid blocking Electron's main thread. Results cached with 5s TTL. Cache is NOT invalidated on window focus (TTL expiry is sufficient).
 
@@ -469,11 +469,26 @@ Detection Flow:
 
 **Current (Unreleased, after 1.0.102):** the Sessions tab and the `codev session` CLI read the title with one scan, `titleScan` in `src/cli/session-identity.ts`, which reads the transcript BACK from its end in chunks (1 MB in the app, 4 MB in the CLI) and stops at the last `custom-title` record. Claude Code re-appends that record as a session goes on: on the 53 transcripts of 30 MB or more on one machine (2026-12-10), the last one sat at most 34 KB from the end. Only a session without a usable custom title is read further: one that was never renamed is read to its start, which is what proves there is no custom title in front of its `ai-title`, and one whose last custom title is empty is read back to its last `ai-title` (to its start if it has none). The precedence is unchanged: the last custom title wins; an empty last custom title falls through to the last `ai-title`. The scan is written once, as a generator of reads, and driven by a sync reader in the CLI and an async one in the app's main process. The whole-file grep it replaced had a 5 s timeout, which an 89 MB transcript exceeded under heavy swap, and a timed-out title was never set. Over all 430 transcripts of both accounts on one machine (6.7 GB), read one at a time, the two greps took 194 s and the scan 1.0 s, and every title and its kind (`custom` / `ai` / `none`, where `ai` is the generated title) came out the same; on the 60 largest (5.2 GB) it was 150 s against 0.3 s. The paragraphs below describe the original design. (The terminal-matching paths in `claude-session-utility.ts` that looked for a title per working directory with `grep … | tail -1` had no caller and were removed, Unreleased after 1.0.102.)
 
-`grep '"type":"custom-title"' <file> | tail -1` on each session's JSONL. Must read entire file since title position is unpredictable (user can `/rename` at any point, multiple times). The last occurrence is the current title.
+_Original design:_ `grep '"type":"custom-title"' <file> | tail -1` on each session's JSONL. Must read entire file since title position is unpredictable (user can `/rename` at any point, multiple times). The last occurrence is the current title.
 
 **Important:** Must use precise pattern `'"type":"custom-title"'` instead of just `"custom-title"` — the latter matches assistant messages that discuss custom-title (e.g., tool calls containing the string as text), causing false positives in long sessions.
 
 **Project path encoding:** Claude Code encodes project paths by replacing all non-alphanumeric characters (except `-`) with `-`. E.g., `/Users/you/git/test_codev` → `-Users-you-git-test-codev`. CodeV uses `replace(/[^a-zA-Z0-9-]/g, '-')` to match this encoding.
+
+### What a changed transcript costs
+
+A running session's transcript changes all the time, and it is looked at anew each time the window opens. So the rule for everything read there is: **the ends, or what was added; never the whole file, and no program per file.** Transcripts of hundreds of MB are common, and a Mac can start programs slowly.
+
+| What | How it is read | Where |
+| --- | --- | --- |
+| Title | back from the end, to the last `custom-title` | `titleScan`, `src/cli/session-identity.ts` |
+| Branch, last reply | the last 256 KB; the last 100 lines | `claude-session-utility.ts`, `last-assistant.ts` |
+| PR references, last `pr-link`, last recap | the bytes added since the last pass, when the text before them is still the text that was read | `src/transcript-added.ts` |
+| Which program it came from (`entrypoint`) | from the start until it is found; again only when the file changed | `src/transcript-entrypoint.ts` |
+
+**An offset is valid only for the text that was read** (`src/transcript-mark.ts`). A transcript is only added to, in practice, but it can also be put back from a copy, cut and written on, or stand under the same session id in another account. So the offset is kept with the inode, the size and the time of the file and a hash of the 4 KB before the offset (`read` in the enrichment cache). It is read from the start again when the inode is another, when the file is shorter than the offset, when the size is the same and the time is not, or when those 4 KB differ; what was known of the old text is dropped then, in main and in the window. A cache of an older version has only the offset (`prRefsScannedBytes`, still written for it), so each transcript that has changed is read once from its start after the update. The full-text index has the same rule in Rust (transcript-search-design.md §6), and with the same limit: text changed in place far before the end, in a file that has also grown since, is not noticed.
+
+The PR link, the recap and the `entrypoint` were `grep`s until December 2026: two over the whole file for every changed transcript, and one, in a shell, for every transcript that names its `entrypoint` after the first 4 KB. The tests of the two modules count what is read and started, so that neither comes back unseen.
 
 ### iTerm2 integration
 

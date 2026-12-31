@@ -49,6 +49,16 @@ describe('useSessionEnrichment', () => {
     expect(h.renders.length).toBe(before);
   });
 
+  it('drops the link and the recap of a session that was asked for and has none now, and of no other', async () => {
+    const h = await renderHook(() => useSessionEnrichment(), undefined);
+    const pr = (prNumber: number) => ({ prNumber, prUrl: `https://github.com/acme/shop/pull/${prNumber}` });
+    const said = { text: 'Two tests left.', at: '' };
+    await h.run(() => h.current.applyEnrichment({ prLinks: { a: pr(1), b: pr(2) }, recaps: { a: said, b: said } }));
+    await h.run(() => h.current.applyEnrichment({ prLinks: {}, recaps: {}, expired: { a: false } }));
+    expect(h.current.prLinks).toEqual({ b: pr(2) });
+    expect(h.current.recaps).toEqual({ b: said });
+  });
+
   it('two answers in one tick, through the first render’s function, both land', async () => {
     const h = await renderHook(() => useSessionEnrichment(), undefined);
     const first = h.renders[0].applyEnrichment;

@@ -31,9 +31,9 @@ const state = (): EnrichmentState => ({
     ['a', ['o/r#7', '#8']],
     ['b', []],
   ]),
-  prRefBytes: new Map([
-    ['a', 10],
-    ['b', 0],
+  readMarks: new Map([
+    ['a', { at: 10, ino: 5, size: 10, mtimeMs: 1, tail: 'abc' }],
+    ['b', { at: 0, ino: 6, size: 20, mtimeMs: 2, tail: 'none' }],
   ]),
   forkedFrom: new Map(),
 });
@@ -50,6 +50,7 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
       prLink: { prNumber: 7, prUrl: 'https://github.com/o/r/pull/7' },
       prRefs: ['o/r#7', '#8'],
       prRefsScannedBytes: 10,
+      read: { at: 10, ino: 5, size: 10, mtimeMs: 1, tail: 'abc' },
     });
     expect(file.sessions.b).toEqual({
       mtimeMs: 2,
@@ -63,7 +64,7 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
     expect(back.prLinks).toEqual(state().prLinks);
     expect(back.recaps).toEqual(state().recaps);
     expect(back.prRefs).toEqual(new Map([['a', ['o/r#7', '#8']]]));
-    expect(back.prRefBytes).toEqual(new Map([['a', 10]]));
+    expect(back.readMarks).toEqual(new Map([['a', { at: 10, ino: 5, size: 10, mtimeMs: 1, tail: 'abc' }]]));
   });
 
   it('keeps a /branch parent, and "not a copy" as an answer of its own (#142 C1)', () => {
@@ -123,6 +124,7 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
         tooFar: { mtimeMs: 1, size: 10, prRefsScannedBytes: 11 },
         fractional: { mtimeMs: 1, size: 10, prRefsScannedBytes: 2.5 },
         atEnd: { mtimeMs: 1, size: 10, prRefsScannedBytes: 10 },
+        badMark: { mtimeMs: 1, size: 10, prRefsScannedBytes: 10, read: { at: 11, ino: 1, size: 10, mtimeMs: 1, tail: 'x' } },
         bad: { mtimeMs: 'one', size: 1 },
         alsoBad: null,
       },
@@ -132,14 +134,18 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
       'tooFar',
       'fractional',
       'atEnd',
+      'badMark',
     ]);
     expect(partial.titles.get('ok')).toBe('x');
     expect(partial.prLinks.has('ok')).toBe(false);
     expect(partial.prRefs.get('ok')).toEqual(['#1']);
-    expect(partial.prRefBytes.has('ok')).toBe(false);
-    expect(partial.prRefBytes.has('tooFar')).toBe(false);
-    expect(partial.prRefBytes.has('fractional')).toBe(false);
-    expect(partial.prRefBytes.get('atEnd')).toBe(10);
+    expect(partial.readMarks.has('ok')).toBe(false);
+    expect(partial.readMarks.has('tooFar')).toBe(false);
+    expect(partial.readMarks.has('fractional')).toBe(false);
+    // Written by an older version: no word on the text before it, so never gone on from.
+    expect(partial.readMarks.get('atEnd')).toEqual({ at: 10, ino: 0, size: 10, mtimeMs: 1, tail: '' });
+    // A mark that makes no sense falls back to that as well.
+    expect(partial.readMarks.get('badMark')).toMatchObject({ at: 10, tail: '' });
   });
 });
 
