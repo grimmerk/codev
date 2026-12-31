@@ -226,9 +226,9 @@ const isSize = (n: unknown): n is number => Number.isInteger(n) && (n as number)
 export const sizeOf = (v: any): { cols: number; rows: number } | null =>
   isSize(v?.columns) && isSize(v?.rows) ? { cols: v.columns, rows: v.rows } : null;
 
-/** Modes and the like in front of the text, as `format` writes them. */
+/** Modes and the like in front of the text, as `format` writes them; not colours (`m`), which are the first line's. */
 // eslint-disable-next-line no-control-regex
-const LEADING_SEQUENCES = /^(?:\x1b[[(][?>=<]?[\d;:]*[ -/]*[@-~])*/;
+const LEADING_SEQUENCES = /^(?:\x1b[[(][?>=<]?[\d;:]*[ -/]*[@-ln-~])*/;
 
 /**
  * A long history is read from its end: `tail` starts in the middle of a line.

@@ -73,6 +73,7 @@ export const RexTerminal: FC<{
   const [state, setState] = useState<State>({ kind: 'opening' });
   const [is, setIs] = useState<ShownPane | null>(null);
   const [typing, setTyping] = useState(false);
+  const [old, setOld] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [zoomed, setZoomed] = useState(false);
@@ -242,6 +243,10 @@ export const RexTerminal: FC<{
             stopTyping();
           }
           setIs((was) => was && { ...was, name: m.name, claude: m.session, front: m.front });
+        } else if (m.kind === 'old') {
+          // A question that is not on screen must not be answered.
+          if (m.old) stopTyping();
+          setOld(m.old);
         } else if (m.kind === 'ended') {
           stopTyping();
           setState({ kind: 'over', message: m.message });
@@ -265,6 +270,7 @@ export const RexTerminal: FC<{
     const view = newViewId();
     viewRef.current = view;
     setState({ kind: 'opening' });
+    setOld(false);
     const leave = followView(view, take);
     window.electronAPI
       // Coming back is to the same pane, also when the session it was opened for has ended there.
@@ -406,12 +412,14 @@ export const RexTerminal: FC<{
           {typing ? 'TYPING' : 'WATCHING'}
         </span>
       )}
-      <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over ? STATE.warn.text : undefined }}>
+      <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over || old ? STATE.warn.text : undefined }}>
         {over
           ? state.message
           : (hint ??
             (state.kind === 'opening' ? (
               'Connecting to Rex …'
+            ) : old ? (
+              'This picture may be old: Rex did not give a new one. CodeV goes on trying.'
             ) : typing ? (
               <>
                 Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops

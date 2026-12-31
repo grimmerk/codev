@@ -34,6 +34,8 @@ export type PaneMessage =
   | { kind: 'paint'; cols: number; rows: number; text: string }
   | { kind: 'size'; cols: number; rows: number }
   | { kind: 'output'; bytes: Uint8Array }
+  /** A new picture was due and could not be taken: what is shown may differ from the terminal, until `false`. */
+  | { kind: 'old'; old: boolean }
   /** Nothing comes any more. */
   | { kind: 'ended'; message: string };
 
@@ -71,8 +73,10 @@ export const BATCH_MS = 8;
  * gets through in that time (8 MB a second); what it cannot keep up with it would store, and in the end refuse.
  */
 export const MAX_BATCH = 64 * 1024;
-/** How much of a long history is painted (`max_bytes` counts the text as JSON). */
-const HISTORY_BYTES = 600_000;
+/** How much of a long history is painted. */
+const HISTORY_BYTES = 300_000;
+/** One answer: `max_bytes` counts the text as JSON, where an ESC takes six bytes, so the history comes in several. */
+const ANSWER_BYTES = 600_000;
 
 export interface PaneView {
   /** The connection it uses, for questions about the pane. */
@@ -208,7 +212,7 @@ export const openPane = async (
         extra_style: true,
         extra_scrolling_region: true,
         extra_charsets: true,
-        max_bytes: HISTORY_BYTES,
+        max_bytes: ANSWER_BYTES,
       }),
     ]);
     const is = sizeOf(size);
@@ -216,13 +220,16 @@ export const openPane = async (
     let text: string = shot.content;
     if (shot.id) {
       // Longer than one answer: its end is what is on screen.
-      const rest = await method('blob_read', {
-        id: shot.id,
-        offset: Math.max(0, Number(shot.total) - HISTORY_BYTES / 2),
-        max_bytes: HISTORY_BYTES,
-      });
-      if (typeof rest?.data !== 'string' || rest.eof !== true) throw new Error('Rex gave an answer CodeV cannot read');
-      text = paintFromTail(shot.content, rest.data);
+      let tail = '';
+      let offset = Math.max(0, Number(shot.total) - HISTORY_BYTES);
+      for (let eof = false; !eof; ) {
+        const part = await method('blob_read', { id: shot.id, offset, max_bytes: ANSWER_BYTES });
+        if (typeof part?.data !== 'string' || (!part.data && !part.eof)) throw new Error('Rex gave an answer CodeV cannot read');
+        tail += part.data;
+        offset += Buffer.byteLength(part.data);
+        eof = part.eof === true;
+      }
+      text = paintFromTail(shot.content, tail);
     }
     return { kind: 'paint', ...is, text };
   };
@@ -235,6 +242,7 @@ export const openPane = async (
   };
 
   let painting = false;
+  let old = false;
   const paint = async (): Promise<void> => {
     if (painting || closed) return;
     painting = true;
@@ -249,6 +257,7 @@ export const openPane = async (
         exact = count === before;
         if (!exact && i < TRIES) continue;
         push(p);
+        if (old) push({ kind: 'old', old: (old = false) });
         release(then);
         break;
       }
@@ -257,6 +266,7 @@ export const openPane = async (
       exact = false;
       release(0);
       painting = false;
+      if (!old) push({ kind: 'old', old: (old = true) });
       repaintSoon();
       throw e;
     }
