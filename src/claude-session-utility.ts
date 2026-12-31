@@ -152,7 +152,7 @@ import { drivenTerminal } from './terminals';
 import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
-import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
+import { askCodexHomeForLaunch, codexEnvPrefix } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
 import { execLine } from './cli/shell-line';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
@@ -1371,7 +1371,7 @@ export const isSafeLaunchPath = (p: unknown): p is string =>
  * CLAUDE_CONFIG_DIR for a non-default account, the variable unset for the
  * anchor (`formatResumeCommand` spells both).
  */
-const buildResumeCommand = (
+const buildResumeCommand = async (
   sessionId: string,
   accountLabel: string | undefined,
   // Required, not optional: the memory redirect below is per project, and a
@@ -1381,21 +1381,22 @@ const buildResumeCommand = (
   // Timing log only: this is where a resume's account is decided, so this
   // is where the log learns it (it can differ from the label passed in).
   timing?: SwitchTiming,
-): string => {
+): Promise<string> => {
   const { configDirEnv: configDir, account } = resumeAccountFor(
     sessionId,
     accountLabel,
   );
   timing?.set({ account: account?.label ?? null });
+  // The Codex account is chosen again at resume, by the same rule as a
+  // launch: an explicit `--codex` given at the original launch is not
+  // remembered (docs/codex-accounts-design.md §5).
+  const codex = await askCodexHomeForLaunch(account?.label, projectPath);
   // The command itself is spelled in ONE place, shared with the CLI.
   return formatResumeCommand(
     sessionId,
     configDir,
     memoryArgFor(account, projectPath),
-    // The Codex account is chosen again at resume, by the same rule as a
-    // launch: an explicit `--codex` given at the original launch is not
-    // remembered (docs/codex-accounts-design.md §5).
-    codexHomeForLaunch(account?.label, projectPath),
+    codex.home,
   );
 };
 
@@ -2285,10 +2286,22 @@ export const launchNewClaudeSession = (
     }
     return;
   }
+  const launch = (claudeCmd: string) =>
+    // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
+    // scripts from it (iTerm2/Terminal.app use fullCommand), so the account
+    // env prefix must be present in both.
+    runCommandInTerminal(
+      `cd "${projectPath}" && ${claudeCmd}`,
+      claudeCmd,
+      projectPath,
+      terminalApp,
+      terminalMode,
+    ).catch((err) =>
+      console.error('[launchNewClaudeSession] launch failed:', err),
+    );
   // No accountLabel: bare `claude` → the accounts.sh dispatcher → the user's
   // global default (2e). With an explicit account (2c-lite picker): bypass the
   // dispatcher via explicit env, like buildResumeCommand.
-  let claudeCmd = 'claude';
   if (accountLabel) {
     const account = getAccountByLabel(accountLabel);
     if (account?.label !== accountLabel) {
@@ -2310,17 +2323,19 @@ export const launchNewClaudeSession = (
     // This launch bypasses the dispatcher, so it also applies the dispatcher's
     // Codex rule itself (docs/codex-accounts-design.md §5). Without an
     // account, bare `claude` reaches the dispatcher, which applies it there.
-    const codex = codexEnvPrefix(codexHomeForLaunch(accountLabel, projectPath));
-    claudeCmd = account.configDirEnv
-      ? `${codex}CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
-      : `${codex}env -u CLAUDE_CONFIG_DIR claude${memory}`;
+    askCodexHomeForLaunch(accountLabel, projectPath).then(
+      ({ home }) => {
+        const codex = codexEnvPrefix(home);
+        return launch(
+          account.configDirEnv
+            ? `${codex}CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
+            : `${codex}env -u CLAUDE_CONFIG_DIR claude${memory}`,
+        );
+      },
+    );
+    return;
   }
-  // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
-  // scripts from it (iTerm2/Terminal.app use fullCommand), so the account
-  // env prefix must be present in both.
-  runCommandInTerminal(`cd "${projectPath}" && ${claudeCmd}`, claudeCmd, projectPath, terminalApp, terminalMode).catch(
-    (err) => console.error('[launchNewClaudeSession] launch failed:', err),
-  );
+  launch('claude');
 };
 
 /**
@@ -2608,7 +2623,12 @@ export const openSessionInITerm2 = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await buildResumeCommand(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'iterm2', terminalMode, timing);
   }
 };
@@ -3278,6 +3298,7 @@ export const getSessionIdentity = async (
   fallbackTitle?: string,
 ): Promise<SessionIdentity> => {
   const { account } = resumeAccountFor(sessionId, accountLabel);
+  const resume = await buildResumeCommand(sessionId, accountLabel, project);
   const identity = resolveSessionIdentity({
     sessionId,
     project,
@@ -3289,7 +3310,7 @@ export const getSessionIdentity = async (
     // milliseconds for any session that was ever renamed.
     title: readTranscriptTitle,
     fallbackTitle,
-    resumeCommand: buildResumeCommand(sessionId, accountLabel, project),
+    resumeCommand: resume,
     anchorDir: getAnchorDir(),
   });
   const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
@@ -3684,7 +3705,12 @@ export const openSessionInGhostty = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await buildResumeCommand(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'ghostty', terminalMode, timing);
   }
 };
@@ -3730,7 +3756,12 @@ export const openSessionInTerminalApp = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await buildResumeCommand(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'terminal', terminalMode, timing);
   }
 };
@@ -3825,7 +3856,12 @@ export const openSessionInCmux = async (
       else if (error) noteSwitchNotice(CMUX_NOT_SHOWN_MESSAGE);
     })().finally(() => timing?.exited());
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await buildResumeCommand(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     // The cmux launch is several CLI calls behind one promise; time it whole.
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', branch: 'new-workspace' });
@@ -3851,7 +3887,9 @@ const openSessionInDriven = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const resumeCmd = isActive ? '' : buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+  const resumeCmd = isActive
+    ? ''
+    : await buildResumeCommand(sessionId, accountLabel, projectPath, timing);
   timing?.mark('script');
   timing?.set({ tool: 'driven-cli', branch: isActive ? null : 'new-tab' });
   timing?.spawned();
@@ -3877,17 +3915,18 @@ const openSessionInDriven = async (
  * (background-reply.ts runs it in a hidden pty). Null when the directory
  * cannot be put on a command line safely.
  */
-export const hiddenResumeLine = (
+export const hiddenResumeLine = async (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
   prompt: string,
-): string | null => {
+): Promise<string | null> => {
   if (!projectPath || !isSafeLaunchPath(projectPath) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
   // A prompt starting with `-` would be read as an option (as below).
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  return `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const command = await buildResumeCommand(sessionId, label, projectPath);
+  return `${cdAndResume(projectPath, command)} ${shellQuote(arg)}`;
 };
 
 /**
@@ -3934,7 +3973,7 @@ const resumeWithPromptUnguarded = async (
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  const line = `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const line = `${cdAndResume(projectPath, await buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
   const cleanup = () => {
     try {
@@ -3996,14 +4035,14 @@ export const resumeSessionWithPrompt = async (
 /**
  * Copy resume command to clipboard (fallback for unsupported terminals)
  */
-export const copyResumeCommand = (
+export const copyResumeCommand = async (
   sessionId: string,
   projectPath: string,
   accountLabel?: string,
-): string => {
+): Promise<string> => {
   const command = cdAndResume(
     projectPath,
-    buildResumeCommand(sessionId, accountLabel, projectPath),
+    await buildResumeCommand(sessionId, accountLabel, projectPath),
   );
   const { execFileSync } = require('child_process');
   execFileSync('pbcopy', { input: command });

@@ -161,9 +161,14 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
     launchNewClaudeSession(projectPath, 'codev', 'tab');
   });
 
-  ipcMain.on('copy-claude-session-command', (_event, sessionId: string, projectPath: string) => {
-    copyResumeCommand(sessionId, projectPath);
-  });
+  ipcMain.on(
+    'copy-claude-session-command',
+    (_event, sessionId: string, projectPath: string) => {
+      copyResumeCommand(sessionId, projectPath).catch((error) =>
+        console.error('[copy-claude-session-command]', error),
+      );
+    },
+  );
 
   // Session identity (title, id, account, paths, resume command) for the
   // Sessions tab's copy menu and detail view — same resolver as `codev session`.

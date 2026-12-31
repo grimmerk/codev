@@ -133,7 +133,12 @@ export const createReplyDeps = (opts: {
   ownTranscript: async (req) => hasOwnTranscript(getScannableAccounts(), req),
   sendToBackground: async ({ sessionId, proc, text }) => {
     const cwd = proc.cwd ?? '';
-    const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);
+    const line = await hiddenResumeLine(
+      sessionId,
+      cwd,
+      proc.accountLabel,
+      text,
+    );
     if (!line || !fs.existsSync(cwd)) {
       return { kind: 'spawn-failed', message: "the session's directory cannot be used" };
     }

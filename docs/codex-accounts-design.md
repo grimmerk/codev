@@ -163,9 +163,11 @@ The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so e
 | Launch | Who applies the rule |
 |---|---|
 | `claude <account> …`, `claude-<account> …`, bare `claude …` in a terminal | The generated shell functions (`_codev_codex_pick`, `_codev_codex_org_home`, `_codev_run` in `accounts.sh`) |
-| CodeV's ⌥⌘+Enter launch under a picked account | `launchNewClaudeSession` (`src/claude-session-utility.ts`), which bypasses the shell dispatcher and so applies the rule itself (`src/cli/codex-launch.ts`) |
+| CodeV's ⌥⌘+Enter launch under a picked account | `launchNewClaudeSession` (`src/claude-session-utility.ts`), which bypasses the shell dispatcher and so applies the rule itself (`askCodexHomeForLaunch` in `src/cli/codex-launch.ts`) |
 | CodeV's ⌘+Enter launch (no account picked) | Bare `claude` in the terminal → the shell functions |
-| Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `codexHomeForLaunch`, recomputed by rows 1, 3 and 5 for the session's account and project |
+| Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `askCodexHomeForLaunch` (the app) or `codexHomeForLaunch` (the command line), recomputed by rows 1, 3 and 5 for the session's account and project |
+
+**Git is asked only when a work-organisation rule exists, and the app never waits for it.** On a busy Mac a git takes 0.6 s and more, and may take up to 8 s before CodeV gives up on it; asked synchronously, the window, the pill and the phone page stood still for that long. The command line and the MCP server do wait.
 
 The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the rows and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
 
