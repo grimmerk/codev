@@ -84,7 +84,7 @@ Without `--since`: the last thing the user wrote, in any session, before the las
   skipped, warnings }
 ```
 
-A session is in one group: `waiting` (it asks), `stopped` (a usage limit or another error), `working`, `finished` (at rest, a turn ended since the time; for Codex, whose files are not read, a sign of life since the time), `ended` (no process any more), `idle` (nothing new). `asks` has the words of `codev session waiting`, `old` marks one of over two days ago or a limit that is over, `seen` one where the user has been: they wrote there since they came back from the break, or after everything it did, and it has asked nothing new since. `prs[].changes` is what happened since the time; `prs[].sessions` are the sessions that made or named it since then.
+A session is in one group: `waiting` (it asks), `stopped` (a usage limit, another error, or cut off in a turn), `working`, `finished` (at rest, and it did something since the time, also in a turn that was interrupted and has no recorded end; for Codex, whose files are not read, a sign of life since the time), `ended` (no process any more), `idle` (nothing was recorded since the time: that a record of an end is missing is no reason to say so). `asks` has the words of `codev session waiting`, `old` marks one of over two days ago or a limit that is over, `seen` one where the user has been: they wrote there since they came back from the break, or after everything it did, and it has asked nothing new since. `prs[].changes` is what happened since the time; `prs[].sessions` are the sessions that made or named it since then.
 
 New fields and new kinds may come: a reader ignores what it does not know.
 

@@ -58,6 +58,8 @@ describe('composeWaiting', () => {
   it('names a question that later turns covered, and a kind it does not know', () => {
     expect(kindLabel(item('a', 1, { detail: { laterTurns: 3 } }))).toBe('asked, 3 automatic turns ago');
     expect(kindLabel(item('a', 1, { detail: { recap: true } }))).toBe('asks, says its recap');
+    expect(kindLabel(item('a', 1, { detail: { cutOff: true } }))).toBe('asked, then it was cut off');
+    expect(kindLabel(item('a', 1, { kind: 'cut-off' }))).toBe('cut off in a turn');
     expect(kindLabel(item('a', 1, { kind: 'plan-review' }))).toBe('plan-review');
   });
 });

@@ -354,6 +354,9 @@ Waiting (waiting): the running sessions of every account, and the background
                detail.recap: its recap says so, not its last reply
   usage-limit  its last turn ended at a usage limit
   error        its last turn ended in another API error
+  cut-off      its last turn did not end: the process did, in a crash or a restart
+               of the Mac, and the session was opened again. What it had asked
+               with the question tool is a question, with detail.cutOff
   unsure       Claude Code reports it as blocked, its text does not say why
   Ignore a kind you do not know: more may be added. A question can be out of
   date (about a pull request merged since): look at since.

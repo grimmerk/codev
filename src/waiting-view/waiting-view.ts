@@ -151,9 +151,12 @@ export const kindLabel = (i: WaitingItem): string => {
       return 'at a prompt';
     case 'question':
       if (i.detail?.recap) return 'asks, says its recap';
+      if (i.detail?.cutOff) return 'asked, then it was cut off';
       return typeof later === 'number' ? `asked, ${later} automatic turn${later === 1 ? '' : 's'} ago` : 'asks';
     case 'usage-limit':
       return 'usage limit';
+    case 'cut-off':
+      return 'cut off in a turn';
     case 'unsure':
       return 'maybe waits';
     default:

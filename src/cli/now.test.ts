@@ -39,7 +39,9 @@ describe('composeNow', () => {
       session('busy', { status: 'busy', facts: facts() }),
       session('done', { facts: facts() }),
       session('quiet'),
-      session('old turn', { facts: facts({ lastTurnEnd: SINCE - 1 }) }),
+      session('old turn', { facts: facts({ turns: 0, lastTurnEnd: 0, didAt: 0 }) }),
+      session('interrupted', { facts: facts({ turns: 0, lastTurnEnd: 0 }) }),
+      session('cut off'),
       session('gone', { live: false, status: null, facts: facts() }),
       session('only renamed', { live: false, status: null, facts: facts({ turns: 0, lastTurnEnd: 0, didAt: 0 }) }),
       session('gone, unread', { live: false, status: null }),
@@ -48,10 +50,10 @@ describe('composeNow', () => {
       session('codex quiet', { agent: 'codex', lastActivity: SINCE - 1 }),
       session('codex unsure', { agent: 'codex', live: null, status: null }),
     ];
-    const waiting = [asks('asking', 'question'), asks('limited', 'usage-limit'), asks('broken', 'error')];
+    const waiting = [asks('asking', 'question'), asks('limited', 'usage-limit'), asks('broken', 'error'), asks('cut off', 'cut-off')];
     expect(groups({ sessions, waiting })).toEqual({
-      waiting: ['asking'], stopped: ['limited', 'broken'], working: ['busy', 'codex'], 
-      finished: ['done', 'codex done', 'codex unsure'], idle: ['quiet', 'old turn', 'codex quiet'], ended: ['gone', 'gone, unread'],
+      waiting: ['asking'], stopped: ['limited', 'broken', 'cut off'], working: ['busy', 'codex'], 
+      finished: ['done', 'interrupted', 'codex done', 'codex unsure'], idle: ['quiet', 'old turn', 'codex quiet'], ended: ['gone', 'gone, unread'],
     });
   });
 

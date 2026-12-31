@@ -74,10 +74,11 @@ export type NowPart = (typeof NOW_PARTS)[number];
 
 /**
  * - `waiting`: a question, a prompt;
- * - `stopped`: its last turn ended at a usage limit or in another error;
+ * - `stopped`: its last turn ended at a usage limit or in another error, or was
+ *   cut off with its process;
  * - `working`: a turn runs;
- * - `finished`: at rest, and a turn of it ended since the time;
- * - `idle`: at rest, nothing new;
+ * - `finished`: at rest, and it did something since the time;
+ * - `idle`: at rest, and nothing was recorded since the time;
  * - `ended`: no process any more, it did something since the time.
  */
 export type NowGroup = 'waiting' | 'stopped' | 'working' | 'finished' | 'idle' | 'ended';
@@ -168,13 +169,17 @@ export const parseSince = (text: string, now: number): number | null => {
 
 const keyOf = (s: { account: string; sessionId: string }): string => `${s.account}\0${s.sessionId}`;
 
+/** The kinds of `codev session waiting` that ask nothing: the session stands still. */
+const STOPS = new Set(['usage-limit', 'error', 'cut-off']);
+
 /** Null: closed, and nothing happened there; its file only got a title or other bookkeeping. */
 const groupOf = (s: NowSession, asks: NowItem['asks'], since: number): NowGroup | null => {
-  if (asks) return asks.kind === 'usage-limit' || asks.kind === 'error' ? 'stopped' : 'waiting';
+  if (asks) return STOPS.has(asks.kind) ? 'stopped' : 'waiting';
   if (s.live === false) return s.facts && !s.facts.didAt && !s.facts.wroteAt ? null : 'ended';
   if (s.status === 'busy' || s.status === 'active') return 'working';
   // Codex: no turn ends are read, so it goes by its last sign of life.
-  const last = s.agent === 'codex' ? s.lastActivity : (s.facts?.lastTurnEnd ?? 0);
+  // An interrupted turn leaves no record of its end, so what was done counts too.
+  const last = s.agent === 'codex' ? s.lastActivity : Math.max(s.facts?.lastTurnEnd ?? 0, s.facts?.didAt ?? 0);
   return last >= since ? 'finished' : 'idle';
 };
 

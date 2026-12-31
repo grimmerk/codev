@@ -1559,6 +1559,16 @@ describe('codev session waiting', () => {
     expect(ids(waiting('--ended', '1'))).toEqual([ID_B]);
   });
 
+  it('a question that was open when the Mac restarted is still asked, once the session is open again', () => {
+    const call = { type: 'assistant', isSidechain: false, entrypoint: 'cli', timestamp: new Date(NOW - 60 * MIN).toISOString(),
+      message: { id: 'q', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'AskUserQuestion', input: { questions: [{ question: 'Drop the old table?' }] } }] } };
+    addSession(work, ID_C, api, { title: 'reports', at: 1, extra: [JSON.stringify(call)] });
+    register(work, ID_C, 103, { startedAt: NOW - 5 * MIN });
+    expect(waiting().items.find((i: { session: { sessionId: string } }) => i.session.sessionId === ID_C)).toMatchObject({
+      kind: 'question', text: 'Drop the old table?', waitedSeconds: 3600, detail: { cutOff: true },
+    });
+  });
+
   it('a time no date can hold costs nobody the list', () => {
     register(work, ID_C, 103, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: 1e16 });
     const r = waiting();

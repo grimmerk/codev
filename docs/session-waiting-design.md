@@ -45,6 +45,8 @@ It reads files and asks Claude Code; it calls no model, uses no network of its o
 
 **What ends a wait.** Any prompt after the last message: typed, from another session, or scheduled. A command such as `/effort` or `/model` typed after the question does not answer it.
 
+**A turn that was cut off.** After a crash or a restart of the Mac a session can be opened again (`claude --resume`, or CodeV's own offer). It then registers as `idle`, its dialog is gone, and nothing happens until the user writes: it waits, whatever it did last. Until 2026-12-31 it was in no list. **The rule:** a transcript that ends in a call without a result, a result without an answer, or a prompt without one, and every process of the session began after that record (`startedAt`). An unanswered `AskUserQuestion` or `ExitPlanMode` is still a question; anything else is `cut-off`. The start time is what makes it certain: in the process that made a call, the call may wait for something in the background. An interruption (Esc) and a turn that ended by a tool leave records of their own and do not count. Measured on Claude Code 2.1.358 with sessions that were killed and resumed. An open question is in the transcript only when a hook made Claude Code write it early; without one it is cut off "before it had answered", and the question itself is lost.
+
 ## 3. The text rule
 
 `findAsk` in `src/cli/asks-user.ts`: one pure function from the last message to the sentence that asks, or null. It looks at the last 1,500 characters, Chinese and English.
@@ -100,9 +102,10 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 | `kind` | When | `detail` |
 |---|---|---|
 | `prompt` | A permission prompt or a question tool is open | `waitingFor`; `tool` when the transcript shows the call; `questions` with their options for the question tool |
-| `question` | The last message asks in plain text, or an earlier one that only automatic turns came after, or the recap written after the last turn | `form`: `question` or `request` (no question mark); `laterTurns`: how many such turns came after it; `recap`: true when only the recap after the last turn says it |
+| `question` | The last message asks in plain text, or an earlier one that only automatic turns came after, or the recap written after the last turn | `form`: `question` or `request` (no question mark); `laterTurns`: how many such turns came after it; `recap`: true when only the recap after the last turn says it; `cutOff`: true for a question tool that was open when the process ended, with `tool` and `questions` |
 | `usage-limit` | The last turn ended at a usage limit | — |
 | `error` | The last turn ended in another API error: login expired, no connection | — |
+| `cut-off` | The last turn did not end: its process did, in a crash or a restart of the Mac, and the process that runs the session now has not gone on with it | `tool`, when it was in a call |
 | `unsure` | Claude Code reports it blocked, the text does not say why, or no last turn could be read | — |
 
 A new kind adds its name and its own `detail`; a field that makes sense for one kind only does not go beside `text`.
