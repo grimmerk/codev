@@ -183,6 +183,22 @@ describe('remote page: says whether the reply is the person\'s own words', () =>
     expect(p.posts[2].body.typed).toBe(true);
   });
 
+  it('keeps what is typed while a reply is on its way', async () => {
+    let done: () => void;
+    const p = loadPage(() => SENT, {}, { post: new Promise((r) => (done = r)) });
+    await p.settle();
+    p.type('one');
+    await p.submit();
+    p.type('two, meanwhile');
+    done!();
+    await p.settle();
+    await p.settle();
+    expect(p.$('replyText').value).toBe('two, meanwhile');
+    await p.submit();
+    expect(p.posts.map((x) => x.body.text)).toEqual(['one', 'two, meanwhile']);
+    expect(p.$('replyText').value).toBe('');
+  });
+
   it('also when it came in while another reply was on its way, and the person went on', async () => {
     let done: (r: typeof SENT) => void;
     const p = loadPage(() => (p.posts.length < 2 ? (new Promise((r) => (done = r)) as never) : SENT));
