@@ -48,7 +48,7 @@ Note: Exact shortcut assignment may be swapped after hands-on testing. Both shor
 - Add key handler in `switcher-ui.tsx` project selection for `Cmd+Enter` / `Shift+Enter`
 - Reuse launch logic from `claude-session-utility.ts` — same as `openSession()` but with `claude` instead of `claude --resume <id>`
 - New IPC handler: `launch-new-claude-session(projectPath, terminalApp?, terminalMode?)`
-- For CodeV terminal: send `cd <path> && claude\n` to PTY via existing `terminalInput` IPC
+- For CodeV terminal: `cd <path> && claude` is typed into the Term tab, only while its own shell has the keyboard (`src/term-prompt.ts`). A session that runs there is not ended for it (until 1.0.105 it got `⌃C` twice); a banner says that nothing was started
 - No `--name` flag by default — launching from CodeV doesn't imply a specific session purpose
 
 #### Key Files
