@@ -22,6 +22,7 @@ const state = (over: Partial<CommandState> = {}): CommandState => ({
   canSaveList: false,
   liveOnly: false,
   pinnedOnly: false,
+  rexLive: true,
   remoteAccess: 'off',
   archive: 'on',
   projects: [
@@ -43,6 +44,7 @@ const fakeActions = (): CommandActions => ({
   switchTab: vi.fn(),
   openSettings: vi.fn(),
   openConversation: vi.fn(),
+  showTerminalHere: vi.fn(),
   openDetails: vi.fn(),
   copyReference: vi.fn(),
   resumeSelected: vi.fn(),
@@ -67,6 +69,18 @@ const fakeActions = (): CommandActions => ({
   decide: vi.fn(),
   showCheatSheet: vi.fn(),
   runInTerm: vi.fn(),
+});
+
+describe('Show its terminal here', () => {
+  const found = (over: Partial<CommandState>) => rankCommands(COMMANDS, state(over), 'terminal here', []).find((c) => c.def.id === 'session.terminalHere');
+  const selected = { title: 'api tests', pinned: false, expired: false };
+  it('is not there while the setting is off', () => {
+    expect(found({ rexLive: false })).toBeUndefined();
+  });
+  it('says why a session of another terminal cannot be shown', () => {
+    expect(found({ selected: { ...selected, whyNotLive: 'only in Rex' } })?.disabledReason).toBe('only in Rex');
+    expect(found({ selected: { ...selected, whyNotLive: null } })?.disabledReason).toBeNull();
+  });
 });
 
 describe('the search box: command mode or search', () => {

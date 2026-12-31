@@ -1721,7 +1721,8 @@ const trayToggleEvtHandler = async () => {
     showSwitcherWindow('switch-to-terminal-tab');
     // Send after show to ensure window exists and is ready
     setTimeout(() => {
-      switcherWindow?.webContents.send('switch-to-terminal');
+      // `true`: CodeV's own shell, also when the tab shows a pane of Rex.
+      switcherWindow?.webContents.send('switch-to-terminal', true);
     }, 50);
   });
 
@@ -1729,7 +1730,8 @@ const trayToggleEvtHandler = async () => {
   setLaunchInCodevTerminalCallback((projectPath: string) => {
     showSwitcherWindow('launch-in-terminal-tab');
     setTimeout(() => {
-      switcherWindow?.webContents.send('switch-to-terminal');
+      // `true`: CodeV's own shell, also when the tab shows a pane of Rex.
+      switcherWindow?.webContents.send('switch-to-terminal', true);
       setTimeout(async () => {
         const cmd = `cd '${projectPath.replace(/'/g, "'\\''")}' && clear && claude`;
         if (!ptyProcess) {
@@ -3471,6 +3473,12 @@ const sessionLoadIpc = registerSessionLoadIpc({
     lookUpSession(sessionId, cwd, accountLabel).title,
 });
 
+import { registerRexLiveIpc } from './main/ipc/rex-live';
+registerRexLiveIpc({
+  page: () => getSwitcherWindow()?.webContents,
+  titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
+});
+
 import { registerSessionMarksIpc } from './main/ipc/session-marks';
 registerSessionMarksIpc({ ensureMarksWatcher });
 
@@ -3846,7 +3854,8 @@ setReplyDeps(
         return true;
       }
       showSwitcherWindow('run-in-terminal-tab');
-      switcherWindow?.webContents.send('switch-to-terminal');
+      // `true`: CodeV's own shell, also when the tab shows a pane of Rex.
+      switcherWindow?.webContents.send('switch-to-terminal', true);
       if (!ptyProcess) {
         await spawnTerminal();
         await new Promise((r) => setTimeout(r, 300));

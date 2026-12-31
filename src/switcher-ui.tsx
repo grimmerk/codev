@@ -33,7 +33,8 @@ import {
   SessionPreviewSettings,
 } from './session-preview';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
-import TerminalTab from './terminal-tab';
+import { TermTab } from './rex-live/TermTab';
+import { useRexLive, whyNotLive } from './rex-live/use-rex-live';
 import {
   currentFullTextMatches,
   JumpTo,
@@ -569,11 +570,22 @@ function SwitcherApp() {
   const onShownRowRef = useRef<
     (target: IdentityTarget) => IdentityTarget | null
   >(() => null);
+  // A session's Rex pane, live in the Term tab (src/rex-live).
+  const rexLive = useRexLive({
+    toTermTab: () => {
+      modeRef.current = 'terminal';
+      setMode('terminal');
+    },
+    notify: flashBanner,
+  });
+  const terminalHereRef = useRef<{ selected: () => void; menu: (target: IdentityTarget) => MenuItem[] }>({ selected: () => undefined, menu: () => [] });
+  const onTerminalHere = useCallback(() => terminalHereRef.current.selected(), []);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
     extraItems: (target) => [
       ...quickReplyMenuItemsRef.current(target),
+      ...terminalHereRef.current.menu(target),
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
       ...backgroundMenuItemsRef.current(target),
@@ -582,6 +594,7 @@ function SwitcherApp() {
     showSession: (sessionId) => showSessionRef.current(sessionId),
     onShownRow: (target) => onShownRowRef.current(target),
     onToPanel: () => conversationToPanelRef.current(),
+    onTerminalHere: rexLive.on ? onTerminalHere : undefined,
     onSendTo: (text, source) => sendToRef.current(text, source),
   });
 
@@ -1651,6 +1664,19 @@ function SwitcherApp() {
       closePalette,
     });
 
+  /** What src/rex-live needs of a row. `terminal`: undefined while it is not known yet. */
+  const inTerminal = (row: any) => {
+    if (!isClaudeRow(row)) return null;
+    const pid = row.__live?.pid ?? liveBySession[row.sessionId]?.pid ?? activeStateRef.current[row.sessionId];
+    const title = customTitles[row.sessionId] || row.__listMember?.title || row.firstUserMessage || row.projectName || row.sessionId;
+    return { pid: pid as number | undefined, title: truncateMiddle(title, 60), terminal: terminalApps[row.sessionId] };
+  };
+  terminalHereRef.current = {
+    selected: () => rexLive.showSession(inTerminal(displayedSessions[selectedSessionIndex] ?? sessionPanel.row)),
+    menu: (target) =>
+      rexLive.menuItems(inTerminal(displayedSessions.find((s) => sessionRowKey(s) === target.rowKey) ?? displayedSessions.find((s) => s.sessionId === target.sessionId))),
+  };
+  const rexRow = inTerminal(displayedSessions[selectedSessionIndex]);
   const { paletteSession, commandState } = buildCommandState({
     mode,
     selectedSessionIndex,
@@ -1665,6 +1691,8 @@ function SwitcherApp() {
     isSearchingSessions,
     listViewActive,
     pinnedOnly,
+    rexLive: rexLive.on,
+    whyNotLive: rexRow && whyNotLive(!!rexRow.pid, rexRow.terminal),
     paletteInfo,
     pathArray,
   });
@@ -1691,6 +1719,8 @@ function SwitcherApp() {
     flashBanner,
     setSearchHelpOpen,
     toggleSidePanel: sessionPanel.toggleFromPalette,
+    showTerminalHere: () => rexLive.showSession(inTerminal(paletteSession)),
+    showShell: rexLive.showShell,
     replyToSeveral: () => startMultiReply(paletteSession),
     showWaiting: openWaiting,
     showAway: openAway,
@@ -1930,7 +1960,8 @@ function SwitcherApp() {
         width: mode === 'terminal' ? undefined : '100%',
         height: mode === 'terminal' ? undefined : '100%',
       }}>
-        <TerminalTab
+        <TermTab
+          live={rexLive}
           visible={mode === 'terminal'}
           onLaunchExternal={async () => {
             const cwd = await window.electronAPI.terminalGetCwd();

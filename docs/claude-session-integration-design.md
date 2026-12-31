@@ -801,7 +801,7 @@ Ghostty has full AppleScript support via `Ghostty.sdef`:
 
 Ghostty, iTerm2 and Terminal.app are driven by AppleScript texts that look a tab up by tty or title. A terminal that has its own command-line tool goes behind one interface instead, `DrivenTerminal` in `src/terminals/driven-terminal.ts`: `switchTo(pid)`, `launch(cwd, command)`, `inputFor(pid)`. The three dispatchers (`openSession`, `runCommandInTerminal`, `deliverReply`) ask `drivenTerminal(id)` once, before their own list, and know nothing about the app behind it. Adding one: a module, an entry in `src/terminals/index.ts`, a line in `src/launch-terminals.ts` (the choices in Settings and the palette) and one in `src/process-tree.ts` (which processes are this terminal). cmux fits the interface but has not been moved.
 
-**Rex** (`com.superlogical.rex`; `src/terminals/rex-cli.ts` is the pure half, `src/terminals/rex.ts` runs it). A server owns every terminal and the app is a client of it, so sessions live on while the app is closed. In Rex's words a session holds windows (tabs) and a window holds blocks (panes). Measured with server 1.0.1 and app 1.0.2 (API revision 31). There is no published API document, so CodeV uses the CLI with `--json` and not the server's socket.
+**Rex** (`com.superlogical.rex`; `src/terminals/rex-cli.ts` is the pure half, `src/terminals/rex.ts` runs it). A server owns every terminal and the app is a client of it, so sessions live on while the app is closed. In Rex's words a session holds windows (tabs) and a window holds blocks (panes). Measured with server 1.0.1 and app 1.0.2 (API revision 31). CodeV uses the CLI with `--json` for all of this; only the live view of a pane in the Term tab ([`rex-terminal-design.md`](rex-terminal-design.md)) talks to the server's socket.
 
 | Step | How |
 |---|---|
@@ -816,7 +816,7 @@ Ghostty, iTerm2 and Terminal.app are driven by AppleScript texts that look a tab
 
 **One resume at a time, in every terminal.** Resuming a stopped session starts a process that writes its transcript, so `openSession`, a saved list and a reply that resumes share one guard per session (`resumeGuard` in `src/claude-session-utility.ts`), claimed before the first `await`. It holds while the launch runs and 60 s after it (`claude --resume` alone took up to 30 s to start on a very busy Mac), and ends soon once the process was seen; a launch that surely failed frees it, one that may have opened a tab (a timeout) does not. A second `↩` says that the session is being opened. Before a resume the registrations are read again: a session that runs by now is switched to, however old the row on screen is. *Opening in …* shows at once. Before this, three quick presses on a busy Mac started three processes for one session: each launch took 5 to 9 s, and with Rex the window stays in front meanwhile.
 
-A server is never started for a switch or a reply (`--autostart=false`). Not done: `⌃⌘I` for Rex, Rex's remote hosts, a live terminal in the side panel.
+A server is never started for a switch or a reply (`--autostart=false`). Not done: `⌃⌘I` for Rex, Rex's remote hosts. A live terminal: [`rex-terminal-design.md`](rex-terminal-design.md).
 
 ### Branch Name: Why Not `git branch --show-current`
 

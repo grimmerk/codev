@@ -645,6 +645,8 @@ export const useSessionIdentityUi = (opts: {
   showSession?: (sessionId: string) => boolean;
   /** Go on with the open conversation in the side panel (⇧⌘P). */
   onToPanel?: () => void;
+  /** ⇧⌘O: the selected session's terminal, live in the Term tab (src/rex-live). Absent while that is off. */
+  onTerminalHere?: () => void;
   /** Selected text of the conversation, for the reply of another session (send-to/). */
   onSendTo?: (text: string, source: SendToSource) => void;
   /** The target on the row its session has in the list now, or null (switcher/shown-row.ts). */
@@ -656,6 +658,7 @@ export const useSessionIdentityUi = (opts: {
     extraItems,
     showSession,
     onToPanel,
+    onTerminalHere,
     onSendTo,
     onShownRow,
   } = opts;
@@ -952,6 +955,11 @@ export const useSessionIdentityUi = (opts: {
         // No row to open: an ordinary caret key.
         if (!target) return false;
       }
+      if (e.shiftKey && key === 'o' && onTerminalHere) {
+        e.preventDefault();
+        onTerminalHere();
+        return true;
+      }
       const ours =
         (e.shiftKey && key === 'c') ||
         (!e.shiftKey && key === 'i') ||
@@ -978,7 +986,7 @@ export const useSessionIdentityUi = (opts: {
       }
       return true;
     },
-    [closeConversation, closeMenu, closeOverlay, notify, openInline, runAction],
+    [closeConversation, closeMenu, closeOverlay, notify, onTerminalHere, openInline, runAction],
   );
 
   /** HOST C: place right after a row; renders only under the expanded one. */

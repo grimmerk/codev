@@ -442,6 +442,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   terminalKill: () => ipcRenderer.send('terminal-kill'),
   onTerminalData: (callback: any) => ipcRenderer.on('terminal-data', callback),
   onTerminalExit: (callback: any) => ipcRenderer.on('terminal-exit', callback),
+
+  // A pane of Rex shown live in the Term tab (src/rex-live).
+  rexLivePanes: () => ipcRenderer.invoke('rex-live-panes'),
+  rexLiveOpen: (view: number, target: unknown) => ipcRenderer.invoke('rex-live-open', view, target),
+  rexLiveType: (view: number, input: unknown) => ipcRenderer.invoke('rex-live-type', view, input),
+  rexLiveRedraw: (view: number) => ipcRenderer.send('rex-live-redraw', view),
+  rexLiveClose: (view: number) => ipcRenderer.send('rex-live-close', view),
+  onRexLive: (callback: any) => ipcRenderer.on('rex-live', callback),
 });
 
 // All of the Node.js APIs are available in the preload process.

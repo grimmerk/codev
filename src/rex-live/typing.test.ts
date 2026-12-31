@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+
+import { fontFor, MAX_FONT } from './fit';
+import { KeyPress, planKey } from './keys';
+import { createTypingGuard, GuardKey, SETTLE_MS, watchKey } from './typing-guard';
+
+const press = (key: string, over: Partial<GuardKey> = {}): GuardKey => ({
+  key,
+  code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
+  repeat: false,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...over,
+});
+
+describe('when keys may go into the pane', () => {
+  const setup = () => {
+    let t = 10_000;
+    return { guard: createTypingGuard(() => t), wait: (ms: number) => (t += ms) };
+  };
+
+  it('nothing is sent while watching, and no key of a shell begins typing', () => {
+    const { guard } = setup();
+    for (const e of [press('y'), press('Enter'), press('1'), press('Escape'), press('Enter', { shiftKey: true }), press('c', { ctrlKey: true })]) {
+      expect(guard.allows(e)).toBe(false);
+      expect(watchKey(e)).toBe('stray');
+    }
+  });
+
+  it('⌘↩ begins it, one that is still held from elsewhere does not', () => {
+    expect(watchKey(press('Enter', { metaKey: true }))).toBe('start');
+    expect(watchKey(press('Enter', { metaKey: true, repeat: true }))).toBe('stray');
+    expect(watchKey(press('Enter', { metaKey: true, shiftKey: true }))).toBe('pass');
+  });
+
+  it("CodeV's own keys pass while watching", () => {
+    for (const e of [press('2', { metaKey: true }), press('Tab', { ctrlKey: true }), press('Shift')]) expect(watchKey(e)).toBe('pass');
+  });
+
+  it('a ↩ that comes along with the beginning is dropped; a later one goes', () => {
+    const { guard, wait } = setup();
+    guard.start();
+    wait(SETTLE_MS - 1);
+    expect(guard.allows(press('Enter'))).toBe(false);
+    wait(1);
+    expect(guard.allows(press('Enter'))).toBe(true);
+  });
+
+  it('a key that was already down when typing began does not run on into the pane', () => {
+    const { guard, wait } = setup();
+    guard.start();
+    // The ⌘ is let go first, and ↩ goes on repeating without it.
+    wait(SETTLE_MS * 3);
+    expect(guard.allows(press('Enter', { repeat: true }))).toBe(false);
+    expect(guard.allows(press('y', { repeat: true }))).toBe(false);
+    expect(guard.allows(press('y'))).toBe(true);
+    expect(guard.allows(press('y', { repeat: true }))).toBe(true);
+    guard.stop();
+    guard.start();
+    expect(guard.allows(press('y', { repeat: true }))).toBe(false);
+  });
+
+  it('after a stop nothing goes', () => {
+    const { guard, wait } = setup();
+    guard.start();
+    wait(1000);
+    guard.stop();
+    expect(guard.allows(press('y'))).toBe(false);
+  });
+});
+
+describe('what a key becomes', () => {
+  const plan = (key: string, over: Partial<KeyPress> = {}) => planKey({ ...press(key), ...over });
+  const sent = (key: string, mods = '', codepoint?: number) => ({ kind: 'send', input: { kind: 'key', key, mods, ...(codepoint ? { codepoint } : {}) } });
+
+  it('named keys and Ctrl chords go as keys', () => {
+    expect(plan('Enter', { shiftKey: true })).toEqual(sent('enter', 'shift'));
+    expect(plan('ArrowLeft', { altKey: true })).toEqual(sent('arrow_left', 'alt'));
+    expect(plan('c', { ctrlKey: true })).toEqual(sent('key_c', 'ctrl', 99));
+    expect(plan('{', { code: 'BracketLeft', ctrlKey: true, shiftKey: true })).toEqual(sent('bracket_left', 'ctrl+shift', 91));
+  });
+  it('text, an input method and ⌘V are left to the text field', () => {
+    for (const p of [plan('a'), plan('å', { altKey: true }), plan('Enter', { isComposing: true }), plan('Process', { keyCode: 229 }), plan('v', { metaKey: true })]) {
+      expect(p).toEqual({ kind: 'field' });
+    }
+  });
+  it('⌘ is never sent as such', () => {
+    expect(plan('k', { metaKey: true })).toEqual({ kind: 'app' });
+    expect(plan('Enter', { metaKey: true })).toEqual({ kind: 'app' });
+    expect(plan('.', { metaKey: true, code: 'Period' })).toEqual({ kind: 'stop' });
+    expect(plan('ArrowLeft', { metaKey: true })).toEqual(sent('key_a', 'ctrl', 97));
+  });
+});
+
+describe('the size of the letters', () => {
+  const fit = (over = {}) => fontFor({ width: 780, height: 500, cols: 200, rows: 60, cellWidth: 7.2, cellHeight: 14, font: 12, zoom: 1, ...over });
+  it('the whole pane fits, in both directions', () => {
+    const f = fit();
+    expect((f / 12) * 7.2 * 200).toBeLessThanOrEqual(780);
+    expect((f / 12) * 14 * 60).toBeLessThanOrEqual(500);
+    // Half a pixel more would not fit.
+    expect(((f + 0.5) / 12) * 7.2 * 200).toBeGreaterThan(780);
+    const low = fit({ height: 360 });
+    expect((low / 12) * 14 * 60).toBeLessThanOrEqual(360);
+    expect(((low + 0.5) / 12) * 14 * 60).toBeGreaterThan(360);
+  });
+  it('a small pane is not blown up, unless asked for', () => {
+    expect(fit({ cols: 40, rows: 10 })).toBe(MAX_FONT);
+    expect(fit({ cols: 40, rows: 10, zoom: 1.5 })).toBeGreaterThan(MAX_FONT);
+  });
+});

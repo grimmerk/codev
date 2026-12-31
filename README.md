@@ -583,6 +583,8 @@ Design, threat model and limits: [docs/remote-access-design.md](docs/remote-acce
 
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
 
+**A terminal of [Rex](https://www.superlogical.com/rex) in the same tab** (experimental, off by default: Settings → Sessions → **Rex terminals in the Term tab**) — `⇧⌘O` on a session that runs in Rex, or right-click → **Show terminal here**, shows its live terminal; the list at the top of the tab has every other pane of Rex too. It opens *watching*: nothing you press is sent. Click into it or press `⌘↩` to type, `⌘.` to stop; leaving the window stops it as well. Rex's own window keeps its size and its place, and closing the view closes nothing there. Sessions in other terminals cannot be shown this way. Design: [`docs/rex-terminal-design.md`](docs/rex-terminal-design.md).
+
 - Pre-spawned on app start for instant access
 - Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do (for zsh, bash, fish, sh, dash, ksh, mksh and csh-family shells; any other shell starts without `-l`, so its login files are not read), so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
 - Default working directory: Settings → General → Working Dir (fallback to home)
