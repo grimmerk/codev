@@ -72,7 +72,6 @@ import {
   QueryTarget,
   titleMatchesFirst,
 } from './session-search';
-import { withoutRecapHint } from './cli/transcript-record';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
   readAllRegistrations,
@@ -96,7 +95,6 @@ import { createLastAssistantReader } from './last-assistant';
 import {
   EnrichmentState,
   getEnrichmentCachePath,
-  minePrRefs,
   readEnrichmentCacheFile,
   writeEnrichmentCacheFile,
 } from './enrichment-cache';
@@ -157,6 +155,8 @@ import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { askCodexHomeForLaunch, codexEnvPrefix } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
 import { execLine } from './cli/shell-line';
+import { readAdded } from './transcript-added';
+import { createEntrypointReader } from './transcript-entrypoint';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
@@ -688,10 +688,6 @@ const TRANSCRIPT_ONLY_ENTRYPOINTS = new Set(['claude-vscode', 'claude-desktop'])
 export const isTranscriptOnlyEntrypoint = (entrypoint?: string): entrypoint is string =>
   !!entrypoint && TRANSCRIPT_ONLY_ENTRYPOINTS.has(entrypoint);
 
-/** The first `entrypoint` value in a slice of transcript, if one is whole in it. */
-export const entrypointIn = (text: string): string | undefined =>
-  /"entrypoint":\s*"([^"]+)"/.exec(text)?.[1];
-
 /** What each transcript said last time: shown while a read of it gets no answer. */
 const lastTranscriptInfo = new Map<string, Awaited<ReturnType<typeof readVSCodeSessionFromJSONL>>>();
 
@@ -798,21 +794,19 @@ let cachedClosedVSCode: ClaudeSession[] | null = null;
 // ran, and active detection drops it once it stops — and a Desktop row
 // selected in that window must still open in Desktop.
 const knownTranscriptOnlyEntrypoints = new Map<string, string>();
+const entrypointReader = createEntrypointReader();
 let closedVSCodeTimestamp = 0;
 const CLOSED_VSCODE_CACHE_TTL_MS = 30000; // 30s — less frequent than active detection
 
 /**
  * Scan ~/.claude/projects/ for closed VS Code and Claude Desktop sessions —
  * the entrypoints that never reach history.jsonl.
- * Reads first 4KB of each JSONL to check entrypoint, then both its ends
- * to extract first/last user prompt (shared algorithm with loadLastAssistantResponses).
- * A transcript whose first line outgrows 4KB (a pasted image) has no
- * entrypoint in that slice; those few are asked with `grep -m1` instead.
+ * Reads the entrypoint of each JSONL once (transcript-entrypoint.ts), then both
+ * ends of those files to extract first/last user prompt (shared algorithm with
+ * loadLastAssistantResponses).
  *
  * Uses hooks index (vscode-sessions.jsonl) to skip already-known files.
  * Skips active sessions (caller should filter by activeMap).
- *
- * Benchmark: ~50ms for 218 files (4KB read per file).
  */
 export const scanClosedVSCodeSessions = async (
   activeSessionIds: Set<string>,
@@ -822,8 +816,6 @@ export const scanClosedVSCodeSessions = async (
   if (cachedClosedVSCode && (now - closedVSCodeTimestamp) < CLOSED_VSCODE_CACHE_TTL_MS) {
     return cachedClosedVSCode.filter(s => !activeSessionIds.has(s.sessionId));
   }
-
-  const execPromise = (cmd: string) => shellAnswer(cmd, 5000);
 
   const claudeDir = path.join(os.homedir(), '.claude', 'projects');
   if (!fs.existsSync(claudeDir)) return [];
@@ -855,32 +847,20 @@ export const scanClosedVSCodeSessions = async (
     for (const f of files) {
       const sessionId = f.replace('.jsonl', '');
       if (knownIds.has(sessionId) || activeSessionIds.has(sessionId)) continue;
-      // Read first 4KB to check entrypoint
-      const filePath = path.join(dirPath, f);
-      try {
-        const fd = fs.openSync(filePath, 'r');
-        let chunk: string;
-        try {
-          const buf = new Uint8Array(4096);
-          const bytesRead = fs.readSync(fd, buf, 0, 4096, 0);
-          chunk = Buffer.from(buf.buffer, 0, bytesRead).toString('utf-8');
-        } finally {
-          fs.closeSync(fd);
-        }
-        const entrypoint = entrypointIn(chunk);
-        if (!entrypoint) {
-          unsniffed.push({ sessionId, jsonlPath: filePath });
-        } else if (isTranscriptOnlyEntrypoint(entrypoint)) {
-          // cwd will be read from JSONL content (directory name decode is lossy)
-          vsCodeFiles.push({ sessionId, cwd: '', jsonlPath: filePath, entrypoint });
-        }
-      } catch {}
+      const jsonlPath = path.join(dirPath, f);
+      const entrypoint = entrypointReader.known(jsonlPath);
+      if (!entrypoint) unsniffed.push({ sessionId, jsonlPath });
+      else if (isTranscriptOnlyEntrypoint(entrypoint)) {
+        // cwd will be read from JSONL content (directory name decode is lossy)
+        vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
+      }
     }
   }
   await runInBatches(unsniffed, 25, async ({ sessionId, jsonlPath }) => {
-    const found = await execPromise(`grep -m1 -o '"entrypoint": *"[^"]*"' "${jsonlPath}"`);
-    // Not answered: what it was before, since a session's entrypoint does not change.
-    const entrypoint = found === null ? knownTranscriptOnlyEntrypoints.get(sessionId) : entrypointIn(found);
+    // Not readable now: what it was before, since a session's entrypoint does not change.
+    const entrypoint = await entrypointReader
+      .read(jsonlPath)
+      .catch(() => knownTranscriptOnlyEntrypoints.get(sessionId));
     if (isTranscriptOnlyEntrypoint(entrypoint)) {
       vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
     }
@@ -2733,8 +2713,9 @@ let cachedForkedFrom: Map<string, string> | null = null;
 // longer than the TTL itself: the just-written cache was already stale, so
 // every popup interaction kicked off another multi-second full rescan.
 const enrichedFileState = new Map<string, { mtimeMs: number; size: number }>();
-// How far the PR-reference miner has read each transcript (whole lines).
-// Transcripts are append-only, so the next pass reads only what was added.
+// How far each transcript was read for PR references, the PR link and the
+// recap (whole lines). Transcripts are append-only, so the next pass reads
+// only what was added (transcript-added.ts).
 const prRefBytes = new Map<string, number>();
 // Serialize scans: concurrent callers queue up and then mostly hit the
 // accumulated cache (correct even when they pass different session sets).
@@ -2814,55 +2795,8 @@ const scheduleEnrichmentSave = (): void => {
   }, ENRICHMENT_SAVE_DEBOUNCE_MS);
 };
 
-// Mine PR references from `[from, size)` of a transcript, whole lines only,
-// in 4MB chunks with a yield between them so a 65MB cold pass never holds
-// the event loop for long. Returns the offset just past the last complete
-// line, which is where the next pass starts. Byte-level carry, so a
-// multi-byte character split by a chunk boundary is neither mangled nor
-// counted twice.
-const PR_MINE_CHUNK_BYTES = 4 * 1024 * 1024;
-const minePrRefsFromFile = async (
-  filePath: string,
-  from: number,
-  size: number,
-  seen: Set<string>,
-): Promise<{ refs: string[]; scannedTo: number } | null> => {
-  let fh: fs.promises.FileHandle | null = null;
-  try {
-    fh = await fs.promises.open(filePath, 'r');
-    const refs: string[] = [];
-    let pos = from;
-    let carry: Buffer = Buffer.alloc(0);
-    while (pos < size) {
-      const len = Math.min(PR_MINE_CHUNK_BYTES, size - pos);
-      const buf = Buffer.alloc(len);
-      // Cast: this @types/node version mistypes Buffer vs ArrayBufferView.
-      const { bytesRead } = await fh.read(buf as unknown as Uint8Array, 0, len, pos);
-      if (bytesRead === 0) break;
-      pos += bytesRead;
-      // Casts: same @types/node Buffer-vs-Uint8Array mismatch as above.
-      const chunk = Buffer.concat([carry, buf.subarray(0, bytesRead)] as unknown as Uint8Array[]);
-      const lastNl = chunk.lastIndexOf(0x0a);
-      if (lastNl === -1) {
-        carry = chunk;
-        continue;
-      }
-      refs.push(...minePrRefs(chunk.toString('utf-8', 0, lastNl + 1), seen));
-      carry = Buffer.from(chunk.subarray(lastNl + 1) as unknown as Uint8Array);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    return { refs, scannedTo: pos - carry.length };
-  } catch {
-    return null;
-  } finally {
-    await fh?.close().catch(() => {});
-  }
-};
-
-// Run per-session async work in bounded batches. ~100 sessions × several
-// exec() greps each used to spawn hundreds of concurrent processes at once,
-// starving the biggest (busiest) transcripts into the exec timeout — whose
-// errors resolve to '' — which is why titles/branches vanished at random.
+// Run per-session async work in bounded batches, so that a first pass over
+// every transcript never has hundreds of files open and read at once.
 const runInBatches = async <T>(
   items: T[],
   batchSize: number,
@@ -2871,28 +2805,6 @@ const runInBatches = async <T>(
   for (let i = 0; i < items.length; i += batchSize) {
     await Promise.all(items.slice(i, i + batchSize).map(worker));
   }
-};
-
-/** How long one whole-file grep may run: 5 s, plus 100 ms per MB, at most 60 s. */
-export const grepTimeoutMs = (sizeBytes: number): number =>
-  Math.min(60_000, 5_000 + Math.ceil(sizeBytes / (1024 * 1024)) * 100);
-
-// A failed grep used to be silent, which hid why the largest transcripts
-// never got a title. Logged once per file per run, not on every rescan.
-const loggedGrepFailures = new Set<string>();
-const logGrepFailureOnce = (
-  filePath: string,
-  pattern: string,
-  size: number,
-  timeout: number,
-  err: any,
-): void => {
-  if (loggedGrepFailures.has(filePath)) return;
-  loggedGrepFailures.add(filePath);
-  const why = err?.killed ? `timed out after ${timeout} ms` : String(err?.code ?? err?.message ?? err);
-  console.warn(
-    `[enrichment] grep ${pattern} failed on ${filePath} (${Math.round(size / 1048576)} MB): ${why}; retried on the next scan`,
-  );
 };
 
 // Read the last `bytes` of a file without spawning a process. Async so the
@@ -2928,37 +2840,6 @@ export const loadSessionEnrichment = async (
   const recaps = (cachedRecaps ??= new Map());
   const prRefs = (cachedPRRefs ??= new Map());
   const forkedFrom = (cachedForkedFrom ??= new Map());
-
-  const { execFile } = require('child_process');
-  // Shell-free (no interpolated paths anywhere near a shell). Resolves null
-  // on real failures (timeout/spawn) so they are distinguishable from
-  // no-match: grep exits 1 for "no match", a successful empty read.
-  // The timeout grows with the file: a flat 5 s failed every pass on an
-  // 89 MB transcript (one grep took 2.8–6.1 s under heavy swap), and a
-  // timed-out file is re-scanned on every call, so it never caught up.
-  const grepFileP = (
-    pattern: string,
-    filePath: string,
-    size: number,
-  ): Promise<string | null> =>
-    new Promise((resolve) => {
-      const timeout = grepTimeoutMs(size);
-      execFile(
-        'grep',
-        [pattern, filePath],
-        { encoding: 'utf-8', timeout, maxBuffer: 10 * 1024 * 1024 },
-        (err: any, stdout: string) => {
-          if (err && err.code !== 1) {
-            logGrepFailureOnce(filePath, pattern, size, timeout, err);
-            resolve(null);
-          } else resolve(stdout || '');
-        },
-      );
-    });
-  const lastLine = (out: string): string => {
-    const lines = out.trim().split('\n');
-    return lines[lines.length - 1] || '';
-  };
 
   const expired = new Map<string, boolean>();
   const archived = new Map<string, boolean>();
@@ -3041,18 +2922,24 @@ export const loadSessionEnrichment = async (
         // it stops at the last custom title, which Claude Code re-appends
         // near the end, so a renamed 100 MB transcript costs one 1 MB read
         // instead of two whole-file greps (which timed out on the largest
-        // ones and left them untitled). PR-link and recap greps run in
-        // parallel; the branch comes from an in-process tail read (~256KB
-        // reaches far beyond the old 50-line window — an active session's
-        // tail is often tool output with no gitBranch field: measured
-        // tail -5 hit 0, tail -20 hit 12).
-        const [found, prLinkOutput, recapOutput, tailOutput] =
-          await Promise.all([
-            readTranscriptTitleAsync(jsonlPath, 1024 * 1024),
-            grepFileP('"type":"pr-link"', jsonlPath, size),
-            grepFileP('"subtype":"away_summary"', jsonlPath, size),
-            readTailUtf8(jsonlPath, 256 * 1024),
-          ]);
+        // ones and left them untitled). The branch comes from a tail read
+        // (~256KB reaches far beyond the old 50-line window — an active
+        // session's tail is often tool output with no gitBranch field:
+        // measured tail -5 hit 0, tail -20 hit 12).
+        // The rest (the PR references the assistant mentioned (issue #140),
+        // the last PR link, the last recap) comes from what was added since
+        // the last pass (transcript-added.ts); from the start when the file
+        // shrank (a rewritten transcript), in which case the old references
+        // go too.
+        const id = session.sessionId;
+        const prevBytes = prRefBytes.get(id) ?? 0;
+        const from = prevBytes <= size ? prevBytes : 0;
+        const known = from === 0 ? [] : (prRefs.get(id) ?? []);
+        const [found, added, tailOutput] = await Promise.all([
+          readTranscriptTitleAsync(jsonlPath, 1024 * 1024),
+          readAdded(jsonlPath, from, size, new Set(known)),
+          readTailUtf8(jsonlPath, 256 * 1024),
+        ]);
 
         if (found?.title) titles.set(session.sessionId, found.title);
 
@@ -3069,59 +2956,18 @@ export const loadSessionEnrichment = async (
           }
         }
 
-        if (prLinkOutput) {
-          try {
-            const parsed = JSON.parse(lastLine(prLinkOutput));
-            if (parsed.prNumber && parsed.prUrl) {
-              prLinks.set(session.sessionId, {
-                prNumber: parsed.prNumber,
-                prUrl: parsed.prUrl,
-              });
-            }
-          } catch {}
-        }
-
-        if (recapOutput) {
-          try {
-            const parsed = JSON.parse(lastLine(recapOutput));
-            // The line ends with a UI hint that is not part of the summary.
-            const text = withoutRecapHint(String(parsed.content || ''))
-              .trim();
-            if (text) {
-              recaps.set(session.sessionId, {
-                text,
-                at: typeof parsed.timestamp === 'string' ? parsed.timestamp : '',
-              });
-            }
-          } catch {
-            // A malformed recap line is skipped; the session keeps its
-            // previous recap, if any.
-          }
-        }
-
-        // PR references the assistant mentioned (issue #140): incremental
-        // from the last offset; from the start when the file shrank (a
-        // rewritten transcript), in which case the old references go too.
-        const id = session.sessionId;
-        const prevBytes = prRefBytes.get(id) ?? 0;
-        const from = prevBytes <= size ? prevBytes : 0;
-        const known = from === 0 ? [] : (prRefs.get(id) ?? []);
-        const mined = await minePrRefsFromFile(jsonlPath, from, size, new Set(known));
-        if (mined) {
-          const all = [...known, ...mined.refs];
+        if (added) {
+          if (added.prLink) prLinks.set(id, added.prLink);
+          if (added.recap) recaps.set(id, added.recap);
+          const all = [...known, ...added.refs];
           if (all.length > 0) prRefs.set(id, all);
           else prRefs.delete(id);
-          prRefBytes.set(id, mined.scannedTo);
+          prRefBytes.set(id, added.scannedTo);
         }
 
-        // Mark fresh ONLY when every read succeeded — a timed-out or failed
-        // pass stays unrecorded so the next call retries it.
-        if (
-          found !== null &&
-          prLinkOutput !== null &&
-          recapOutput !== null &&
-          tailOutput !== null
-        ) {
+        // Mark fresh ONLY when every read succeeded — a failed pass stays
+        // unrecorded so the next call retries it.
+        if (found !== null && added !== null && tailOutput !== null) {
           enrichedFileState.set(id, { mtimeMs, size });
           changed = true;
         }
