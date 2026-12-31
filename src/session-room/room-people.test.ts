@@ -30,6 +30,17 @@ describe('roomPeople', () => {
     expect(one(row('a'), { statuses: { a: 'idle' }, entries, registered: { a: { name: '', startedAt: 1 } } }).is.pose).toBe('reading');
   });
 
+  it('the end of a turn that a hook wrote gives the mug, an entry of a scan does not', () => {
+    // The registration was read in the same second: it still says how it was hours ago.
+    const at = (entry: object) =>
+      one(row('a'), {
+        statuses: { a: 'idle' },
+        entries: { a: { status: 'idle', timestamp: sec(0), ...entry } },
+        registered: { a: reg('idle', 180) },
+      }).is.pose;
+    expect([at({}), at({ scanned: true })]).toEqual(['done', 'asleep']);
+  });
+
   it('a second process of a session here already gets no pose from the first one', () => {
     const second = row('a', { __live: live(77), __liveExtra: true });
     const f = { statuses: { a: 'working' }, entries: { a: { status: 'working', timestamp: sec(1) } } };

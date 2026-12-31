@@ -254,7 +254,11 @@ describe('the startup scan', () => {
   it('writes the scanned status of a session with no file', async () => {
     const scanned = await scanInitialStatuses([idleSession('s1')]); // no status dir yet either
     const shown = settleScannedStatuses(scanned, true);
-    expect(shown.get('s1')).toEqual({ status: 'idle', timestamp: expect.any(Number) });
+    expect(shown.get('s1')).toEqual({
+      status: 'idle',
+      timestamp: expect.any(Number),
+      scanned: true,
+    });
     expect(readJson(statusFile('s1'))).toMatchObject({ status: 'idle', cwd: '' });
     expect(fs.readdirSync(STATUS_DIR)).toEqual(['s1.json']);
   });
@@ -281,7 +285,9 @@ describe('the startup scan', () => {
     hook('s1', 'PermissionRequest', '');
     const shown = settleScannedStatuses(new Map([['s1', 'idle'], ['s2', 'working']]), false);
     expect(shown.get('s1')?.status).toBe('needs-attention');
-    expect(shown.get('s2')?.status).toBe('working');
+    expect(shown.get('s2')).toMatchObject({ status: 'working', scanned: true });
+    // The room asks: a hook's time is that of the turn, a scan's is not.
+    expect(shown.get('s1')).not.toHaveProperty('scanned');
     expect(fs.readdirSync(STATUS_DIR)).toEqual(['s1.json']);
   });
 });
