@@ -154,6 +154,7 @@ import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
 import { execLine } from './cli/shell-line';
 import { readAdded } from './transcript-added';
+import { createEntrypointReader } from './transcript-entrypoint';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
@@ -685,10 +686,6 @@ const TRANSCRIPT_ONLY_ENTRYPOINTS = new Set(['claude-vscode', 'claude-desktop'])
 export const isTranscriptOnlyEntrypoint = (entrypoint?: string): entrypoint is string =>
   !!entrypoint && TRANSCRIPT_ONLY_ENTRYPOINTS.has(entrypoint);
 
-/** The first `entrypoint` value in a slice of transcript, if one is whole in it. */
-export const entrypointIn = (text: string): string | undefined =>
-  /"entrypoint":\s*"([^"]+)"/.exec(text)?.[1];
-
 /** What each transcript said last time: shown while a read of it gets no answer. */
 const lastTranscriptInfo = new Map<string, Awaited<ReturnType<typeof readVSCodeSessionFromJSONL>>>();
 
@@ -795,21 +792,19 @@ let cachedClosedVSCode: ClaudeSession[] | null = null;
 // ran, and active detection drops it once it stops — and a Desktop row
 // selected in that window must still open in Desktop.
 const knownTranscriptOnlyEntrypoints = new Map<string, string>();
+const entrypointReader = createEntrypointReader();
 let closedVSCodeTimestamp = 0;
 const CLOSED_VSCODE_CACHE_TTL_MS = 30000; // 30s — less frequent than active detection
 
 /**
  * Scan ~/.claude/projects/ for closed VS Code and Claude Desktop sessions —
  * the entrypoints that never reach history.jsonl.
- * Reads first 4KB of each JSONL to check entrypoint, then both its ends
- * to extract first/last user prompt (shared algorithm with loadLastAssistantResponses).
- * A transcript whose first line outgrows 4KB (a pasted image) has no
- * entrypoint in that slice; those few are asked with `grep -m1` instead.
+ * Reads the entrypoint of each JSONL once (transcript-entrypoint.ts), then both
+ * ends of those files to extract first/last user prompt (shared algorithm with
+ * loadLastAssistantResponses).
  *
  * Uses hooks index (vscode-sessions.jsonl) to skip already-known files.
  * Skips active sessions (caller should filter by activeMap).
- *
- * Benchmark: ~50ms for 218 files (4KB read per file).
  */
 export const scanClosedVSCodeSessions = async (
   activeSessionIds: Set<string>,
@@ -819,8 +814,6 @@ export const scanClosedVSCodeSessions = async (
   if (cachedClosedVSCode && (now - closedVSCodeTimestamp) < CLOSED_VSCODE_CACHE_TTL_MS) {
     return cachedClosedVSCode.filter(s => !activeSessionIds.has(s.sessionId));
   }
-
-  const execPromise = (cmd: string) => shellAnswer(cmd, 5000);
 
   const claudeDir = path.join(os.homedir(), '.claude', 'projects');
   if (!fs.existsSync(claudeDir)) return [];
@@ -852,32 +845,20 @@ export const scanClosedVSCodeSessions = async (
     for (const f of files) {
       const sessionId = f.replace('.jsonl', '');
       if (knownIds.has(sessionId) || activeSessionIds.has(sessionId)) continue;
-      // Read first 4KB to check entrypoint
-      const filePath = path.join(dirPath, f);
-      try {
-        const fd = fs.openSync(filePath, 'r');
-        let chunk: string;
-        try {
-          const buf = new Uint8Array(4096);
-          const bytesRead = fs.readSync(fd, buf, 0, 4096, 0);
-          chunk = Buffer.from(buf.buffer, 0, bytesRead).toString('utf-8');
-        } finally {
-          fs.closeSync(fd);
-        }
-        const entrypoint = entrypointIn(chunk);
-        if (!entrypoint) {
-          unsniffed.push({ sessionId, jsonlPath: filePath });
-        } else if (isTranscriptOnlyEntrypoint(entrypoint)) {
-          // cwd will be read from JSONL content (directory name decode is lossy)
-          vsCodeFiles.push({ sessionId, cwd: '', jsonlPath: filePath, entrypoint });
-        }
-      } catch {}
+      const jsonlPath = path.join(dirPath, f);
+      const entrypoint = entrypointReader.known(jsonlPath);
+      if (!entrypoint) unsniffed.push({ sessionId, jsonlPath });
+      else if (isTranscriptOnlyEntrypoint(entrypoint)) {
+        // cwd will be read from JSONL content (directory name decode is lossy)
+        vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
+      }
     }
   }
   await runInBatches(unsniffed, 25, async ({ sessionId, jsonlPath }) => {
-    const found = await execPromise(`grep -m1 -o '"entrypoint": *"[^"]*"' "${jsonlPath}"`);
-    // Not answered: what it was before, since a session's entrypoint does not change.
-    const entrypoint = found === null ? knownTranscriptOnlyEntrypoints.get(sessionId) : entrypointIn(found);
+    // Not readable now: what it was before, since a session's entrypoint does not change.
+    const entrypoint = await entrypointReader
+      .read(jsonlPath)
+      .catch(() => knownTranscriptOnlyEntrypoints.get(sessionId));
     if (isTranscriptOnlyEntrypoint(entrypoint)) {
       vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
     }
