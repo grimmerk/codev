@@ -187,6 +187,7 @@ Possible next steps, none of them tried:
 
 - **Not proved with the Rex app itself.** In all tests a second client played the app's part: it owned the pane at another size. How the app's own window behaves is still to be tried by hand.
 - Rex's remote hosts: only the server on this Mac.
+- A session behind a wrapper (`sh -c 'claude; …'`): Rex names the wrapper as the program in front. Such a pane opens under Rex's name instead of the session's, and it goes unnoticed when the session in it ends.
 - One pane at a time. A pane that is one half of a split in Rex is shown alone.
 - `⌘F` in the picture; opening links in it.
 - `⌃⌘I` (copy the reference of the front tab's session) still takes the session of CodeV's own shell while a Rex pane is shown.
