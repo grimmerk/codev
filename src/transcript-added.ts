@@ -38,13 +38,21 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
  * The marker can also stand inside another record; `read` then says undefined,
  * and the search goes on in front of that line.
  */
-const lastOf = <T>(lines: Buffer, marker: string, read: (record: any) => T | undefined): T | undefined => {
+const lastOf = <T>(
+  lines: Buffer,
+  marker: string,
+  read: (record: any) => T | undefined,
+): T | undefined => {
   let at = lines.lastIndexOf(marker);
   while (at >= 0) {
     const start = lines.lastIndexOf(NEWLINE, at) + 1;
     const end = lines.indexOf(NEWLINE, at);
     try {
-      const got = read(JSON.parse(lines.toString('utf-8', start, end < 0 ? lines.length : end)));
+      const got = read(
+        JSON.parse(
+          lines.toString('utf-8', start, end < 0 ? lines.length : end),
+        ),
+      );
       if (got !== undefined) return got;
     } catch {
       // not a record: look further up
@@ -55,13 +63,17 @@ const lastOf = <T>(lines: Buffer, marker: string, read: (record: any) => T | und
 };
 
 const prLinkOf = (r: any): Added['prLink'] =>
-  r?.type === 'pr-link' && r.prNumber && r.prUrl ? { prNumber: r.prNumber, prUrl: r.prUrl } : undefined;
+  r?.type === 'pr-link' && r.prNumber && r.prUrl
+    ? { prNumber: r.prNumber, prUrl: r.prUrl }
+    : undefined;
 
 const recapOf = (r: any): Added['recap'] => {
   if (r?.type !== 'system' || r.subtype !== 'away_summary') return undefined;
   // The line ends with a UI hint that is not part of the summary.
   const text = withoutRecapHint(String(r.content || '')).trim();
-  return text ? { text, at: typeof r.timestamp === 'string' ? r.timestamp : '' } : undefined;
+  return text
+    ? { text, at: typeof r.timestamp === 'string' ? r.timestamp : '' }
+    : undefined;
 };
 
 /**
@@ -86,10 +98,18 @@ export const readAdded = async (
     while (pos < size) {
       const buf = Buffer.alloc(Math.min(chunkBytes, size - pos));
       // Casts here and below: this @types/node mistypes Buffer against Uint8Array.
-      const { bytesRead } = await fh.read(buf as unknown as Uint8Array, 0, buf.length, pos);
+      const { bytesRead } = await fh.read(
+        buf as unknown as Uint8Array,
+        0,
+        buf.length,
+        pos,
+      );
       if (bytesRead === 0) break;
       pos += bytesRead;
-      const chunk = Buffer.concat([carry, buf.subarray(0, bytesRead)] as unknown as Uint8Array[]);
+      const chunk = Buffer.concat([
+        carry,
+        buf.subarray(0, bytesRead),
+      ] as unknown as Uint8Array[]);
       const lastNewline = chunk.lastIndexOf(NEWLINE);
       if (lastNewline === -1) {
         carry = chunk;
@@ -97,9 +117,13 @@ export const readAdded = async (
       }
       const lines = chunk.subarray(0, lastNewline + 1);
       added.refs.push(...minePrRefs(lines.toString('utf-8'), seen));
-      added.prLink = lastOf(lines, '"type":"pr-link"', prLinkOf) ?? added.prLink;
-      added.recap = lastOf(lines, '"subtype":"away_summary"', recapOf) ?? added.recap;
-      carry = Buffer.from(chunk.subarray(lastNewline + 1) as unknown as Uint8Array);
+      added.prLink =
+        lastOf(lines, '"type":"pr-link"', prLinkOf) ?? added.prLink;
+      added.recap =
+        lastOf(lines, '"subtype":"away_summary"', recapOf) ?? added.recap;
+      carry = Buffer.from(
+        chunk.subarray(lastNewline + 1) as unknown as Uint8Array,
+      );
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     added.scannedTo = pos - carry.length;

@@ -39,8 +39,15 @@ export const createEntrypointReader = () => {
         for (;;) {
           const buffer = Buffer.alloc(at === 0 ? FIRST_BYTES : CHUNK_BYTES);
           // Cast: this @types/node mistypes Buffer against Uint8Array.
-          const { bytesRead } = await fh.read(buffer as unknown as Uint8Array, 0, buffer.length, at);
-          const entrypoint = entrypointIn(buffer.toString('latin1', 0, bytesRead));
+          const { bytesRead } = await fh.read(
+            buffer as unknown as Uint8Array,
+            0,
+            buffer.length,
+            at,
+          );
+          const entrypoint = entrypointIn(
+            buffer.toString('latin1', 0, bytesRead),
+          );
           if (entrypoint) {
             found.set(file, entrypoint);
             lookedTo.delete(file);
