@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import { createRequire, syncBuiltinESMExports } from 'module';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
@@ -1615,6 +1616,45 @@ describe('codev session waiting', () => {
     const r = waiting();
     expect(ids(r)).toEqual([ID_B, ID_A]);
     expect(JSON.parse(r.stderr).warning).toContain('"work" (spawn claude ENOENT)');
+  });
+
+  it('says so when registrations could not be read: that is not "nobody waits"', () => {
+    const folder = path.join(work.dir, 'sessions');
+    fs.chmodSync(folder, 0);
+    try {
+      const r = waiting();
+      expect(ids(r)).toEqual([ID_A]);
+      expect(JSON.parse(r.stdout).warnings).toEqual([expect.stringContaining('the running sessions of "work" could not be listed')]);
+      expect(JSON.parse(run('list', '--live').stderr).warning).toContain('"work" could not be listed');
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+    // A file cut in the middle of a write, of a process that runs (this one).
+    const cut = (pid: number) => fs.writeFileSync(path.join(folder, `${pid}.json`), '{"pid":');
+    cut(process.pid);
+    expect(JSON.parse(waiting().stdout).warnings).toEqual([expect.stringContaining(`process ${process.pid} of "work" could not be read`)]);
+    fs.unlinkSync(path.join(folder, `${process.pid}.json`));
+    cut(99_999_999); // no process has it: the leftover of a crash
+    expect(JSON.parse(waiting().stdout).warnings).toEqual([]);
+  });
+
+  it('a file caught while Claude Code writes it anew is read once more', () => {
+    register(work, ID_C, process.pid, { status: 'waiting', waitingFor: 'input needed', updatedAt: NOW });
+    const node = createRequire(__filename)('fs');
+    const real = node.readFileSync;
+    let emptied = 0;
+    node.readFileSync = (file: unknown, ...rest: unknown[]) =>
+      String(file).endsWith(`${process.pid}.json`) && !emptied++ ? '' : real(file, ...rest);
+    syncBuiltinESMExports();
+    try {
+      const r = waiting();
+      expect(emptied).toBe(2);
+      expect(r.items.map((i: { kind: string }) => i.kind)).toContain('prompt');
+      expect(JSON.parse(r.stdout).warnings).toEqual([]);
+    } finally {
+      node.readFileSync = real;
+      syncBuiltinESMExports();
+    }
   });
 
   it('--pretty: two lines per item, newest first, older ones folded, counts last', () => {

@@ -41,7 +41,7 @@ It reads files and asks Claude Code; it calls no model, uses no network of its o
 
 **A blocked background session with no process is listed by default**, when its transcript shows what it waits for or only that it is blocked (`unsure`). Claude Code stops the process of a background session nobody looks at; the session stays in its agent view and a reply starts it again. `claude agents --json` lists the `working` and `blocked` ones without a process too. Leaving them out would hide most questions a background session asks once Claude Code has stopped it.
 
-**The supported command, not `jobs/<id>/state.json`.** That file also holds a one-line summary of what is needed, but Claude Code's documentation says the files are not a stable interface and names `claude agents --json` as the way to read the state. For the anchor account the command runs with `CLAUDE_CONFIG_DIR` unset. When it fails, the command warns on stderr and judges the running sessions by the other two sources.
+**The supported command, not `jobs/<id>/state.json`.** That file also holds a one-line summary of what is needed, but Claude Code's documentation says the files are not a stable interface and names `claude agents --json` as the way to read the state. For the anchor account the command runs with `CLAUDE_CONFIG_DIR` unset. When it fails, the command warns on stderr and judges the running sessions by the other two sources. A registration that is there and cannot be read is a warning too, never "no session".
 
 **What ends a wait.** Any prompt after the last message: typed, from another session, or scheduled. A command such as `/effort` or `/model` typed after the question does not answer it.
 

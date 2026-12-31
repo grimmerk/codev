@@ -235,23 +235,40 @@ export const registrationFrom = (
   };
 };
 
+/** Told of what is there and could not be read: a session may be missing from the answer. */
+export type Unread = (message: string) => void;
+
+const pidExists = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/** Claude Code empties the file and writes it anew at each change: about 20 µs (measured), longer when it is stopped in between. */
+const AGAIN_MS = 5;
+
+/** Null: no file for this pid under this account, or not a session's. One that cannot be read is neither. */
 const readRegistrationFile = (
   account: IdentityAccount,
   pid: number,
+  unread?: Unread,
 ): Registration | null => {
-  try {
-    return registrationFrom(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(account.dir, 'sessions', `${pid}.json`),
-          'utf-8',
-        ),
-      ),
-      pid,
-      account,
-    );
-  } catch {
-    return null; // no file for this pid under this account, or not JSON
+  const file = path.join(account.dir, 'sessions', `${pid}.json`);
+  for (let again = false; ; again = true) {
+    try {
+      return registrationFrom(JSON.parse(fs.readFileSync(file, 'utf-8')), pid, account);
+    } catch (e) {
+      // The broken file of a process that has ended hides nobody.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' || !pidExists(pid)) return null;
+      if (again) {
+        unread?.(`the registration of process ${pid} of "${account.label}" could not be read (${(e as Error).message}); its session may be missing`);
+        return null;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, AGAIN_MS);
+    }
   }
 };
 
@@ -271,19 +288,24 @@ export const readRegistrations = (
  */
 export const readAllRegistrations = (
   accounts: IdentityAccount[],
+  unread?: Unread,
 ): Registration[] => {
   const out: Registration[] = [];
   for (const account of accounts) {
     let names: string[];
     try {
       names = fs.readdirSync(path.join(account.dir, 'sessions'));
-    } catch {
-      continue; // an account that never ran a session has no directory
+    } catch (e) {
+      // An account that never ran a session has no directory. Any other reason says nothing about its sessions.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        unread?.(`the running sessions of "${account.label}" could not be listed (${(e as Error).message}); they are missing`);
+      }
+      continue;
     }
     for (const name of names) {
       const m = name.match(/^(\d+)\.json$/);
       if (!m) continue;
-      const reg = readRegistrationFile(account, Number(m[1]));
+      const reg = readRegistrationFile(account, Number(m[1]), unread);
       if (reg) out.push(reg);
     }
   }
@@ -543,9 +565,9 @@ export const isInteractiveRegistration = (reg: { entrypoint: string }): boolean 
 export const liveRegistrations = (
   accounts: IdentityAccount[],
   processes: (pids: number[]) => Map<number, ProcessInfo> = readProcesses,
-  opts: { includeOneShots?: boolean } = {},
+  opts: { includeOneShots?: boolean; unread?: Unread } = {},
 ): Registration[] => {
-  const all = readAllRegistrations(accounts).filter(
+  const all = readAllRegistrations(accounts, opts.unread).filter(
     (r) => opts.includeOneShots || isInteractiveRegistration(r),
   );
   const procs = processes([...new Set(all.map((r) => r.pid))]);

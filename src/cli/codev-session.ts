@@ -1095,9 +1095,12 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
   // Which sessions are running, one-shots included: read once, on first need.
   let runningCache: Registration[] | null = null;
+  /** What could not be read of them: "none runs" must not stand there alone. */
+  const unread: string[] = [];
   const runningAll = (accounts: IdentityAccount[]): Registration[] =>
     (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses, {
       includeOneShots: true,
+      unread: (m) => unread.push(m),
     }));
   /** The running sessions a list shows: one-shots left out. */
   const running = (accounts: IdentityAccount[]): Registration[] =>
@@ -1271,6 +1274,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             (!onlyLive || s.live !== null) &&
             (!onlyNotLive || s.live === null),
         );
+        for (const m of unread) warn(`list: ${m}`);
         // Only the rows that will be printed pay for a title and an activity time.
         const rows = all.slice(0, limit);
         attachTitles(rows);
@@ -1421,6 +1425,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         if (processListingFailure()) {
           return fail(1, `waiting: could not list the running processes: ${processListingFailure()}`);
         }
+        for (const m of unread) partly(`waiting: ${m}`);
         const found: { s: CliSession; w: Waiting; background: boolean; attachId: string | null }[] = [];
         /** By account: two accounts can each have a job with one session id. */
         const seen = new Set<string>();
