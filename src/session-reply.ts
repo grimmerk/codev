@@ -252,13 +252,13 @@ export interface ReplyDeps {
   }) => Promise<string | null>;
   /** Whether the session's transcript shows the text, waiting `limitMs` for it at most (reply-arrival.ts). */
   arrival: (req: { sessionId: string; cwd: string; accountLabel?: string; sent: SentText; limitMs: number }) => Promise<Arrival>;
-  /** Resume a stopped session with `text` as its first prompt. */
+  /** Resume a stopped session with `text` as its first prompt. `note`: what to know about it, also in `message`. */
   resume: (req: {
     sessionId: string;
     project: string;
     accountLabel?: string;
     text: string;
-  }) => Promise<ReplyResult>;
+  }) => Promise<ReplyResult & { note?: string }>;
   sleep: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -1054,7 +1054,7 @@ const deliverNow = async (
       const came = await arrival(sent, RESUME_ARRIVAL_MS);
       if (came.kind === 'arrived') {
         leftovers.delete(leftoverKey);
-        return { ok: true, via: opened.via, message: 'Resumed with your message as its first prompt.' };
+        return { ok: true, via: opened.via, message: `Resumed with your message as its first prompt.${opened.note ? ` ${opened.note}` : ''}` };
       }
       return opened.ok
         ? {

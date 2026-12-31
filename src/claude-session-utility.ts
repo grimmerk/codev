@@ -3877,7 +3877,7 @@ const resumeWithPromptUnguarded = async (
   terminalApp: string,
   terminalMode: string,
   runInCodev?: (command: string) => Promise<boolean>,
-): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true; killed?: boolean }> => {
+): Promise<{ ok: boolean; via: string; message: string; note?: string; maybeDelivered?: true; killed?: boolean }> => {
   const via = `resume:${terminalApp}`;
   if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
     return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
@@ -3944,20 +3944,21 @@ const resumeWithPromptUnguarded = async (
   // In the answer too: the full conversation lies over the banner. And in the
   // banner: nobody reads the answer of a loop, or in a view that was closed.
   if (codexUnsure) sayCodexUnsure(projectPath);
-  const unsure = codexUnsure
-    ? ` ${codexUnsureMessage(path.basename(projectPath))}`
+  const note = codexUnsure
+    ? codexUnsureMessage(path.basename(projectPath))
     : '';
   return {
     ok: true,
     via,
-    message: `Resuming in ${terminalApp} with your message as its first prompt.${unsure}`,
+    message: `Resuming in ${terminalApp} with your message as its first prompt.${note && ` ${note}`}`,
+    ...(note ? { note } : {}),
   };
 };
 
 /** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */
 export const resumeSessionWithPrompt = async (
   ...args: Parameters<typeof resumeWithPromptUnguarded>
-): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true }> => {
+): Promise<{ ok: boolean; via: string; message: string; note?: string; maybeDelivered?: true }> => {
   const [sessionId] = args;
   if (!resumeGuard.claim(sessionId)) {
     return { ok: false, via: 'error', message: `${RESUME_OPENING_MESSAGE} Nothing was sent: send again when it runs.` };

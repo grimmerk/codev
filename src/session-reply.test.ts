@@ -1142,6 +1142,9 @@ describe('deliverReply', () => {
     // Pressed again after it did arrive: no second tab.
     expect(await deliverReply(resume, 'go on', { ...lost, arrival: arrives })).toMatchObject({ ok: true, via: 'arrived-before' });
     expect(lost.calls.filter((c) => c.startsWith('resume:'))).toHaveLength(1);
+    // What the resume has to say about the session stands beside "it arrived" too.
+    const noted = { ...stopped(arrives), resume: async () => ({ ok: true, via: 'resume:iterm2', message: 'x', note: 'Codex may use the wrong account.' }) };
+    expect((await deliverReply(resume, 'go on', noted)).message).toMatch(/^Resumed .*Codex may use the wrong account\.$/);
   });
 
   it('text left in the input box is named before the next reply is added to it', async () => {
