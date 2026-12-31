@@ -324,7 +324,7 @@ export const RexTerminal: FC<{
         .then((r) => {
           if (r.ok || viewRef.current !== view) return;
           stopTyping();
-          say(`Rex did not take it: ${'message' in r ? r.message : ''}`);
+          say('message' in r ? r.message : 'It was not sent.');
         })
         .catch(() => undefined);
     },

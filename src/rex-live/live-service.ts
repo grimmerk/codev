@@ -5,7 +5,7 @@
  * meant for the view before never reach the new one.
  */
 import type { RexPaneAddress } from '../terminals/rex';
-import { connectControl, RexControl, socketPathOf, streamPane } from './rex-connection';
+import { connectControl, RexCallError, RexControl, socketPathOf, streamPane } from './rex-connection';
 import { openPane, PaneInput, PaneMessage, PaneRef, PaneView } from './pane-view';
 import { listPanes, nameOfPane, PaneInfo } from './panes';
 
@@ -42,6 +42,8 @@ export interface LiveServiceDeps {
   send: (view: number, messages: LiveMessage[]) => void;
   /** After a change, when the pane is asked what it is now. */
   looksMs?: readonly number[];
+  /** How long Rex may take for an answer. */
+  timeoutMs?: number;
 }
 
 /** Several times: a session registers, or gets its name, seconds after its program began. */
@@ -194,7 +196,7 @@ export const createLiveService = (deps: LiveServiceDeps) => {
         },
         {
           connect: async (onEvent, onClose) => {
-            const control = await connectControl(path, { onEvent, onClose });
+            const control = await connectControl(path, { onEvent, onClose }, deps.timeoutMs);
             return { control, stream: (handlers) => streamPane(control, path, address, handlers) };
           },
           sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -225,16 +227,29 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       if (current?.id !== id || !current.view) return { ok: false, message: 'this terminal is not shown any more' };
       return current.front === front ? null : { ok: false, message: 'another program is in this pane now' };
     };
+    /** Rex hangs: a view that goes on would invite to type it once more. */
+    const end = (message: string): InputAnswer => {
+      if (current?.id === id) {
+        deps.send(id, [{ kind: 'ended', message }]);
+        close(id);
+      }
+      return { ok: false, message };
+    };
     const no = refused();
     if (no) return no;
     try {
       await current.askFront();
-      const late = refused();
-      if (late) return late;
+    } catch {
+      return refused() ?? end('Rex does not answer. Nothing was sent.');
+    }
+    const late = refused();
+    if (late) return late;
+    try {
       await current.view.type(input);
       return { ok: true };
     } catch (e) {
-      return { ok: false, message: reason(e) };
+      if (e instanceof RexCallError) return { ok: false, message: `Rex did not take it: ${reason(e)}` };
+      return end('Rex did not answer. What you typed last may still arrive: look before you type it again.');
     }
   };
 

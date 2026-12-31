@@ -18,7 +18,7 @@ const NONCE = 77n;
 const snapshot = Buffer.from([...Buffer.from('GHOSTSNP\x01\x00', 'latin1'), 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /** Two panes, `api tests` and `docs`, on a socket: enough of a Rex server for the service. */
-const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void>; looksMs?: number[] } = {}) => {
+const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void>; looksMs?: number[]; silent?: (method: string) => boolean; refuse?: (method: string) => boolean } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rexl-'));
   // A space, as in the real path under "Application Support".
   fs.mkdirSync(path.join(dir, 'a b'));
@@ -71,6 +71,11 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProce
             continue;
           }
           calls.push({ method: m.method, payload: m.payload });
+          if (opts.silent?.(m.method)) continue;
+          if (opts.refuse?.(m.method)) {
+            send(socket, { type: 'response', id: m.id, error: { code: 'conflict', message: 'the block is not a terminal' } });
+            continue;
+          }
           const payload = answer(m.method, m.payload);
           const late = m.method.endsWith('.process') ? opts.onProcess?.() : undefined;
           if (late) late.then(() => send(socket, { type: 'response', id: m.id, payload }));
@@ -126,6 +131,7 @@ const setup = async (opts: Parameters<typeof fakeRex>[0] = {}) => {
     paneOf: async (pid) => (pid === 501 ? at(1) : { message: 'Rex did not confirm which pane the session is in.' }),
     readClaudes: () => async (pids) => pids.map((p) => claude[p]).find(Boolean) ?? null,
     send: (view, messages) => (sent[view] ??= []).push(...messages),
+    timeoutMs: 80,
     looksMs: opts.looksMs ?? [5, 60],
   });
   stops.push(() => service.close(), rex.stop);
@@ -225,6 +231,35 @@ describe('the live view of a Rex pane', () => {
     for (const r of await Promise.all(keys)) expect(r).toEqual({ ok: false, message: expect.stringContaining('another program') });
     expect(typed(rex.calls)).toEqual([]);
     expect(sent[1].filter((m) => m.kind === 'is')).toMatchObject([{ session: null, front: 1 }]);
+  });
+
+  it('keys without an answer may still arrive: it says so and ends the view, so that nobody types them again there', async () => {
+    let hangs = false;
+    const { rex, service, sent } = await setup({ silent: (method) => hangs && method === 'client.action' });
+    await service.open(1, { pid: 501 });
+    hangs = true;
+    const answer = await service.type(1, 0, { kind: 'text', text: 'yes' });
+    expect(answer).toEqual({ ok: false, message: expect.stringContaining('may still arrive') });
+    expect(sent[1][sent[1].length - 1]).toEqual({ kind: 'ended', message: expect.stringContaining('may still arrive') });
+    await until(() => rex.open.control.size + rex.open.data.size === 0);
+    expect(await service.type(1, 0, { kind: 'text', text: 'yes' })).toMatchObject({ ok: false });
+  });
+
+  it('a Rex that hangs before the key was sent: it says that nothing was sent', async () => {
+    let hangs = false;
+    const { rex, service, sent } = await setup({ silent: () => hangs });
+    await service.open(1, { pid: 501 });
+    hangs = true;
+    expect(await service.type(1, 0, { kind: 'text', text: 'yes' })).toEqual({ ok: false, message: expect.stringMatching(/Nothing was sent/) });
+    expect(sent[1][sent[1].length - 1]).toEqual({ kind: 'ended', message: expect.stringMatching(/Nothing was sent/) });
+    expect(typed(rex.calls)).toEqual([]);
+  });
+
+  it('a refusal of Rex is one, and the view goes on', async () => {
+    const { service } = await setup({ refuse: (method) => method === 'client.action' });
+    await service.open(1, { pid: 501 });
+    expect(await service.type(1, 0, { kind: 'text', text: 'y' })).toEqual({ ok: false, message: 'Rex did not take it: the block is not a terminal' });
+    expect(await service.type(1, 0, { kind: 'paste', text: 'y' })).toEqual({ ok: true });
   });
 
   it('keys keep their order', async () => {
