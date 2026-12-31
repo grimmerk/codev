@@ -123,7 +123,8 @@ export interface ReplyResult {
    * `not-foreground` (the session's process does not have the terminal's
    * keyboard), `background` (a `claude --bg` session: no tab to type
    * into; attach it instead), `background-waiting` (a background session
-   * waiting for an answer: answer it first), `background-unconfirmed` (handed
+   * waiting for an answer: answer it first), `background-ended` (it
+   * ended in that moment, and nobody answers), `background-unconfirmed` (handed
    * to a background session, but its transcript did not show it in time),
    * `pasted-not-sent` (the text is in the prompt,
    * the Enter was not pressed), `not-seen` (Enter was pressed, and the
@@ -810,6 +811,14 @@ const sendBackground = async (
       ok: true,
       via: 'background-resume',
       message: `Sent to the background session — its transcript shows the message (${Math.max(1, Math.round(out.afterMs / 1000))} s).`,
+    };
+  }
+  if (out.kind === 'ended') {
+    // Sending it again is right here: it resumes the session in a tab.
+    return {
+      ok: false,
+      via: 'background-ended',
+      message: 'The background session ended just before your message reached it. The message stands in its transcript, but nobody works on it: send it again to resume the session with it.',
     };
   }
   if (out.kind === 'spawn-failed') {

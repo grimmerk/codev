@@ -16,6 +16,11 @@
  *   ② hang up the pty (close its master), which ends the viewer: `claude
  *     attach` ignores SIGTERM (measured), and a hang-up does not stop the
  *     session itself;
+ *     — unless no background process holds the session any more. Claude Code
+ *     ends one that nobody looks at, and when that falls into the start of
+ *     `claude --resume`, this IS the session, as an ordinary one: it writes
+ *     the record too, and the hang-up ends its turn (tried with 2.1.358).
+ *     That is reported as "ended", and not as sent;
  *   ③ report "sent" when ① saw the record within the time limit, else "not
  *     confirmed". Never retry: the text may have arrived anyway, and a
  *     second send would deliver it twice.
@@ -157,12 +162,16 @@ export interface HiddenSendDeps {
    * read up to (whole lines only); `{ text: '', end: offset }` when unreadable.
    */
   readFrom: (offset: number) => { text: string; end: number };
+  /** Does a background process hold this session now? */
+  isHeld: () => boolean;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
 }
 
 export type HiddenSendOutcome =
   | { kind: 'sent'; afterMs: number }
+  /** The session had ended: the text stands in its transcript, and nobody works on it. */
+  | { kind: 'ended' }
   | { kind: 'not-confirmed' }
   | { kind: 'spawn-failed'; message: string };
 
@@ -230,6 +239,7 @@ export const sendViaHiddenResume = async (
   };
   const start = deps.now();
   let sentAt: number | null = null;
+  let held = true;
   try {
     // Look, then stop if the viewer is gone or time is up, else wait. The
     // look comes first, so there is always one after the last wait (at the
@@ -238,6 +248,7 @@ export const sendViaHiddenResume = async (
     for (;;) {
       if (sawIt()) {
         sentAt = deps.now();
+        held = deps.isHeld();
         break;
       }
       const left = timeoutMs - (deps.now() - start);
@@ -259,5 +270,6 @@ export const sendViaHiddenResume = async (
       }
     }
   }
+  if (!held) return { kind: 'ended' };
   return sentAt !== null ? { kind: 'sent', afterMs: sentAt - start } : { kind: 'not-confirmed' };
 };

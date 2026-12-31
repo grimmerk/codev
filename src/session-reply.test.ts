@@ -528,6 +528,18 @@ describe('deliverReply to a background session with no viewer', () => {
     expect(r.message).toMatch(/no pty.*nothing was sent/);
   });
 
+  it('one that ended in that moment: said, and sending it again resumes it', async () => {
+    let procs = [proc({ background: true, tty: null })];
+    const deps = fakeDeps({ liveProcesses: async () => procs, sendToBackground: async () => ((procs = []), { kind: 'ended' }) });
+    const r = await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps);
+    expect(r).toMatchObject({ ok: false, via: 'background-ended', message: expect.stringMatching(/nobody works on it: send it again/) });
+    expect(r.maybeDelivered).toBeUndefined();
+    // Its words stand in the transcript, and are no reason not to send them.
+    const later = { ...deps, arrival: arrives };
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', later)).toMatchObject({ via: 'confirm-resume' });
+    expect(await deliverReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'go on', later)).toMatchObject({ ok: true, via: 'resume:iterm2' });
+  });
+
   it('without the route (no sendToBackground) the old refusal stands', async () => {
     const deps = fakeDeps({ liveProcesses: async () => [bg] });
     expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'background', pid: 39839 });

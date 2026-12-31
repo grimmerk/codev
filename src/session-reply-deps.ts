@@ -12,8 +12,11 @@ import * as os from 'os';
 
 import { getScannableAccounts } from './accounts';
 import { HiddenViewer, sendViaHiddenResume } from './background-reply';
+import { isBackgroundKind } from './background-session';
 import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
+import { pidAlive } from './cli/scheduled-send';
+import { readAllRegistrations } from './cli/session-self';
 import { readTurnEvidence } from './cli/session-transcript';
 import { patience } from './cli/patience';
 import { collectLiveSessions } from './live-sessions';
@@ -233,8 +236,11 @@ export const createReplyDeps = (opts: {
             return { text: '', end: offset };
           }
         },
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        now: () => Date.now(),
+        isHeld: () =>
+          readAllRegistrations(getScannableAccounts()).some(
+            (r) => r.sessionId === sessionId && isBackgroundKind(r.kind) && (!proc.accountLabel || r.accountLabel === proc.accountLabel) && pidAlive(r.pid),
+          ),
+        ...clock,
       },
       { line, cwd, text },
     );
@@ -243,5 +249,5 @@ export const createReplyDeps = (opts: {
     const { app, mode } = await opts.terminalSettings();
     return resumeSessionWithPrompt(sessionId, project, accountLabel, text, app, mode, opts.runInCodevPty);
   },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep: clock.sleep,
 });

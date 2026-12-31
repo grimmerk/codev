@@ -83,7 +83,8 @@ export const backgroundRoute =
         note: `delivered as the next turn of background session ${sessionId.slice(0, 8)} (its transcript showed it after ${Math.max(1, Math.round(out.afterMs / 1000))} s)`,
       };
     }
-    if (out.kind === 'spawn-failed') return null;
+    // Ended meanwhile: the socket finds nobody, and the message waits for the session.
+    if (out.kind === 'spawn-failed' || out.kind === 'ended') return null;
     return {
       ok: false,
       route: 'background-unconfirmed',

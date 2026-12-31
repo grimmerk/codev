@@ -342,7 +342,9 @@ enough, and what it did counts as well: another session in the tab (`/clear`) or
 takes `\` and Enter for a line break.
 
 The same rule holds for a resume (⑥; 45 s, since Claude Code starts first), for a background
-session (`src/background-reply.ts`, which always worked this way) and for messages that the
+session (`src/background-reply.ts`, which always worked this way, and also makes sure that a
+background process still holds the session: one that ended meanwhile has the message in its
+transcript too, and nobody to answer it, `background-ended`) and for messages that the
 app sends at a set time ([session-send-design.md](session-send-design.md) § 11). All reply
 boxes, **Reply to several**, the cards of decide mode and the phone page get it from the one
 `deliverReply`. `codev session send` in a terminal still says only that the message was
