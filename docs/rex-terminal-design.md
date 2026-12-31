@@ -89,6 +89,8 @@ Diagram 1: one pane, from Rex to the screen and back.
 
 **Keys are Rex's business.** `↩`, arrows, `⌃C` go as key events with Rex's names, and Rex writes what the program asked for: `⇧↩` is `ESC [13;2u` for a program with the Kitty keyboard protocol, `ESC [27;2;13~` for another. Text goes as text, from a text field at the cursor, so that input methods (Chinese, Japanese), dead keys and the emoji picker work.
 
+**The size of the letters.** xterm.js 6.0.0 keeps its scroll position in the row height of the size before, so that the first turn of the wheel would do nothing. When the letters got another size, the picture is drawn anew.
+
 **Width.** Rex counts an emoji as two columns, xterm.js by itself as one, which would move the rest of the line. `@xterm/addon-unicode11` (MIT, 40 KB) corrects that.
 
 ## 5. When keys are sent
@@ -122,6 +124,16 @@ Server 1.0.1, a server of its own for the tests, 2026-12-31, on a Mac with other
 | The owner leaves | CodeV does not become the owner; the size stays |
 | A viewer stops reading while a program writes 23 MB | The program is not slowed down |
 | 100,000 lines of history | Rex works out 7 MB as escape sequences in 63 ms; the end of it is read in 10 ms more |
+
+In the packaged app, its window hidden, with all processes of the app counted together:
+
+| What | Measured |
+| --- | --- |
+| From a key press to the change on the page | median 3 ms, slowest of 20: 4 ms |
+| From `⇧⌘O` to the picture | 0.45 to 0.76 s, nearly all of it the two CLI calls that confirm the session's pane |
+| An idle pane, 30 s | 0.7 to 1.2 % of a core; CodeV's own shell, idle: 1.0 to 1.1 % |
+| A spinner ten times a second | 10.9 % of a core; the same spinner in CodeV's own shell: 8.4 %. It is the drawing |
+| The picture against Rex's own text of the pane, line by line | The same: at the start, after typing, in and after a full-screen program, drawn anew in the middle of output, after a change of the size, after 40,000 lines at once, after the window was hidden; and for a real Claude Code |
 
 What happens to …
 
