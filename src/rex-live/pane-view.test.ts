@@ -8,8 +8,15 @@ const pane = { session: 'session:s', block: 'block:b' };
 const out = (s: string): StreamPiece => ({ kind: 'output', bytes: Buffer.from(s) });
 
 /** A pane whose program writes when the test says so; `format` answers with what was written up to then. */
-const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => boolean } = {}) => {
-  let screen = '';
+const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => boolean; screen?: string } = {}) => {
+  let screen = opts.screen ?? '';
+  let blob: Buffer = Buffer.alloc(0);
+  /** As much of `b` as Rex gives in one answer: it counts the text as JSON, where an ESC takes six bytes. */
+  const answerOf = (b: Buffer, max: number) => {
+    let n = 0;
+    for (let size = 2; n < b.length && size <= max; n++) size += b[n] < 32 ? 6 : 1;
+    return b.subarray(0, n);
+  };
   let formats = 0;
   const calls: [string, any][] = [];
   const messages: PaneMessage[] = [];
@@ -31,7 +38,14 @@ const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => b
       opts.duringFormat?.(++formats);
       if (opts.fails?.()) throw new Error('no answer');
       await new Promise((r) => setTimeout(r, 3));
-      return { content };
+      blob = Buffer.from(content);
+      const first = answerOf(blob, payload.args.max_bytes);
+      return { content: first.toString(), ...(first.length < blob.length ? { id: 7, total: blob.length } : {}) };
+    }
+    if (method.endsWith('.blob_read')) {
+      const { offset, max_bytes } = payload.args;
+      const part = answerOf(blob.subarray(offset), max_bytes);
+      return { id: 7, data: part.toString(), total: blob.length, eof: offset + part.length >= blob.length };
     }
     return {};
   });
@@ -154,6 +168,32 @@ describe('a pane', () => {
     broken = false;
     await vi.advanceTimersByTimeAsync(REPAINT_MS[1] * 2);
     expect(p.shown()).toBe(p.screen());
+  });
+
+  it('a long and colourful history, which Rex gives in many answers, is read to its end', async () => {
+    const line = (i: number) => `\x1b[3${i % 8}m\x1b[1m${i}\x1b[0m\x1b[4m-\x1b[0m\r\n`;
+    const p = await setup({ screen: `\x1b[?2004h${Array.from({ length: 40_000 }, (_, i) => line(i)).join('')}❯ the question` });
+    await vi.advanceTimersByTimeAsync(300);
+    await p.opening;
+    const text = p.shown();
+    expect(text.startsWith('\x1b[?2004h')).toBe(true);
+    expect(p.screen().endsWith(text.slice('\x1b[?2004h'.length))).toBe(true);
+    expect(text.length).toBeGreaterThan(250_000);
+  });
+
+  it('a picture that could not be taken anew says so, until one can', async () => {
+    let broken = false;
+    const p = await setup({ fails: () => broken });
+    await vi.advanceTimersByTimeAsync(100);
+    const view = await p.opening;
+    broken = true;
+    view.redraw();
+    await vi.advanceTimersByTimeAsync(50);
+    const old = () => p.messages.filter((m) => m.kind === 'old').map((m) => (m as { old: boolean }).old);
+    expect(old()).toEqual([true]);
+    broken = false;
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[1] * 2);
+    expect(old()).toEqual([true, false]);
   });
 
   it('after a long run of output the right picture is there soon after its end', async () => {

@@ -446,7 +446,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // A pane of Rex shown live in the Term tab (src/rex-live).
   rexLivePanes: () => ipcRenderer.invoke('rex-live-panes'),
   rexLiveOpen: (view: number, target: unknown) => ipcRenderer.invoke('rex-live-open', view, target),
-  rexLiveType: (view: number, input: unknown) => ipcRenderer.invoke('rex-live-type', view, input),
+  rexLiveType: (view: number, front: number, input: unknown) => ipcRenderer.invoke('rex-live-type', view, front, input),
   rexLiveRedraw: (view: number) => ipcRenderer.send('rex-live-redraw', view),
   rexLiveClose: (view: number) => ipcRenderer.send('rex-live-close', view),
   onRexLive: (callback: any) => ipcRenderer.on('rex-live', callback),

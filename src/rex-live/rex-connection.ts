@@ -30,7 +30,7 @@ export interface RexControl {
   close: () => void;
 }
 
-/** A refusal of the server, with its code. */
+/** A refusal of the server, with its code. Any other error of a call leaves open whether it was carried out. */
 export class RexCallError extends Error {
   constructor(
     message: string,
@@ -55,6 +55,7 @@ export const socketPathOf = (endpoint: string): string | null => {
 export const connectControl = async (
   socketPath: string,
   handlers: { onEvent?: (event: RexEvent) => void; onClose?: () => void } = {},
+  timeoutMs = TIMEOUT_MS,
 ): Promise<RexControl> => {
   const waiting = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   let n = 0;
@@ -115,7 +116,7 @@ export const connectControl = async (
         const timer = setTimeout(() => {
           waiting.delete(id);
           reject(new Error('Rex did not answer in time'));
-        }, TIMEOUT_MS);
+        }, timeoutMs);
         const done = <A>(f: (a: A) => void) => (a: A) => {
           clearTimeout(timer);
           f(a);

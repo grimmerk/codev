@@ -147,19 +147,23 @@ export type StreamPiece =
   | { kind: 'size'; cols: number; rows: number };
 
 const ESC = 0x1b;
-const REX_MARK = '\x1b_rex1;';
 /** A note of the server longer than this is none. */
 const MAX_NOTE = 1024 * 1024;
 
 /**
  * Takes Rex's own notes out of a terminal's output: `ESC _ rex1;<nonce>;<json> ESC \`,
  * at the exact place where they apply. A note can be cut anywhere by a message
- * boundary, so an unfinished one is held back until the rest comes.
+ * boundary, so an unfinished one is held back until the rest comes. Only what carries the nonce of this connection is
+ * held back: a program that prints the beginning of a note would otherwise stop the picture, and it would look live.
  */
 export class StreamSplitter {
   private held: Buffer = Buffer.alloc(0);
 
-  constructor(private readonly nonce: string) {}
+  private readonly mark: string;
+
+  constructor(nonce: string) {
+    this.mark = `\x1b_rex1;${nonce};`;
+  }
 
   feed(chunk: Buffer): StreamPiece[] {
     const out: StreamPiece[] = [];
@@ -172,9 +176,9 @@ export class StreamSplitter {
     for (;;) {
       const at = b.indexOf(ESC, from);
       if (at < 0) break;
-      const head = b.toString('latin1', at, at + REX_MARK.length);
-      if (head !== REX_MARK) {
-        if (at + head.length === b.length && REX_MARK.startsWith(head)) {
+      const head = b.toString('latin1', at, at + this.mark.length);
+      if (head !== this.mark) {
+        if (at + head.length === b.length && this.mark.startsWith(head)) {
           // Could still become one.
           text(b.subarray(0, at));
           this.held = Buffer.from(b.subarray(at) as unknown as Uint8Array);
@@ -183,7 +187,7 @@ export class StreamSplitter {
         from = at + 1;
         continue;
       }
-      const end = b.indexOf('\x1b\\', at + REX_MARK.length, 'latin1');
+      const end = b.indexOf('\x1b\\', at + this.mark.length, 'latin1');
       if (end < 0) {
         if (b.length - at > MAX_NOTE) {
           from = at + 1;
@@ -193,14 +197,9 @@ export class StreamSplitter {
         this.held = Buffer.from(b.subarray(at) as unknown as Uint8Array);
         return out;
       }
-      const note = this.read(b.toString('utf-8', at + REX_MARK.length, end));
-      if (!note) {
-        // Printed by a program: not ours to take out.
-        from = end + 2;
-        continue;
-      }
+      const note = this.read(b.toString('utf-8', at + this.mark.length, end));
       text(b.subarray(0, at));
-      if (note !== 'ignored') out.push(note);
+      if (note) out.push(note);
       b = b.subarray(end + 2);
       from = 0;
     }
@@ -208,16 +207,15 @@ export class StreamSplitter {
     return out;
   }
 
-  private read(body: string): StreamPiece | 'ignored' | null {
-    const cut = body.indexOf(';');
-    if (cut < 0 || body.slice(0, cut) !== this.nonce) return null;
+  /** Null for a note that says nothing CodeV needs. */
+  private read(json: string): StreamPiece | null {
     try {
-      const note = JSON.parse(body.slice(cut + 1));
+      const note = JSON.parse(json);
       return note?.type === 'resize' && isSize(note.cols) && isSize(note.rows)
         ? { kind: 'size', cols: note.cols, rows: note.rows }
-        : 'ignored';
+        : null;
     } catch {
-      return 'ignored';
+      return null;
     }
   }
 }
@@ -228,9 +226,9 @@ const isSize = (n: unknown): n is number => Number.isInteger(n) && (n as number)
 export const sizeOf = (v: any): { cols: number; rows: number } | null =>
   isSize(v?.columns) && isSize(v?.rows) ? { cols: v.columns, rows: v.rows } : null;
 
-/** Modes and the like in front of the text, as `format` writes them. */
+/** Modes and the like in front of the text, as `format` writes them; not colours (`m`), which are the first line's. */
 // eslint-disable-next-line no-control-regex
-const LEADING_SEQUENCES = /^(?:\x1b[[(][?>=<]?[\d;:]*[ -/]*[@-~])*/;
+const LEADING_SEQUENCES = /^(?:\x1b[[(][?>=<]?[\d;:]*[ -/]*[@-ln-~])*/;
 
 /**
  * A long history is read from its end: `tail` starts in the middle of a line.

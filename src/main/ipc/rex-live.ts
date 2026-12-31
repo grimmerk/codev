@@ -57,7 +57,7 @@ export const registerRexLiveIpc = (deps: RexLiveIpcDeps): void => {
         const r = registrations.find((x) => x.pid === pid);
         if (!r || !runs(pid)) continue;
         const title = (!r.nameDerived && r.name) || (await deps.titleOf(r.sessionId, r.cwd, r.accountLabel).catch(() => ''));
-        return { sessionId: r.sessionId, title: title || r.sessionId.slice(0, 8) };
+        return { sessionId: r.sessionId, title: title || r.sessionId.slice(0, 8), pid };
       }
       return null;
     };
@@ -84,10 +84,10 @@ export const registerRexLiveIpc = (deps: RexLiveIpcDeps): void => {
     }
     return service.open(view as number, target);
   });
-  ipcMain.handle('rex-live-type', (_event, view: unknown, what: unknown) => {
+  ipcMain.handle('rex-live-type', (_event, view: unknown, front: unknown, what: unknown) => {
     const input = inputFrom(what);
     if (!input) return { ok: false, message: 'that cannot be typed here' };
-    return service.type(view as number, input);
+    return service.type(view as number, front as number, input);
   });
   ipcMain.on('rex-live-redraw', (_event, view: number) => service.redraw(view));
   ipcMain.on('rex-live-close', (_event, view: number) => service.close(view));
