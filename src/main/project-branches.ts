@@ -60,9 +60,31 @@ export const branchByFiles = (dir: string): string | undefined => {
 };
 
 const lastBranch = new Map<string, string>();
+/** When git was last asked, for those that have to wait: the longest ago comes first. */
+const askedAt = new Map<string, number>();
 const asking = new Map<string, Promise<string>>();
+/** Whose git still runs, also after it was given up on: no second one beside it. */
+const alive = new Set<string>();
 let running = 0;
 const waiting: (() => void)[] = [];
+
+/** What git says, or null when it gave no answer in time; it need not have ended then. */
+const runGit = (dir: string, limitMs: number): Promise<string | null> =>
+  new Promise((resolve) => {
+    // A program that waits for a dead server does not end when it is told to.
+    const givenUp = setTimeout(() => resolve(null), limitMs + 500);
+    execFile(
+      'git',
+      ['-C', dir, 'branch', '--show-current'],
+      { encoding: 'utf-8', timeout: limitMs },
+      (e, out) => {
+        clearTimeout(givenUp);
+        alive.delete(dir);
+        resolve(answerOf(e, out));
+      },
+    );
+    alive.add(dir);
+  });
 
 /** `git -C <dir> branch --show-current`, '' when git says there is none; one at a time for a folder, a few in all. */
 export const askGitForBranch = (
@@ -76,16 +98,11 @@ export const askGitForBranch = (
       await new Promise<void>((go) => waiting.push(go));
     else running++;
     try {
-      if (Date.now() - begun > turnMs) return lastBranch.get(dir) ?? '';
-      const answer = await new Promise<string | null>((resolve) => {
-        execFile(
-          'git',
-          ['-C', dir, 'branch', '--show-current'],
-          { encoding: 'utf-8', timeout: limitMs },
-          (e, out) => resolve(answerOf(e, out)),
-        );
-      });
-      if (answer !== null) lastBranch.set(dir, answer.trim());
+      if (!alive.has(dir) && Date.now() - begun <= turnMs) {
+        askedAt.set(dir, Date.now());
+        const answer = await runGit(dir, limitMs);
+        if (answer !== null) lastBranch.set(dir, answer.trim());
+      }
       return lastBranch.get(dir) ?? '';
     } finally {
       // Its place goes to the next one that waits.
@@ -104,21 +121,24 @@ export const loadProjectBranches = async (
   paths: string[],
 ): Promise<Record<string, string>> => {
   const results: Record<string, string> = {};
-  const asked: Promise<void>[] = [];
+  const forGit: string[] = [];
   const keep = (dir: string, branch: string) => {
     if (branch && branch !== 'HEAD') results[dir] = branch;
   };
   for (const dir of paths) {
     try {
       const branch = branchByFiles(dir);
-      if (branch !== undefined) keep(dir, branch);
-      else asked.push(askGitForBranch(dir).then((b) => keep(dir, b)));
+      if (branch === undefined) forGit.push(dir);
+      else keep(dir, branch);
     } catch {
       // A folder that fails is left out, as before.
     }
     // The app has other things to do between two folders.
     await new Promise((next) => setImmediate(next));
   }
-  await Promise.all(asked);
+  forGit.sort((a, b) => (askedAt.get(a) ?? 0) - (askedAt.get(b) ?? 0));
+  await Promise.all(
+    forGit.map(async (dir) => keep(dir, await askGitForBranch(dir))),
+  );
   return results;
 };

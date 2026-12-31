@@ -72,6 +72,7 @@ const poseOfRow = (s: ListViewSession, f: PeopleFacts, now: number): PoseResult 
       dotGuessed: dot === 'idle' && entry?.status === 'working',
       // A program in the Term tab says `idle` when it starts, and `done` after a turn.
       dotWithoutTurn: entry?.scanned || entry?.state === 'idle',
+      processSince: reg?.startedAt,
       own: reg?.status ? { status: reg.status, at: reg.statusAt ?? 0, startedAt: reg.startedAt, readAt: f.registeredAt } : undefined,
       item: itemFor(f.items, s.sessionId, s.accountLabel),
       lookedAt: f.lookedAt,

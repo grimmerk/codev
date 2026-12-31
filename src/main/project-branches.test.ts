@@ -212,10 +212,39 @@ describe('loadProjectBranches', () => {
     });
   }, 60_000);
 
+  it('a git that does not end holds up nobody, and gets no second one beside it', async () => {
+    // Told to end, it does not listen, as one that waits for a dead server.
+    const starts = await withGit(
+      'if [[ $2 = /Volumes/dead/* ]]; then trap "" TERM; for i in {1..60}; do /bin/sleep 0.1; done; else echo trunk; fi',
+      async () => {
+        const dead = [1, 2, 3, 4].map((n) => `/Volumes/dead/${n}`);
+        const begun = Date.now();
+        // Long enough for each to have started: from then on it does not listen.
+        const first = dead.map((dir) => askGitForBranch(dir, 2000));
+        expect(await askGitForBranch('/Volumes/well/a', 20_000)).toBe('trunk');
+        expect(await Promise.all(first)).toEqual(['', '', '', '']);
+        // They run for six seconds and more, and nobody has waited for that.
+        expect(Date.now() - begun).toBeLessThan(5500);
+        expect(await askGitForBranch(dead[0], 2000)).toBe('');
+      },
+    );
+    expect(starts.filter((l) => l === 'start /Volumes/dead/1')).toHaveLength(1);
+  }, 60_000);
+
+  it('those that did not get their turn come first the next time', async () => {
+    const dirs = Array.from({ length: 6 }, (_, n) => `/Volumes/x/${n}`);
+    const starts = await withGit('/bin/sleep 0.3; echo trunk', async () => {
+      await Promise.all(dirs.slice(0, 5).map((dir) => askGitForBranch(dir)));
+      await loadProjectBranches(dirs);
+    });
+    // Four run beside each other, and it is one of them.
+    expect(starts.slice(5, 9)).toContain(`start ${dirs[5]}`);
+  }, 60_000);
+
   it('what has waited too long for its turn is not started any more', async () => {
     const dirs = Array.from({ length: 9 }, (_, n) => `/Volumes/gone/${n}`);
     const starts = await withGit('exec /bin/sleep 20', async () => {
-      const answers = dirs.map((dir) => askGitForBranch(dir, 300, 250));
+      const answers = dirs.map((dir) => askGitForBranch(dir, 1500, 1000));
       expect(await Promise.all(answers)).toEqual(dirs.map(() => ''));
     });
     // The first four; when they were given up, the others had waited enough.

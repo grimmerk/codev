@@ -39,6 +39,17 @@ describe('roomPeople', () => {
         registered: { a: reg('idle', 180) },
       }).is.pose;
     expect([at({}), at({ scanned: true })]).toEqual(['done', 'asleep']);
+    // VS Code: its registration says no status, but when the process started.
+    // One that crashed has left its entry to the one that resumes the session.
+    const vscode = (startedSecondsAgo: number) =>
+      one(row('a'), {
+        statuses: { a: 'idle' },
+        entries: { a: { status: 'idle', timestamp: sec(5) } },
+        registered: {
+          a: { name: '', startedAt: NOW - startedSecondsAgo * 1000 },
+        },
+      }).is.pose;
+    expect([vscode(3600), vscode(60)]).toEqual(['done', 'asleep']);
     // The program in the Term tab: ready for its first prompt, or done with a turn.
     expect([at({ state: 'idle' }), at({ state: 'done' })]).toEqual([
       'asleep',

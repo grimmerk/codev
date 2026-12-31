@@ -99,9 +99,9 @@ vi.mock('./terminal-detect', async (importOriginal) => {
 import {
   detectActiveSessions,
   getSessionIdentity,
-  hiddenResumeLine,
   invalidateSessionCache,
   launchNewClaudeSession,
+  lookUpSession,
   openSession,
   openSessionInCmux,
   openSessionInGhostty,
@@ -727,7 +727,7 @@ describe('a start whose Codex account is a guess', () => {
     ]);
     // After "Opening in …", which would take its place in the banner.
     expect(notices[notices.length - 1]).toMatch(/^Codex in this session may/);
-    // Beside the reply box: the conversation it was typed in lies over the banner.
+    // Beside the reply box as well: the conversation it was typed in lies over the banner.
     const sent = await resumeSessionWithPrompt(
       stopped(),
       project,
@@ -737,22 +737,19 @@ describe('a start whose Codex account is a guess', () => {
       'tab',
     );
     expect(sent.message).toMatch(/first prompt\. Codex in this session may/);
-    expect(said()).toBe(1);
+    expect(said()).toBe(2);
     launchNewClaudeSession(project, 'rex', 'tab', 'work');
     await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
-    expect(said()).toBe(2);
+    expect(said()).toBe(3);
     expect(await getSessionIdentity(id, project, 'work')).toMatchObject({
       codexUnsure: true,
     });
-    expect(said()).toBe(2);
+    expect(said()).toBe(3);
   });
 
-  it('a reply that a running background session takes does not wait for git', () => {
-    // It would have been asked after the last look for an open prompt.
+  it('a look at a session, for its title or its transcript, starts no git', () => {
     git('echo asked >> "${0%/*}/log"; exit 1');
-    const line = hiddenResumeLine(SID, project, 'work', 'go on');
-    expect(line).toContain(`--resume ${SID} 'go on'`);
-    expect(line).not.toContain('CODEX_HOME');
+    expect(lookUpSession(SID, project, 'work').sessionId).toBe(SID);
     expect(fs.existsSync(path.join(hoisted.home, 'bin', 'log'))).toBe(false);
   });
 

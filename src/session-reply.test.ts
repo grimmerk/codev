@@ -493,6 +493,35 @@ describe('deliverReply to a background session with no viewer', () => {
     expect(n).toBe(1);
   });
 
+  it('makes the command, which can take seconds, before that last look', async () => {
+    let status = 'idle';
+    const sent: unknown[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [bg],
+      statusOf: async () => ({
+        status: status as 'idle',
+        timestamp: 1_000_000,
+      }),
+      backgroundLine: async ({ text }) => {
+        status = 'needs-attention'; // a prompt opens while git thinks
+        return `claude --resume x '${text}'`;
+      },
+      sendToBackground: async (req) => {
+        sent.push(req.line);
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'background-waiting' });
+    expect(sent).toEqual([]);
+    deps.backgroundLine = async ({ text }) => `claude --resume x '${text}'`;
+    status = 'idle';
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: true,
+    });
+    expect(sent).toEqual(["claude --resume x 'hi'"]);
+  });
+
   it('looks again right before sending: a prompt that opened meanwhile stops it', async () => {
     let looks = 0;
     let n = 0;

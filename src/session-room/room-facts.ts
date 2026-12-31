@@ -34,6 +34,8 @@ export interface PoseFacts {
   dotWithoutTurn?: boolean;
   /** Claude Code's own word, since when, and when it was read. Absent where it is not kept (VS Code, Claude Desktop). */
   own?: { status: string; at: number; startedAt: number; readAt: number };
+  /** When its process started, where that is known. */
+  processSince?: number;
   /** What `codev session waiting` found for this session, and when that look began. */
   item?: WaitingItem;
   lookedAt: number;
@@ -74,9 +76,16 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   // "Waiting for you" folds what is older; a paw that stays up for a week is not seen any more.
   const old = at > 0 && now - at > OLD_MS;
 
-  // The hook's own word (or the program's) that a turn has ended, and when: 0 without one.
+  // The hook's own word (or the program's) that a turn has ended in this
+  // process, and when: 0 without one. A process that crashed leaves its entry
+  // to the one that resumes the session.
   const ended =
-    f.dot === 'idle' && !f.dotGuessed && !f.dotWithoutTurn ? f.dotAt : 0;
+    f.dot === 'idle' &&
+    !f.dotGuessed &&
+    !f.dotWithoutTurn &&
+    f.dotAt >= (f.processSince ?? f.own?.startedAt ?? 0)
+      ? f.dotAt
+      : 0;
   const afterTurn = (end: number): PoseResult =>
     now - end < DONE_MS
       ? { pose: 'done', words: `its turn ended ${span(now - end)} ago`, since }
@@ -119,7 +128,7 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
         ? Math.min(own.at, f.dotAt)
         : own.at;
     // `idle` from its first seconds, and no turn has ended in it since.
-    if (own.at - own.startedAt <= STARTING_MS && ended < own.startedAt)
+    if (own.at - own.startedAt <= STARTING_MS && !ended)
       return {
         pose: 'asleep',
         words: `idle for ${span(now - idleSince)}`,

@@ -77,8 +77,8 @@ describe('answers that come in another order than they were asked for', () => {
       return shown && [shown.props.x, shown.props.items[1].preview];
     };
     /** Something the person does, anywhere in the window. */
-    const does = (type: string, target: unknown = window) => {
-      const e = new Event(type);
+    const does = (type: string, target: unknown = window, more = {}) => {
+      const e = Object.assign(new Event(type), more);
       Object.defineProperty(e, 'target', { value: target });
       events.dispatchEvent(e);
     };
@@ -137,18 +137,23 @@ describe('answers that come in another order than they were asked for', () => {
   it('no menu comes late: not after a key, a press, or when the window was left', async () => {
     const { h, answers, menu, does } = await setup();
     const click = { preventDefault: vi.fn(), clientX: 1, clientY: 1 };
-    for (const [type, on, shown] of [
-      ['keydown', {}, false],
-      ['pointerdown', {}, false],
-      ['blur', window, false],
-      ['blur', {}, true], // the focus went from one field to another
+    for (const [type, on, more, shown] of [
+      ['keydown', {}, { key: 'o' }, false],
+      ['pointerdown', {}, {}, false],
+      ['blur', window, {}, false],
+      ['blur', {}, {}, true], // the focus went from one field to another
+      ['keydown', {}, { key: 'Meta' }, true],
+      ['keydown', {}, { key: 'ArrowRight', repeat: true }, true], // still held
     ] as const) {
       await h.run(() => {
         h.current.openMenu(click, target('a'));
       });
-      does(type, on);
+      does(type, on, more);
       await h.run(() => answers.a());
-      expect(!!menu(), type).toBe(shown);
+      expect(!!menu(), `${type} ${JSON.stringify(more)}`).toBe(shown);
+      // Close it for the next one.
+      const item = shown && (h.current.layer as any).props.children[0];
+      if (item) await h.run(() => item.props.onClose());
     }
   });
 

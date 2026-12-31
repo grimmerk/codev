@@ -42,7 +42,14 @@ export interface BackgroundRouteDeps {
     sessionId: string;
     proc: LiveSession;
     text: string;
+    line?: string | null;
   }) => Promise<HiddenSendOutcome>;
+  /** As in `ReplyDeps`: made before the last look at the session. */
+  backgroundLine?: (req: {
+    sessionId: string;
+    proc: LiveSession;
+    text: string;
+  }) => Promise<string | null>;
 }
 
 /**
@@ -69,13 +76,11 @@ export const backgroundRoute =
     }
     const bg = procs.find((p) => p.background && !p.viewer);
     if (!bg) return null;
+    const request = { sessionId, proc: bg, text: content };
+    const line = await deps.backgroundLine?.(request);
     const st = await deps.statusOf(sessionId).catch((): undefined => undefined);
     if (st?.status === 'needs-attention') return null;
-    const out = await deps.sendToBackground({
-      sessionId,
-      proc: bg,
-      text: content,
-    });
+    const out = await deps.sendToBackground({ ...request, line });
     if (out.kind === 'sent') {
       return {
         ok: true,

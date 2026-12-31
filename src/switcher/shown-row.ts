@@ -35,17 +35,25 @@ export const onShownRow = (
 
 /**
  * "Reply here" without the side panel: the box under the session's row. With
- * no row for it to stand under, its conversation, which has a box as well.
+ * no row for it to stand under, its conversation, which has a box as well;
+ * but not when another account has a session with this id (`all` knows it):
+ * the conversation goes by the id first, and could be that one's.
  */
 export const replyWhereShown = (
   rows: readonly ListViewSession[],
+  all: readonly ListViewSession[],
   target: IdentityTarget,
   open: {
     underRow: (target: IdentityTarget) => void;
     conversation: (target: IdentityTarget) => void;
+    notHere: () => void;
   },
 ): void => {
   const shown = onShownRow(rows, target);
   if (shown) open.underRow(shown);
+  else if (
+    all.some((s) => s.sessionId === target.sessionId && !isRowOf(s, target))
+  )
+    open.notHere();
   else open.conversation(target);
 };

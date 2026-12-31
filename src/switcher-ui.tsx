@@ -1076,10 +1076,15 @@ function SwitcherApp() {
   // `r` and "Reply here": the panel's reply box when it is there, so one
   // session never has two boxes for the same draft.
   const replyHere = (target: IdentityTarget) => {
+    const notHere = () =>
+      flashBanner(
+        'That session is not in the list now — clear the search or the scope to reply to it',
+      );
     if (!sessionPanel.visible) {
-      replyWhereShown(displayedSessions, target, {
+      replyWhereShown(displayedSessions, allSessions, target, {
         underRow: setQuickReply,
         conversation: (t) => identityUi.runAction('conversation', t),
+        notHere,
       });
       return;
     }
@@ -1089,7 +1094,7 @@ function SwitcherApp() {
       setSelectedSessionIndex(index);
     } else if (!isRowOf(sessionPanel.row, target)) {
       // The box on screen is another session's.
-      flashBanner('That session is not in the list now — clear the search or the scope to reply to it');
+      notHere();
       return;
     }
     sessionPanel.requestReply();

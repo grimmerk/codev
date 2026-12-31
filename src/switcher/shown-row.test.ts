@@ -33,7 +33,11 @@ describe('the row that a menu on an animal means', () => {
       for (const animal of animals) {
         const underRow = vi.fn();
         const conversation = vi.fn();
-        replyWhereShown(rows, target(animal), { underRow, conversation });
+        replyWhereShown(rows, rows, target(animal), {
+          underRow,
+          conversation,
+          notHere: vi.fn(),
+        });
         expect(underRow.mock.calls).toEqual([
           [{ ...target(animal), rowKey: target(rows[1]).rowKey }],
         ]);
@@ -61,8 +65,16 @@ describe('the row that a menu on an animal means', () => {
     const underRow = vi.fn();
     const conversation = vi.fn();
     const t = target(row('x'));
-    replyWhereShown([row('a'), row('b')], t, { underRow, conversation });
+    const notHere = vi.fn();
+    const rows = [row('a'), row('b')];
+    const open = { underRow, conversation, notHere };
+    replyWhereShown(rows, [...rows, row('x')], t, open);
     expect(conversation.mock.calls).toEqual([[t]]);
+    // The conversation goes by the id first, and another account has one with it.
+    const theirs = row('x', { accountLabel: 'work' });
+    replyWhereShown(rows, [...rows, theirs], t, open);
+    expect(notHere).toHaveBeenCalledTimes(1);
+    expect(conversation).toHaveBeenCalledTimes(1);
     expect(underRow).not.toHaveBeenCalled();
   });
 });

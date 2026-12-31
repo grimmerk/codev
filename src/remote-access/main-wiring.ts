@@ -2,14 +2,14 @@
  * Main-process glue for remote access: fills the server's data providers
  * with the same producers the Sessions tab's IPC handlers call
  * (`readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment`,
- * `collectLiveSessions`, `readAllStatuses`, `getSessionIdentity`), and
+ * `collectLiveSessions`, `readAllStatuses`, `lookUpSession`), and
  * registers the Settings IPC. Kept out of main.ts so main.ts gains two lines.
  */
 import { ipcMain } from 'electron';
 import settings from 'electron-settings';
 
 import {
-  getSessionIdentity,
+  lookUpSession,
   loadSessionEnrichment,
   locateSessionTranscript,
   readClaudeSessions,
@@ -150,7 +150,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   const { known, proc, report } = await locate(id);
   const project = known?.project ?? proc?.cwd ?? '';
   if (!project) return null;
-  const identity = await getSessionIdentity(
+  const identity = lookUpSession(
     id,
     project,
     known?.accountLabel ?? proc?.accountLabel,

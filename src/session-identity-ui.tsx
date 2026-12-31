@@ -727,7 +727,11 @@ export const useSessionIdentityUi = (opts: {
   useEffect(() => {
     const goneOn = (e: Event) => {
       // On the way down `blur` is heard of every element, too.
-      if (e.type !== 'blur' || e.target === window) askedRef.current.view++;
+      if (e.type === 'blur' && e.target !== window) return;
+      // A key still held from the one that asked, or a modifier alone.
+      const { repeat, key } = e as KeyboardEvent;
+      if (repeat || /^(Meta|Control|Alt|Shift)$/.test(key)) return;
+      askedRef.current.view++;
     };
     const events = ['keydown', 'pointerdown', 'blur'];
     events.forEach((e) => window.addEventListener(e, goneOn, true));

@@ -226,7 +226,18 @@ export interface ReplyDeps {
    * through a hidden `claude --resume` (background-reply.ts). Absent → such a
    * session is refused with `background`, as before.
    */
-  sendToBackground?: (req: { sessionId: string; proc: LiveSession; text: string }) => Promise<HiddenSendOutcome>;
+  sendToBackground?: (req: {
+    sessionId: string;
+    proc: LiveSession;
+    text: string;
+    line?: string | null;
+  }) => Promise<HiddenSendOutcome>;
+  /** The command for it. It can take seconds, so it is made before the last look at the session. */
+  backgroundLine?: (req: {
+    sessionId: string;
+    proc: LiveSession;
+    text: string;
+  }) => Promise<string | null>;
   /** Resume a stopped session with `text` as its first prompt. */
   resume: (req: {
     sessionId: string;
@@ -780,6 +791,8 @@ const sendBackground = async (
 ): Promise<ReplyResult> => {
   const proc = procs.find((p) => p.pid === pid);
   if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
+  const request = { sessionId: target.sessionId, proc, text: body };
+  const line = await deps.backgroundLine?.(request);
   const now = await readState();
   if (now.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
   if (now.status === 'needs-attention') {
@@ -790,7 +803,7 @@ const sendBackground = async (
     return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
   }
   onHandOver();
-  const out = await deps.sendToBackground({ sessionId: target.sessionId, proc, text: body });
+  const out = await deps.sendToBackground({ ...request, line });
   if (out.kind === 'sent') {
     return {
       ok: true,

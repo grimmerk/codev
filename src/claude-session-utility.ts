@@ -3320,6 +3320,41 @@ export const archivedRestoreError = (
   return result.message;
 };
 
+const resolveIdentity = (
+  sessionId: string,
+  project: string,
+  accountLabel: string | undefined,
+  fallbackTitle: string | undefined,
+  resumeCommand: string,
+): SessionIdentity =>
+  resolveSessionIdentity({
+    sessionId,
+    project,
+    account: resumeAccountFor(sessionId, accountLabel).account,
+    accountLabel,
+    accountDirs: transcriptSearchDirs(sessionId, accountLabel),
+    transcriptIndex: sharedTranscriptIndex(),
+    // Read back from the end of the file, so this stays in the low
+    // milliseconds for any session that was ever renamed.
+    title: readTranscriptTitle,
+    fallbackTitle,
+    resumeCommand,
+    anchorDir: getAnchorDir(),
+  });
+
+/**
+ * A session's title, account, reference and transcript, for whoever needs no
+ * resume command: that one takes a git with a rule for repository owners
+ * (`askCodexHomeForLaunch`), which would be waited for in vain here.
+ */
+export const lookUpSession = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+  fallbackTitle?: string,
+): Omit<SessionIdentity, 'resumeCommand'> =>
+  resolveIdentity(sessionId, project, accountLabel, fallbackTitle, '');
+
 /**
  * Everything that names one session — title, id, account, project path,
  * transcript path, resume command — for the Sessions tab's copy menu and
@@ -3331,23 +3366,20 @@ export const getSessionIdentity = async (
   accountLabel?: string,
   fallbackTitle?: string,
 ): Promise<SessionIdentity> => {
-  const { account } = resumeAccountFor(sessionId, accountLabel);
   const resume = await buildResumeCommand(sessionId, accountLabel, project);
-  const identity = resolveSessionIdentity({
+  const identity = resolveIdentity(
     sessionId,
     project,
-    account,
     accountLabel,
-    accountDirs: transcriptSearchDirs(sessionId, accountLabel),
-    transcriptIndex: sharedTranscriptIndex(),
-    // Read back from the end of the file, so this stays in the low
-    // milliseconds for any session that was ever renamed.
-    title: readTranscriptTitle,
     fallbackTitle,
-    resumeCommand: resume.command,
-    anchorDir: getAnchorDir(),
-  });
-  const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
+    resume.command,
+  );
+  const branchedFrom = branchedFromOf(
+    sessionId,
+    project,
+    identity.transcriptPath,
+    accountLabel,
+  );
   return {
     ...identity,
     ...(branchedFrom && { branchedFrom }),
@@ -3952,26 +3984,22 @@ const openSessionInDriven = async (
  * The command line that hands `prompt` to a running background session as
  * its next turn: `cd <project> && <account's claude --resume <id>> '<prompt>'`
  * (background-reply.ts runs it in a hidden pty). Null when the directory
- * cannot be put on a command line safely.
+ * cannot be put on a command line safely. It can take seconds (git), so it
+ * is asked for before the last look at the session, not after it.
  */
-export const hiddenResumeLine = (
+export const hiddenResumeLine = async (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
   prompt: string,
-): string | null => {
+): Promise<string | null> => {
   if (!projectPath || !isSafeLaunchPath(projectPath) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
   // A prompt starting with `-` would be read as an option (as below).
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  // Git is not asked for a Codex account: the session's own process takes the
-  // prompt and has its account, and a prompt could open while git thinks.
-  const { configDirEnv, account } = resumeAccountFor(sessionId, label);
-  const command = formatResumeCommand(
-    sessionId,
-    configDirEnv,
-    memoryArgFor(account, projectPath),
-  );
+  // The session's own process takes the prompt and has its Codex account; the
+  // one here counts only if that process ends in this very moment.
+  const { command } = await buildResumeCommand(sessionId, label, projectPath);
   return `${cdAndResume(projectPath, command)} ${shellQuote(arg)}`;
 };
 
@@ -4061,7 +4089,9 @@ const resumeWithPromptUnguarded = async (
     if (!killed) cleanup();
     return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed, ...(killed ? { maybeDelivered: true as const } : {}) };
   }
-  // In the answer, and not in the banner: the full conversation lies over that.
+  // In the answer too: the full conversation lies over the banner. And in the
+  // banner: nobody reads the answer of a loop, or in a view that was closed.
+  if (codexUnsure) sayCodexUnsure(projectPath);
   const unsure = codexUnsure
     ? ` ${codexUnsureMessage(path.basename(projectPath))}`
     : '';
