@@ -152,7 +152,7 @@ import { pausedFile } from './cli/session-pause-run';
 import { watchStoreFile } from './atomic-json-store';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
-import { createReplyDeps } from './session-reply-deps';
+import { createReplyDeps, messageArrived } from './session-reply-deps';
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
@@ -1613,6 +1613,7 @@ const trayToggleEvtHandler = async () => {
         return deliverScheduledWith(e, {
           ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account, codexReply),
           ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
+          arrived: messageArrived,
         });
       },
     });

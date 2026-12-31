@@ -308,6 +308,13 @@ describe('the store', () => {
     }
   });
 
+  it('what may have arrived is recorded as unknown, not as failed', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const rec = await deliverClaimed(dir, claim(dir, e.id) as ScheduledSend, async () => ({ ok: false, unsure: true, detail: 'x' }));
+    expect(rec.outcome).toBe('unknown');
+  });
+
   it('findById takes a unique prefix', () => {
     const list = [
       entry({ id: 'abcd1111-0000-4000-8000-000000000001' }),

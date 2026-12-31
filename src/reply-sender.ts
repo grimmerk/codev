@@ -66,11 +66,11 @@ export const wentAlongNote = (extra: string, max = 160): string => {
  * For a banner, when a reply did not go out and its box is closed, so that
  * nobody can see the answer there. Null: it went out. Pure.
  */
-export const refusedAwayNote = (title: string | undefined, result: Pick<ReplyResult, 'ok' | 'via' | 'message'> | null): string | null => {
+export const refusedAwayNote = (title: string | undefined, result: Pick<ReplyResult, 'ok' | 'via' | 'message' | 'maybeDelivered'> | null): string | null => {
   if (result?.ok) return null;
   const said = (result?.message ?? 'The request failed').trim().replace(/[.…]?$/, '.');
   // After a failure on the way it may be there already: "not sent" would make somebody send it twice.
-  const unsure = !result || result.via === 'background-unconfirmed' || result.via === 'error';
+  const unsure = !result || !!result.maybeDelivered || result.via === 'error';
   return `${unsure ? 'Your reply to' : 'Not sent to'} “${title || 'the session'}”: ${said} Your text is still in its reply box.`;
 };
 

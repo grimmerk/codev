@@ -2263,12 +2263,14 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     const route = pick(out, 'route');
     return { ok: true, detail: `${route}: ${pick(out, 'note')}` };
   }
-  // The closed session a refused send names in its error.
+  // The closed session a refused send names in its error, and whether it may have arrived.
   let notRunning = '';
+  let unsure = false;
   for (const l of err) {
     try {
-      const { notRunning: id } = JSON.parse(l) as { notRunning?: unknown };
-      if (typeof id === 'string') notRunning = id;
+      const said = JSON.parse(l) as { notRunning?: unknown; unsure?: unknown };
+      if (typeof said.notRunning === 'string') notRunning = said.notRunning;
+      if (said.unsure === true) unsure = true;
     } catch {
       // not JSON
     }
@@ -2277,6 +2279,7 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     ok: false,
     detail: pick(err, 'error') || `send exited with ${code}`,
     ...(notRunning ? { notRunning } : {}),
+    ...(unsure ? { unsure } : {}),
   };
 };
 

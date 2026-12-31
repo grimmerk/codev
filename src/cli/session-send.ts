@@ -616,6 +616,11 @@ export interface SendDeps {
    * such a session (or not now): the peer socket is used.
    */
   viaBackground?: (sessionId: string, content: string) => Promise<{ route: string; note: string; ok: boolean } | null>;
+  /**
+   * The app only: whether the session's transcript shows the message
+   * (reply-arrival.ts). Absent: "written to its inbox" is all that is said.
+   */
+  arrived?: (sessionId: string, messageId: string, sentAt: number) => Promise<{ kind: string; why?: string }>;
 }
 
 /** How the app's runner calls runSendCli for a scheduled message. */
@@ -1015,10 +1020,11 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
         return fail(1, `send: ${(e as Error).message}`);
       }
       if (bg) {
-        if (!bg.ok) return fail(1, `send: ${bg.note}`, { route: bg.route });
+        if (!bg.ok) return fail(1, `send: ${bg.note}`, { route: bg.route, unsure: true });
         return done(bg.route, toClaude, bg.note);
       }
     }
+    const sentAt = Date.now();
     try {
       await deps.writePeer(socketPath, claudePeerLine(content, sender, messageId));
     } catch (e) {
@@ -1027,7 +1033,15 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`,
         gone && target.kind === 'claude' ? { notRunning: sessionId } : {});
     }
+    const came = sessionId ? await deps.arrived?.(sessionId, messageId, sentAt) : undefined;
+    if (came && came.kind !== 'arrived') {
+      return fail(1, `send: written to the inbox of Claude session "${label}", but ` +
+        (came.kind === 'not-seen'
+          ? 'its transcript does not show the message (a session in a bypass mode holds it for its user)'
+          : `whether it arrived cannot be told: ${came.why}`) + '; not sent again', { unsure: true });
+    }
     return done('claude-peer', toClaude,
+      came ? `Claude session "${label}" has it: its transcript shows the message` :
       unverified
         ? `written to the socket ${socketPath}; which session listens there was not checked (the process list could not be read)`
         : `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);

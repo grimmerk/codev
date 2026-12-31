@@ -132,10 +132,10 @@ export const useMultiReply = (api: MultiReplyApi) => {
       },
       () => stop.current,
     );
-    if (results.some((r) => r.kind === 'sent' || r.kind === 'resuming')) countUse('reply.several');
+    if (results.some((r) => r.kind === 'sent')) countUse('reply.several');
     setReceivers(leftAfter(receivers, results));
     // Everybody has it. In every other case it may be needed again.
-    if (results.some((r) => r.kind === 'unsure' || r.kind === 'resuming')) unsettled.current = true;
+    if (results.some((r) => r.kind === 'unsure')) unsettled.current = true;
     if (!unsettled.current && results.length === receivers.length && results.every((r) => r.kind === 'sent')) {
       setTextState('');
       writtenText.sent(MULTI_REPLY_BOX, '');

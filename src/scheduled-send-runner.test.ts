@@ -226,6 +226,9 @@ describe('deliverScheduledWith', () => {
     expect((await deliverScheduledWith(e({ target: 'claude:gone' }), base([]))).notRunning).toBeUndefined();
     const unsure = base([], { viaBackground: async () => ({ ok: false, route: 'background-unconfirmed', note: 'x' }) });
     expect((await deliverScheduledWith(e(), unsure)).notRunning).toBeUndefined();
+    expect(await deliverScheduledWith(e(), unsure)).toMatchObject({ ok: false, unsure: true });
+    expect(await deliverScheduledWith(e(), base([], { arrived: async () => ({ kind: 'not-seen' }) }))).toMatchObject({ ok: false, unsure: true });
+    expect(await deliverScheduledWith(e(), base([], { arrived: async () => ({ kind: 'arrived' }) }))).toMatchObject({ ok: true });
   });
 
   it('a target that is not running fails with the reason', async () => {

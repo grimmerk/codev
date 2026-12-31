@@ -584,21 +584,11 @@ interface IElectronAPI {
     after: number,
     maxGap?: number,
   ) => Promise<import('./cli/transcript-pages').TranscriptTail | null>;
-  /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
+  /** Type a reply into the session's terminal, or resume it with the reply; `ok` when its transcript shows it (session-reply.ts). */
   deliverReply: (
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
-  /**
-   * Text that was waiting in the session's input box and went out with the
-   * reply sent at `sentAt`; '' when there was none, null when the message was
-   * not seen in time (reply-went-along.ts).
-   */
-  replyWentAlong: (
-    target: import('./session-reply').ReplyTarget,
-    text: string,
-    sentAt: number,
-  ) => Promise<string | null>;
   /** What `deliverReply` would answer now; nothing is typed, sent or started. */
   previewReply: (
     target: import('./session-reply').ReplyTarget,

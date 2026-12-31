@@ -919,4 +919,18 @@ describe('runSendCli overrides (the scheduled delivery)', () => {
     expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], unconf)).toBe(1);
     expect(w.peer).toHaveLength(1);
   });
+
+  it('arrived: sent is what the transcript shows; else it says so, once written, and is not "failed"', async () => {
+    const w = world({});
+    const asked: unknown[] = [];
+    const ask = async (came: { kind: string; why?: string }) => {
+      const d = fakeDeps(w, { liveRegistrations: () => [reg], arrived: async (...a) => (asked.push(a.slice(0, 2)), came) });
+      return { code: await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d), said: JSON.parse([...d.outLines, ...d.errLines][0]) };
+    };
+    expect(await ask({ kind: 'arrived' })).toMatchObject({ code: 0, said: { note: expect.stringMatching(/its transcript shows/) } });
+    expect(asked[0]).toEqual([reg.sessionId, JSON.parse(w.peer[0].line).msg_id]);
+    expect(await ask({ kind: 'not-seen' })).toMatchObject({ code: 1, said: { unsure: true, error: expect.stringMatching(/does not show.*not sent again/) } });
+    expect(await ask({ kind: 'cannot-tell', why: 'no transcript' })).toMatchObject({ code: 1, said: { unsure: true, error: expect.stringMatching(/cannot be told: no transcript/) } });
+    expect(w.peer).toHaveLength(3);
+  });
 });
