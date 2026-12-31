@@ -237,6 +237,8 @@ const sameSession = (a: PausedRecord, b: Pick<PausedRecord, 'sessionPid' | 'sess
 export interface PausedLook extends PausedRecord {
   /** So many of the processes were told to stop and are not stopped yet: the system lets them only once they are back from it. */
   stopping: number;
+  /** Jobs that wait in `codev queue` while one of the processes keeps a turn there; null when none has one. */
+  queueWaits: number | null;
   /** The id that the session's process has now; null when that process has ended, whoever has its number. */
   sessionNow: string | null;
 }
@@ -311,6 +313,10 @@ export const programs = (n: number): string => `${n} program${n === 1 ? '' : 's'
 
 /** For those told to stop that are not stopped yet: a program at work in the system stops when it is back from there. */
 export const stoppingText = (n: number): string => `${programs(n)} will stop as soon as the system lets ${n === 1 ? 'it' : 'them'}`;
+
+/** For a pause that holds up `codev queue`. */
+export const queueWaitsText = (n: number): string =>
+  `it keeps its turn in codev queue, where ${n ? `${n} job${n === 1 ? ' waits' : 's wait'} meanwhile` : 'every other job has to wait meanwhile'}`;
 
 /** When `ps` did not say which session some processes name. */
 export const INCOMPLETE = 'which session some programs belong to could not be found out';

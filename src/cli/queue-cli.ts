@@ -25,8 +25,10 @@ import {
   slotsInUse,
   Ticket,
 } from './queue';
+import { continueWith, pauseOf, readPaused } from './queue-paused';
 import { mostTogether } from './queue-room';
 import { endLike, runInTurn, RunOptions } from './queue-run';
+import type { PausedRecord } from './session-pause';
 import { SHELL } from './shell-line';
 import { shellQuote } from './shell-quote';
 import { formatDuration } from './turn-lines';
@@ -243,8 +245,16 @@ export const waitsFor = (
   return `waits for a place, at most ${Math.min(t.slots, ...used)} together`;
 };
 
-/** The JSON of `codev queue`. Pure. */
-export const queueJson = (s: QueueState, now: number) => {
+/** The JSON of `codev queue`; `paused`: what CodeV has paused. Pure. */
+export const queueJson = (
+  s: QueueState,
+  now: number,
+  paused: readonly PausedRecord[] = [],
+) => {
+  const pauseText = (t: Ticket) => {
+    const p = pauseOf(t, paused);
+    return p ? { ...p, continueWith: continueWith(p) } : null;
+  };
   const about = (t: Ticket) => ({
     name: t.name,
     class: t.class,
@@ -269,6 +279,8 @@ export const queueJson = (s: QueueState, now: number) => {
       commandPid: t.commandPid ?? null,
       /** Its `codev queue run` was killed; the command still runs, and still has its place. */
       orphan: Boolean(t.orphan),
+      /** Paused by `codev session pause` or in the app: it keeps its turn, and goes on with this command. */
+      paused: pauseText(t),
     })),
     /** Jobs that run, and about which the disk had no room for a word. */
     runningUnknown: s.unknown,
@@ -318,7 +330,11 @@ const table = (rows: readonly string[][]): string[] => {
 };
 
 /** `codev queue --pretty`. Pure. */
-export const queueText = (s: QueueState, now: number): string => {
+export const queueText = (
+  s: QueueState,
+  now: number,
+  paused: readonly PausedRecord[] = [],
+): string => {
   const about = (t: Ticket) => [t.name, t.program, t.class];
   const blocks: string[][] = [];
   if (s.holds.length)
@@ -331,7 +347,13 @@ export const queueText = (s: QueueState, now: number): string => {
   if (s.running.length || s.unknown) {
     const rows = s.running.map((t) => {
       const ran = now - t.runsSince;
+      const p = pauseOf(t, paused);
       const notes = [
+        ...(p
+          ? [
+              `PAUSED for ${formatDuration(now - p.since)}, keeps its turn, goes on with: ${continueWith(p)}`,
+            ]
+          : []),
         ...(t.maxMs && ran > t.maxMs
           ? [`OVER its --max of ${formatDuration(t.maxMs)}`]
           : []),
@@ -506,10 +528,11 @@ export const runQueueCli = (
       if ('error' in p) return wrong(p.error);
       if (p.rest.length) return wrong(`unexpected "${p.rest[0]}"`);
       const state = readQueue(dir, at.now);
+      const paused = readPaused(at.env);
       io.out(
         p.values['--pretty']
-          ? queueText(state, at.now)
-          : JSON.stringify(queueJson(state, at.now), null, 2),
+          ? queueText(state, at.now, paused)
+          : JSON.stringify(queueJson(state, at.now, paused), null, 2),
       );
       return 0;
     }

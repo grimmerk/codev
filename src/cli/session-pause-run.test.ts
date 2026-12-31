@@ -42,6 +42,7 @@ const mac = (rows: [pid: number, ppid: number, comm: string][], over: Partial<Pa
     now: () => now,
     self: SELF,
     uid: 501,
+    queue: () => null,
     wait: async (ms) => {
       now += ms;
     },
@@ -191,6 +192,20 @@ describe('createPauser', () => {
     await first;
     expect(m.stored().sort()).toEqual([110, 120, 310]);
     expect(fs.readdirSync(dir)).toEqual(['paused-programs.json']);
+  });
+
+  it('says when what it stopped has the turn in the queue, at once and at each look, and that others have to wait', async () => {
+    const job = (pid: number) => ({ pid, commandPid: undefined as number | undefined });
+    let queue: unknown = { running: [job(120)], waiting: [job(7), job(8)] };
+    const m = mac(ROWS, { queue: () => queue as ReturnType<PauseDeps['queue']> });
+    const pauser = createPauser(m.deps);
+    expect((await pauser.pause(m.facts(), ROOT)).queueWaits).toBe(2);
+    expect((await pauser.paused()).map((r) => r.queueWaits)).toEqual([2]);
+    // The turn is somebody else's, or the queue cannot be read.
+    queue = { running: [job(800)], waiting: [job(7)] };
+    expect((await pauser.paused())[0].queueWaits).toBeNull();
+    queue = null;
+    expect((await pauser.paused())[0].queueWaits).toBeNull();
   });
 
   it('continues exactly the records it was given, whatever else is paused by then', async () => {

@@ -10,7 +10,7 @@
  * long.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad } from '../cli/session-load';
-import { countNames, INCOMPLETE, PausedLook, PausedRecord, programs, stoppingText } from '../cli/session-pause';
+import { countNames, INCOMPLETE, PausedLook, PausedRecord, programs, queueWaitsText, stoppingText } from '../cli/session-pause';
 
 export interface MemoryNow {
   swapUsedMb: number;
@@ -194,8 +194,9 @@ export const pausedOf = (r: PausedRecord, titleOf: (sessionId: string) => string
 export const pausedLine = (r: PausedLook, titleOf: (sessionId: string) => string): { since: string | null; what: string } => {
   const title = `“${titleOf(r.sessionId)}”`;
   const stopped = r.processes.length - r.stopping;
-  if (!stopped) return { since: null, what: `${title}: ${stoppingText(r.stopping)}` };
-  return { since: 'Paused for', what: `${programs(stopped)} of ${title}${r.stopping ? `; ${stoppingText(r.stopping)}` : ''}` };
+  const queue = r.queueWaits === null ? '' : `; ${queueWaitsText(r.queueWaits)}`;
+  if (!stopped) return { since: null, what: `${title}: ${stoppingText(r.stopping)}${queue}` };
+  return { since: 'Paused for', what: `${programs(stopped)} of ${title}${r.stopping ? `; ${stoppingText(r.stopping)}` : ''}${queue}` };
 };
 
 export const reminderText = (paused: readonly PausedRecord[], titleOf: (sessionId: string) => string, now: number): { title: string; body: string } => ({

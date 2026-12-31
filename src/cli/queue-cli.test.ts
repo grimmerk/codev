@@ -16,6 +16,7 @@ import {
   runOptions,
   runQueueCli,
 } from './queue-cli';
+import type { PausedRecord } from './session-pause';
 
 const dirs: string[] = [];
 const temp = (): string => {
@@ -229,6 +230,44 @@ describe('codev queue: what is shown', () => {
     expect(
       queueText({ ...state, running: [], waiting: [], holds: [] }, 1),
     ).toBe('Nothing runs, nothing waits.');
+  });
+});
+
+describe('codev queue: a job that CodeV has paused', () => {
+  const pausedAt = (pid: number, at: number): PausedRecord[] => [
+    {
+      sessionId: '1f0e2c9a-0000-4000-8000-000000000001',
+      sessionPid: 1,
+      sessionStart: '',
+      pausedAt: at,
+      processes: [{ pid, start: '', name: 'yarn', at }],
+    },
+  ];
+
+  it('says so, since when, and what continues it', () => {
+    // Its `codev queue run`, or only the command.
+    for (const pid of [7, 9]) {
+      const paused = pausedAt(pid, 460_000);
+      expect(queueText(state, 520_000, paused)).toContain(
+        'PAUSED for 1m 0s, keeps its turn, goes on with: codev session unpause 1f0e2c9a',
+      );
+      expect(queueJson(state, 520_000, paused).running[0].paused).toEqual({
+        sessionId: '1f0e2c9a-0000-4000-8000-000000000001',
+        since: 460_000,
+        continueWith: 'codev session unpause 1f0e2c9a',
+      });
+    }
+  });
+
+  it('not when the note is older than the job: the number was another process’s', () => {
+    const late = {
+      ...state,
+      running: [ticket('a', { waitsSince: 470_000, runsSince: 480_000 })],
+    };
+    expect(
+      queueJson(late, 520_000, pausedAt(7, 460_000)).running[0].paused,
+    ).toBeNull();
+    expect(queueJson(state, 520_000).running[0].paused).toBeNull();
   });
 });
 

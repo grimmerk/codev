@@ -11,7 +11,7 @@ import { LOOK_AGAIN_MS, LOOK_SOON_MS, MemoryApi, MemoryState, useMemory, UsersAn
 const GB = 1024 * 1024;
 const at = (share: number, level = 2): MemoryNow => ({ swapUsedMb: 32 * 1024 * share, level, physicalMb: 32 * 1024 });
 const record = (over: Partial<PausedLook> = {}): PausedLook => ({
-  sessionId: 'id-1', sessionNow: 'id-1', stopping: 0, sessionPid: 100, sessionStart: 's', pausedAt: 0,
+  sessionId: 'id-1', sessionNow: 'id-1', stopping: 0, queueWaits: null, sessionPid: 100, sessionStart: 's', pausedAt: 0,
   processes: [5, 6].map((pid) => ({ pid, start: '', name: 'vitest', at: 0 })), ...over,
 });
 const user: MemoryUser = { kind: 'session', sessionId: 'id-1', pid: 100, rssKb: 19 * GB, processes: 63, programs: [], pausable: { programs: 40, rssKb: 18 * GB } };

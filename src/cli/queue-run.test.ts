@@ -30,13 +30,20 @@ beforeAll(() => {
   // The files as the app ships them: one .js per module, plain Node.
   build = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-build-'));
   for (const name of [
+    'claude-command',
     'codev-queue',
     'kernel-lock',
     'memory-pressure',
     'queue',
     'queue-cli',
+    'queue-paused',
     'queue-room',
     'queue-run',
+    'scheduled-send',
+    'session-load',
+    'session-pause',
+    'session-pause-run',
+    'shared-services',
     'shell-line',
     'shell-quote',
     'turn-lines',
@@ -94,8 +101,11 @@ const world = () => {
     ...process.env,
     CODEV_QUEUE_DIR: q,
     D: dir,
+    // What CodeV has paused is written down below it.
+    HOME: dir,
   };
   delete environment.CODEV_QUEUE_JOB;
+  delete environment.CODEV_INSTANCE;
   const cli = path.join(build, 'codev-queue.js');
   const state = () => queueJson(readQueue(q, Date.now()), Date.now());
 
@@ -279,6 +289,50 @@ describe('codev queue run: one at a time', () => {
     await until('it says that its turn came', () =>
       second.stderr().includes('your turn after'),
     );
+  });
+
+  test('says that the one it waits for was paused, also when that comes later', async ({
+    run,
+    running,
+    at,
+    go,
+  }) => {
+    const first = run('--name', 'one', ...HOLD);
+    await running('one');
+    const early = run('--name', 'two', '--', 'true');
+    await until('it says that it waits', () =>
+      early.stderr().includes('one (node) has run for'),
+    );
+    const now = Date.now();
+    const sessionId = '1f0e2c9a-0000-4000-8000-000000000001';
+    fs.mkdirSync(at('.config/codev'), { recursive: true });
+    fs.writeFileSync(
+      at('.config/codev/paused-programs.json'),
+      JSON.stringify({
+        version: 1,
+        paused: [
+          {
+            sessionId,
+            sessionPid: 1,
+            sessionStart: '',
+            pausedAt: now,
+            processes: [{ pid: first.pid, start: '', name: 'node', at: now }],
+          },
+        ],
+      }),
+    );
+    const said =
+      /one \(node\) has been paused for .* and keeps its turn \(to continue it: codev session unpause 1f0e2c9a\)/g;
+    const late = run('--name', 'three', '--', 'true');
+    await until('both say it', () =>
+      [early, late].every((r) => r.stderr().match(said)),
+    );
+    go();
+    await Promise.all([first, early, late].map((r) => r.ended));
+    // Once each, however often they looked.
+    expect([early, late].map((r) => r.stderr().match(said).length)).toEqual([
+      1, 1,
+    ]);
   });
 
   test('forgets a waiter that was killed', async ({

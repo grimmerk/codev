@@ -14,6 +14,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { queueDir, QueueState, readQueue, waitingFor } from './queue';
 import { scheduleDir, writeJsonAtomic } from './scheduled-send';
 import { programName } from './session-load';
 import type { LoadFacts, RunPs } from './session-load-read';
@@ -51,6 +52,8 @@ export interface PauseDeps {
   /** This process, and its user. */
   self: number;
   uid: number;
+  /** `codev queue` now; null when it cannot be read. */
+  queue: () => Pick<QueueState, 'running' | 'waiting'> | null;
   wait: (ms: number) => Promise<void>;
 }
 
@@ -64,6 +67,13 @@ export const realPauseDeps = (ps: RunPs, registrations: PauseDeps['registrations
   now: () => Date.now(),
   self: process.pid,
   uid: process.getuid?.() ?? -1,
+  queue: () => {
+    try {
+      return readQueue(queueDir(process.env, process.getuid()), Date.now());
+    } catch {
+      return null;
+    }
+  },
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
 
@@ -78,6 +88,8 @@ export interface PauseOutcome {
   stopped: { pid: number; name: string }[];
   /** Told to, and not there yet: at work in the system, which lets it stop only afterwards. */
   stopping: { pid: number; name: string }[];
+  /** As in `PausedLook`. */
+  queueWaits: number | null;
   plan: PausePlan;
 }
 
@@ -224,6 +236,11 @@ export const createPauser = (deps: PauseDeps) => {
     }
   };
 
+  const queueWaits = (pids: number[]): number | null => {
+    const queue = pids.length ? deps.queue() : null;
+    return queue && waitingFor(queue, pids);
+  };
+
   return {
     /** What the file says, without asking whether it is still so. Throws when it cannot be read. */
     recorded: read,
@@ -233,7 +250,7 @@ export const createPauser = (deps: PauseDeps) => {
     /** Stops what `plan` names and what was started below it meanwhile. */
     pause: async (facts: LoadFacts, root: PauseRoot): Promise<PauseOutcome> => {
       const plan = planPause(facts, root.pid, deps.self);
-      if (plan.processes.length === 0) return { stopped: [], stopping: [], plan };
+      if (plan.processes.length === 0) return { stopped: [], stopping: [], queueWaits: null, plan };
       return locked(async (update) => {
         const planned = new Map(plan.processes.map((p) => [p.pid, p.start]));
         const names = new Map(plan.processes.map((p) => [p.pid, p.name]));
@@ -267,7 +284,7 @@ export const createPauser = (deps: PauseDeps) => {
             seen = await listing();
           } catch {
             // They are written down: said as told, since nobody saw them stop.
-            return { stopped: [], stopping: named([...told.values()]), plan };
+            return { stopped: [], stopping: named([...told.values()]), queueWaits: queueWaits([...told.keys()]), plan };
           }
         }
         await update((records) => reconcile(records, seen.table, seen.takenAt));
@@ -275,6 +292,7 @@ export const createPauser = (deps: PauseDeps) => {
         return {
           stopped: named(alive.filter((p) => stoppedIn(seen.table, p))),
           stopping: named(alive.filter((p) => !stoppedIn(seen.table, p))),
+          queueWaits: queueWaits(alive.map((p) => p.pid)),
           plan,
         };
       });
@@ -316,6 +334,7 @@ export const createPauser = (deps: PauseDeps) => {
       return kept.map((r) => ({
         ...r,
         stopping: r.processes.filter((p) => !stoppedIn(table, p)).length,
+        queueWaits: queueWaits(r.processes.map((p) => p.pid)),
         sessionNow:
           table.get(r.sessionPid)?.start === r.sessionStart
             ? registrations.find((g) => g.pid === r.sessionPid && startOf(g) === r.sessionStart)?.sessionId ?? r.sessionId

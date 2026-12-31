@@ -123,10 +123,21 @@ describe('texts', () => {
 
   it('what is paused, and what will stop only later', () => {
     const processes = [5, 6, 7].map((pid) => ({ pid, start: '', name: 'tsc', at: 0 }));
-    const look = (stopping: number): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping });
+    const look = (stopping: number): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping, queueWaits: null });
     expect(pausedLine(look(0), titleOf)).toEqual({ since: 'Paused for', what: '3 programs of “api tests”' });
     expect(pausedLine(look(1), titleOf).what).toBe('2 programs of “api tests”; 1 program will stop as soon as the system lets it');
     expect(pausedLine(look(3), titleOf)).toEqual({ since: null, what: '“api tests”: 3 programs will stop as soon as the system lets them' });
+  });
+
+  it('what is paused while it has the turn in the queue says who waits for it', () => {
+    const processes = [{ pid: 5, start: '', name: 'tsc', at: 0 }];
+    const look = (queueWaits: number | null): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping: 0, queueWaits });
+    expect([null, 0, 1, 3].map((n) => pausedLine(look(n), titleOf).what)).toEqual([
+      '1 program of “api tests”',
+      '1 program of “api tests”; it keeps its turn in codev queue, where every other job has to wait meanwhile',
+      '1 program of “api tests”; it keeps its turn in codev queue, where 1 job waits meanwhile',
+      '1 program of “api tests”; it keeps its turn in codev queue, where 3 jobs wait meanwhile',
+    ]);
   });
 
   it('a reminder says what is paused and since when', () => {

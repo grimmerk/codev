@@ -167,6 +167,15 @@ export const slotsInUse = (
   ...Array<number>(s.unknown).fill(1),
 ];
 
+/** How many jobs wait while one of these processes keeps a turn; null when none of them has one. Pure. */
+export const waitingFor = (
+  s: Pick<QueueState, 'running' | 'waiting'>,
+  pids: readonly number[],
+): number | null =>
+  s.running.some((t) => pids.includes(t.pid) || pids.includes(t.commandPid))
+    ? s.waiting.length
+    : null;
+
 /** The hold that keeps a job of this class waiting, the one that ends last; undefined when none does. Pure. */
 export const holdFor = (
   cls: string,

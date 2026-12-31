@@ -125,9 +125,11 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 
 **What Claude notices.** Claude Code's time limit for a command goes on while the command is paused. Tried with a Bash call whose program was stopped: when the limit was over, the call answered that the command did not complete in time and was moved to the background. Claude may then start the same command again. The tooltip and `--help` say so.
 
+**A paused job keeps its turn in `codev queue`,** and every other job there waits until it is continued. The answer to the pause, the line above the rows and `codev session pause` say how many wait; the ones that wait say what they wait for ([queue-design.md](queue-design.md), §5). Nothing is continued for that reason alone.
+
 ## 8. Not done, and known limits
 
-- Nothing is paused without a click or the command. No limits for memory, no queue, no other priority.
+- Nothing is paused without a click or the command. No limits for memory, no other priority.
 - What a closed session left behind cannot be paused, only what a running one started. The pids are there.
 - The live rows keep showing resident sizes, so in the line above them a session can have a higher figure than in its row.
 - Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. So they are in "everything else", by their own names, whoever started that service (§2), and cannot be paused.
