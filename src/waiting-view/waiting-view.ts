@@ -47,7 +47,7 @@ export const askOf = (i: Pick<WaitingRaw, 'kind' | 'text' | 'detail'>): string =
 export interface WaitingFolds {
   old: boolean;
   away: boolean;
-  /** Accounts whose usage-limit items are listed one by one. */
+  /** Lines of usage limits whose items are listed one by one (`limitKey`). */
   limits: ReadonlySet<string>;
 }
 
@@ -58,10 +58,11 @@ export interface WaitingView {
   old: number;
   away: number;
   /**
-   * One limit stops many sessions at once: one line per account. `reset`: when
+   * One limit stops many sessions at once: one line per account, and one more
+   * for what a limit stopped that is over, since those can go on. `reset`: when
    * it ends, in Claude Code's words. `over`: it has ended, and they stand still.
    */
-  limits: { account: string; count: number; open: boolean; text: string; reset: string | null; over: boolean }[];
+  limits: { key: string; account: string; count: number; open: boolean; text: string; reset: string | null; over: boolean }[];
 }
 
 const timeOf = (i: WaitingItem): number => (i.since ? Date.parse(i.since) : 0);
@@ -74,25 +75,25 @@ export const limitHolds = (i: WaitingItem, now: number): boolean => {
   return at === null ? now - timeOf(i) <= OLD_MS : at > now;
 };
 
+export const limitKey = (account: string, over: boolean): string => `${account}/${over ? 'over' : 'holds'}`;
+
 /** Which items get a row. Newest first; those the command is not sure of after the clear ones. */
 export const composeWaiting = (items: readonly WaitingItem[], folds: WaitingFolds, now: number): WaitingView => {
   const away = items.filter((i) => i.putAway);
   const open = items.filter((i) => !i.putAway);
   const limited = open.filter((i) => i.kind === 'usage-limit' && stopIsNews(resetOf(i), timeOf(i), now));
-  const accounts = [...new Set(limited.map((i) => i.session.account))].sort();
-  const limits = accounts.map((account) => {
-    const mine = limited.filter((i) => i.session.account === account).sort((a, b) => timeOf(b) - timeOf(a));
-    // One that holds speaks for all: until then none of them can go on.
-    const holds = mine.find((i) => limitHolds(i, now));
-    const first = holds ?? mine[0];
-    return { account, count: mine.length, open: folds.limits.has(account), text: first.text, reset: limitReset(first.text, timeOf(first) || null)?.phrase ?? null, over: !holds };
+  const keyOf = (i: WaitingItem) => limitKey(i.session.account, !limitHolds(i, now));
+  const limits = [...new Set(limited.map(keyOf))].sort().map((key) => {
+    const mine = limited.filter((i) => keyOf(i) === key).sort((a, b) => timeOf(b) - timeOf(a));
+    const { text, session } = mine[0];
+    return { key, account: session.account, count: mine.length, open: folds.limits.has(key), text, reset: limitReset(text, timeOf(mine[0]) || null)?.phrase ?? null, over: !limitHolds(mine[0], now) };
   });
   const rest = open.filter((i) => !limited.includes(i));
   // Not known since when: as old as any.
   const isOld = (i: WaitingItem) => i.kind === 'usage-limit' || now - timeOf(i) > OLD_MS;
   const shown = [
     ...rest.filter((i) => folds.old || !isOld(i)),
-    ...limited.filter((i) => folds.limits.has(i.session.account)),
+    ...limited.filter((i) => folds.limits.has(keyOf(i))),
     ...(folds.away ? away : []),
   ];
   const rank = (i: WaitingItem) => (i.putAway ? 3 : i.kind === 'usage-limit' ? 2 : i.kind === 'unsure' ? 1 : 0);

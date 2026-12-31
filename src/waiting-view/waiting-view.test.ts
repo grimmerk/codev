@@ -7,7 +7,7 @@ import { buildSessionListView, ListViewSession } from '../session-list-view';
 import { renderHook } from '../test-utils/render-hook';
 import { isAway, readAway, readWaiting, runWaitingCli, setAway } from '../waiting-service';
 import { MIN_GAP_MS, SETTLE_MS, useWaitingView, waitingEmptyMessage, WaitingApi } from './use-waiting-view';
-import { askOf, composeWaiting, itemKey, itemMatches, kindLabel, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
+import { askOf, composeWaiting, itemKey, itemMatches, kindLabel, limitKey, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
 
 const NOW = Date.parse('2026-12-24T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -33,8 +33,8 @@ describe('composeWaiting', () => {
     expect(ids(v.shown)).toEqual(['a', 'b', 'unsure']);
     expect([v.old, v.away]).toEqual([2, 1]);
     expect(v.limits).toEqual([
-      { account: 'main', count: 1, open: false, text: 'limit l3', reset: null, over: false },
-      { account: 'work', count: 2, open: false, text: 'limit l2', reset: null, over: false },
+      { key: 'main/holds', account: 'main', count: 1, open: false, text: 'limit l3', reset: null, over: false },
+      { key: 'work/holds', account: 'work', count: 2, open: false, text: 'limit l2', reset: null, over: false },
     ]);
   });
 
@@ -46,8 +46,10 @@ describe('composeWaiting', () => {
     const v = composeWaiting([over, { ...over, session: { ...over.session, sessionId: 'over2' } }, unclear], folds(), NOW);
     expect(v.limits).toEqual([expect.objectContaining({ count: 2, reset: 'resets 8am', over: true })]);
     expect([v.old, v.shown]).toEqual([1, []]);
-    // A limit of the account that still holds speaks for all of them.
-    expect(composeWaiting([over, holds], folds(), NOW).limits).toEqual([expect.objectContaining({ count: 2, reset: 'resets Dec 25 at 3pm', over: false })]);
+    // Another limit of the account still holds: a line each, since these can go on.
+    const both = (open: string[] = []) => composeWaiting([over, holds], folds({ limits: new Set(open) }), NOW);
+    expect(both().limits).toMatchObject([{ account: 'main', count: 1, reset: 'resets Dec 25 at 3pm', over: false }, { account: 'main', count: 1, reset: 'resets 8am', over: true }]);
+    expect(ids(both([limitKey('main', true)]).shown)).toEqual(['over']);
     // Another day later it folds with the old ones.
     const later = composeWaiting([over, unclear], folds(), NOW + 24 * HOUR);
     expect([later.limits, later.old]).toEqual([[], 2]);
@@ -55,7 +57,7 @@ describe('composeWaiting', () => {
   });
 
   it('nothing is lost when everything is unfolded', () => {
-    const v = composeWaiting(all, folds({ old: true, away: true, limits: new Set(['work', 'main']) }), NOW);
+    const v = composeWaiting(all, folds({ old: true, away: true, limits: new Set([limitKey('work', false), limitKey('main', false)]) }), NOW);
     expect(v.shown).toHaveLength(all.length);
     expect(ids(v.shown).slice(-1)).toEqual(['away']);
   });

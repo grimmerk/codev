@@ -47,7 +47,7 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState; onDecide: () => void
         </span>
       </div>
       {view?.limits.map((l) => (
-        <div key={l.account} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px' }}>
+        <div key={l.key} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px' }}>
           <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, whiteSpace: 'nowrap', flexShrink: 0 }}>{l.over ? 'limit over' : 'usage limit'}</span>
           <span data-tip={l.text} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
             {`${l.account}: ${l.reset ? `${l.reset} · ` : ''}${l.count} session${l.count === 1 ? '' : 's'} stopped${l.over ? ' and waiting for a word from you' : ''}${l.reset ? '' : ` · ${l.text}`}`}
@@ -55,8 +55,8 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState; onDecide: () => void
           {!waiting.searching && <Button
             onClick={() => {
               const next = new Set(folds.limits);
-              if (l.open) next.delete(l.account);
-              else next.add(l.account);
+              if (l.open) next.delete(l.key);
+              else next.add(l.key);
               setFolds({ ...folds, limits: next });
             }}
           >
