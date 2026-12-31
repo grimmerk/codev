@@ -1639,7 +1639,7 @@ export const SessionConversation: FC<{
                 if (e.repeat) return;
                 // ⌘↩ answers a question. While one is open, or has just gone, it never sends what stands here.
                 if (e.metaKey && isAnswerKey(!!ask, askWas.current.wentAt, Date.now())) {
-                  setNotice('⌘↩ is for the question above. ↩ alone sends this reply.');
+                  if (ask && reply.trim()) setNotice('⌘↩ is for the question above. ↩ alone sends this reply.');
                   return;
                 }
                 if (reply.trim() && panel?.deciding && !panel.deciding.isTouched()) setNotice('This text is from before. Press another key or click here, then ↩ sends it.');
