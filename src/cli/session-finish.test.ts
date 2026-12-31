@@ -1,4 +1,5 @@
 /** `finish` against real git repositories, see test-utils/session-start-world.ts. */
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -326,6 +327,48 @@ describe('finish', () => {
     w.live = [w.registration()];
     const sleep = async () => write(dir, 'lsof.out', `p7\nczsh\nn${wt}\n`);
     expect((await finish(undefined, { run: stops, sleep })).answer?.done).toBe(true);
+  });
+
+  // (It looks twenty times, and here with the real lsof.)
+  it('a program that was started from a file in it keeps it, whatever its own folder is', { timeout: 120_000 }, async () => {
+    fs.unlinkSync(path.join(dir, 'bin/lsof')); // the real one
+    const app = path.join(wt, 'dist/My App.app/Contents/MacOS/My App');
+    fs.mkdirSync(path.dirname(app), { recursive: true });
+    fs.copyFileSync(process.execPath, app, fs.constants.COPYFILE_FICLONE);
+    // Not below this process, whose own programs are left out.
+    const pid = Number(execFileSync('/bin/bash', ['-c', 'cd / && { "$0" -e "setTimeout(() => {}, 60000)" > /dev/null 2>&1 & echo $!; }', app], { encoding: 'utf-8' }));
+    try {
+      const r = await finish(undefined, { run: stops });
+      expect(r).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(new RegExp(`still runs in it \\(.+ ${pid}\\)`)) } });
+      expect(fs.existsSync(app)).toBe(true);
+    } finally {
+      process.kill(pid, 'SIGKILL');
+    }
+  });
+
+  it('knows its folder also as lsof writes it without a UTF-8 locale', { timeout: 120_000 }, async () => {
+    const at = `${repo}-修正`;
+    git(repo, 'worktree', 'add', '-q', '-b', 'named', at);
+    const bytes = (p: string) => p.replace(/[^\x20-\x7e]+/gu, (c) => [...Buffer.from(c)].map((b) => `\\x${b.toString(16)}`).join(''));
+    for (const as of [bytes(at), at, at.normalize('NFD')]) {
+      write(dir, 'lsof.out', `p8\ncnode\nn${as}/src\n`);
+      expect((await finish(undefined, {}, at)).answer?.note, as).toMatch(/still runs in it \(node 8\)/);
+    }
+    expect(fs.existsSync(at)).toBe(true);
+  });
+
+  it('half a list of the programs is no list', async () => {
+    const half = (over: object): FinishDeps['run'] => async (cmd, args, opts) =>
+      cmd === 'lsof' ? { code: -1, stdout: 'p1\ncinit\nn/\n', stderr: 'lsof: took longer than 30 s\n', ...over } : stops(cmd, args, opts);
+    for (const over of [{ timedOut: true as const }, { timedOut: true as const, stdout: '' }, {}]) {
+      const r = await finish(undefined, { run: half(over) });
+      expect(r, JSON.stringify(over)).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(/was not to be found out \(lsof: took longer/) } });
+    }
+    expect(fs.existsSync(wt)).toBe(true);
+    // No lsof at all: nobody will ever know, so it is said and goes on.
+    const none = half({ stdout: '', stderr: 'lsof: not found\n' });
+    const r = await finish(undefined, { run: none });
+    expect(r.answer).toMatchObject({ done: true, warnings: expect.arrayContaining([expect.stringContaining('could not look for programs')]) });
   });
 
   it('finish . from inside the worktree does not take itself for a program that runs there', async () => {
