@@ -10,7 +10,7 @@
  * long.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad } from '../cli/session-load';
-import { countNames, INCOMPLETE, PausedLook, PausedRecord, programs, stoppingText } from '../cli/session-pause';
+import { countNames, INCOMPLETE, PausedLook, PausedRecord, programs, queueWaitsText, stoppingText } from '../cli/session-pause';
 
 export interface MemoryNow {
   swapUsedMb: number;
@@ -90,10 +90,12 @@ export const shouldRemind = (state: WatchState, paused: readonly Pick<PausedReco
 // --- who uses it ---
 
 export interface MemoryUser {
-  /** A running session, one that does not run now but left programs, or an app that no session started. */
+  /** A running session, one that does not run now but left programs, or a program of no session. */
   kind: 'session' | 'left' | 'app';
   /** Of an app; a session is named by its id. */
   name?: string;
+  /** Of an app: the shared service it runs in. A session may have started it there; nobody can tell. */
+  within?: string;
   sessionId?: string;
   /** The session's process. */
   pid?: number;
@@ -123,7 +125,7 @@ export const memoryUsers = (report: Pick<LoadReport, 'sessions' | 'leftBehind' |
   const heavier = (a: MemoryUser, b: MemoryUser) => b.rssKb - a.rssKb;
   const sessions = [...report.sessions.map(ofSession('session')), ...report.leftBehind.map(ofSession('left'))].sort(heavier);
   const app = report.rest.programs
-    .map((p): MemoryUser => ({ kind: 'app', name: p.name, rssKb: p.rssKb, processes: p.processes, programs: [p] }))
+    .map((p): MemoryUser => ({ kind: 'app', name: p.name, ...(p.within ? { within: p.within } : {}), rssKb: p.rssKb, processes: p.processes, programs: [p] }))
     .sort(heavier)[0];
   const [first, second] = sessions;
   if (app && (!first || app.rssKb > first.rssKb)) return [app, ...(first && first.rssKb >= GB ? [first] : [])];
@@ -146,10 +148,16 @@ const mainNames = (u: MemoryUser): string => {
   return names.length ? ` (${names.join(', ')})` : '';
 };
 
-/** `“api tests” uses 19 GB in 63 programs (vitest ×40, tsc ×6)` */
+/** Of what runs in a shared service: others can be using it. */
+export const NOT_FROM_HERE = 'cannot be paused from here';
+
+/** `“api tests” uses 19 GB in 63 programs (vitest ×40, tsc ×6)`; `In tmux: vitest uses 19 GB in 41 programs, …` */
 export const userText = (u: MemoryUser, titleOf: (sessionId: string) => string, memoryIs: 'footprint' | 'resident'): string => {
   const amount = `${memoryIs === 'resident' ? 'at least ' : ''}${roughSize(u.rssKb)}`;
-  if (u.kind === 'app') return `${u.name} uses ${amount}${u.processes > 1 ? ` in ${programs(u.processes)}` : ''}`;
+  if (u.kind === 'app') {
+    const uses = `${u.name} uses ${amount}${u.processes > 1 ? ` in ${programs(u.processes)}` : ''}`;
+    return u.within ? `In ${u.within}: ${uses}, and ${NOT_FROM_HERE}` : uses;
+  }
   const title = `“${titleOf(u.sessionId ?? '')}”`;
   return u.kind === 'left'
     ? `${title}, which does not run now, left ${programs(u.processes)} with ${amount}${mainNames(u)}`
@@ -174,7 +182,7 @@ export const warningText = (
   return {
     title,
     body: [
-      ...(users[0].kind === 'app' && !incomplete ? [`Not a session: ${userText(users[0], titleOf, memoryIs)}`] : [userText(users[0], titleOf, memoryIs)]),
+      ...(users[0].kind === 'app' && !users[0].within && !incomplete ? [`Not a session: ${userText(users[0], titleOf, memoryIs)}`] : [userText(users[0], titleOf, memoryIs)]),
       ...users.slice(1).map((u) => userText(u, titleOf, memoryIs)),
       ...(incomplete ? [INCOMPLETE[0].toUpperCase() + INCOMPLETE.slice(1)] : []),
       canPause ? 'Click to see it, and to pause its programs' : 'Click to see it',
@@ -194,8 +202,9 @@ export const pausedOf = (r: PausedRecord, titleOf: (sessionId: string) => string
 export const pausedLine = (r: PausedLook, titleOf: (sessionId: string) => string): { since: string | null; what: string } => {
   const title = `“${titleOf(r.sessionId)}”`;
   const stopped = r.processes.length - r.stopping;
-  if (!stopped) return { since: null, what: `${title}: ${stoppingText(r.stopping)}` };
-  return { since: 'Paused for', what: `${programs(stopped)} of ${title}${r.stopping ? `; ${stoppingText(r.stopping)}` : ''}` };
+  const queue = r.queueWaits === null ? '' : `; ${queueWaitsText(r.queueWaits)}`;
+  if (!stopped) return { since: null, what: `${title}: ${stoppingText(r.stopping)}${queue}` };
+  return { since: 'Paused for', what: `${programs(stopped)} of ${title}${r.stopping ? `; ${stoppingText(r.stopping)}` : ''}${queue}` };
 };
 
 export const reminderText = (paused: readonly PausedRecord[], titleOf: (sessionId: string) => string, now: number): { title: string; body: string } => ({

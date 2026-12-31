@@ -9,7 +9,7 @@ const S1 = '11111111-aaaa-4aaa-8aaa-000000000001';
 const S2 = '22222222-aaaa-4aaa-8aaa-000000000002';
 const START = 'Tue Nov 3 07:06:18 2026';
 const process_ = (pid: number, name: string) => ({ pid, start: START, name, at: 0 });
-const record = (sessionId: string, sessionPid: number): PausedLook => ({ sessionId, sessionPid, sessionStart: START, sessionNow: sessionId, stopping: 0, pausedAt: 0, processes: [process_(sessionPid + 1, 'vitest'), process_(sessionPid + 2, 'vitest')] });
+const record = (sessionId: string, sessionPid: number): PausedLook => ({ sessionId, sessionPid, sessionStart: START, sessionNow: sessionId, stopping: 0, queueWaits: null, pausedAt: 0, processes: [process_(sessionPid + 1, 'vitest'), process_(sessionPid + 2, 'vitest')] });
 const reading = (ids: Record<number, string>, incomplete = false) =>
   ({
     memoryIs: 'footprint',

@@ -3,6 +3,8 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { childEnv } from './child-env';
+
 export interface RunResult {
   /** The exit status; -1 when it could not be started, was killed or took too long. */
   code: number;
@@ -55,9 +57,10 @@ export const runCommand: Run = (cmd, args, opts = {}) =>
     let size = 0;
     let late = false;
     let failed = '';
-    const child = spawn(cmd === 'git' ? gitProgram(opts.env ?? process.env) : cmd, args, {
+    const env = childEnv(opts.env);
+    const child = spawn(cmd === 'git' ? gitProgram(env) : cmd, args, {
       cwd: opts.cwd,
-      env: opts.env ?? process.env,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const timer = opts.timeoutMs

@@ -3,7 +3,7 @@ import type { CSSProperties, FC, ReactNode } from 'react';
 
 import { INCOMPLETE, PAUSE_MEANS, programs } from '../cli/session-pause';
 import { HINT_TEXT_COLOR, STATE, TEXT } from '../ui-tokens';
-import { minutes, pausedLine, pausedNames, roughSize, swapText } from './memory';
+import { minutes, NOT_FROM_HERE, pausedLine, pausedNames, roughSize, swapText } from './memory';
 import type { MemoryState } from './use-memory';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', flexShrink: 0, whiteSpace: 'nowrap' };
@@ -38,8 +38,11 @@ export const TightLine: FC<{ state: MemoryState; titleOf: (sessionId: string) =>
       </span>
       {user && (
         <>
-          {title && pid !== undefined ? <Button tip="Go to its row" onClick={() => onShow(pid)} style={{ ...link, ...cut, flexShrink: 1 }}>{`“${title}”`}</Button> : <span style={cut}>{title ? `“${title}”, which does not run now,` : user.name}</span>}
+          {title && pid !== undefined ? <Button tip="Go to its row" onClick={() => onShow(pid)} style={{ ...link, ...cut, flexShrink: 1 }}>{`“${title}”`}</Button> : <span style={cut}>{title ? `“${title}”, which does not run now,` : `${user.within ? `In ${user.within}: ` : ''}${user.name}`}</span>}
           <span style={{ flexShrink: 0 }}>{`uses ${users?.memoryIs === 'resident' ? 'at least ' : ''}${roughSize(user.rssKb)}`}</span>
+          {user.within && (
+            <span style={cut} data-tip={`A session can have started it, or you: in ${user.within} nothing tells them apart, and a pause would stop what others run there`}>{`· ${NOT_FROM_HERE}`}</span>
+          )}
           {users?.incomplete && <span style={cut}>{`(${INCOMPLETE})`}</span>}
           {pid !== undefined && sessionId && !!pausable?.programs && !state.isPaused(pid) && (
             <>

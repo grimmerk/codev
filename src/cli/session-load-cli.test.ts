@@ -79,6 +79,15 @@ describe('codev session load', () => {
     ]);
   });
 
+  it('names the shared service that a program of the rest runs in', async () => {
+    const rest = tree(300, 900, [['vitest', 41, 300, 900]]);
+    const inTmux = { ...reading, rest: { ...rest, programs: rest.programs.map((p) => ({ ...p, within: 'tmux' })) } };
+    const { out } = await run(['--pretty'], { read: async () => inTmux });
+    expect(out.join('\n')).toContain('not in a session: vitest ×41 in tmux 300%');
+    const json = JSON.parse((await run([], { read: async () => inTmux })).out.join('\n'));
+    expect(json.rest.programs[0]).toMatchObject({ name: 'vitest', within: 'tmux' });
+  });
+
   it('a wrong argument is refused before anything is read', async () => {
     const { code, err } = await run(['--top'], { read: () => Promise.reject(new Error('read')) });
     expect(code).toBe(2);

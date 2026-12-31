@@ -28,6 +28,7 @@ import * as path from 'path';
 
 import { execFile } from 'child_process';
 
+import { childEnv } from './child-env';
 import { CodexRpc, connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { addScheduled, defaultScheduleDir, parseAt, pidAlive, replaceKeyed, runnerStatus } from './scheduled-send';
 import { isFullSessionId } from './session-identity';
@@ -448,7 +449,7 @@ export const codexChildEnv = (
   home: string,
 ): Record<string, string> => {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) {
+  for (const [k, v] of Object.entries(childEnv(base))) {
     if (v === undefined) continue;
     if (k === 'CODEX_ACCESS_TOKEN' || k === 'CODEX_API_KEY' || k === 'OPENAI_API_KEY') continue;
     env[k] = v;

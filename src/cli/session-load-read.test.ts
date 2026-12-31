@@ -58,6 +58,43 @@ describe('createLoadReader', () => {
     expect(calls.slice(before).map((c) => c[0])).toEqual(['-axo', 'eww', '-ww']);
   });
 
+  it('a shared service is told by its command line, once, and is not the session’s', async () => {
+    const rows = [
+      line(100, 1, 200, '0:10.00', 'claude'),
+      line(300, 1, 60, '0:01.00', '/opt/bin/codex'),
+      line(310, 300, 900, '0:01.00', 'node'),
+      line(320, 100, 5, '0:01.00', 'node'),
+      line(330, 100, 5, '0:01.00', 'node'),
+    ];
+    const commands = [
+      ' 300 /opt/bin/codex app-server --listen unix:// --managed-daemon',
+      ' 310 node /p/node_modules/.bin/vitest',
+      ' 320 node /plugins/codex/scripts/app-server-broker.mjs serve --endpoint unix:/tmp/b.sock --cwd /p',
+    ];
+    const top = async () => rows.map((r) => `${r.split(' ')[0]} 60M`).join('\n');
+    const { read, calls, pass } = setup([rows], {
+      ps: async (args) => {
+        calls.push(args);
+        if (args[0] === '-axo') return rows.join('\n');
+        return args[0] === 'eww' ? commands.map((c) => `${c} CLAUDE_CODE_SESSION_ID=${S1}`).join('\n') : commands.join('\n');
+      },
+      top,
+    });
+    // The usual look asks only what weighs something.
+    const usual = await read();
+    expect(usual.sessions[0]).toMatchObject({ processes: 3, adopted: 0 });
+    expect(usual.facts.services).toEqual(new Map([[300, 'Tue Nov 3 07:06:18 2026']]));
+    // The one for a pause asks the light ones too. 330 did not say what it is: it is left alone, and still counts as the session's.
+    pass(5000);
+    const forPause = await read({ footprint: true });
+    expect([...forPause.facts.services.keys()].sort()).toEqual([300, 320, 330]);
+    expect(forPause.sessions[0]).toMatchObject({ processes: 2 });
+    const asked = calls.length;
+    pass(5000);
+    await read();
+    expect(calls).toHaveLength(asked + 1);
+  });
+
   it('knows its own ps by its parent, not that of another program', async () => {
     const ps = (pid: number, ppid: number) => line(pid, ppid, 1, '0:00.01', 'ps');
     const { read } = setup([[...LISTING, ps(5000, 42), ps(9000, 7)], [...LATER, ps(5150, 42), ps(9999, 7)]], { pid: 42 });

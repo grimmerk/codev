@@ -17,7 +17,7 @@ export interface LoadCliDeps {
 }
 
 const mb = (kb: number): number => Math.round(kb / 1024);
-const programJson = (p: ProgramLoad) => ({ name: p.name, processes: p.processes, cpu: Math.round(p.cpu), memoryMb: mb(p.rssKb) });
+const programJson = (p: ProgramLoad) => ({ name: p.name, ...(p.within ? { within: p.within } : {}), processes: p.processes, cpu: Math.round(p.cpu), memoryMb: mb(p.rssKb) });
 const treeJson = (t: TreeLoad) => ({
   cpu: Math.round(t.cpu),
   memoryMb: mb(t.rssKb),
@@ -53,7 +53,7 @@ type LoadJson = ReturnType<typeof loadJson>;
 
 const size = (m: number): string => (m >= 1024 ? `${(m / 1024).toFixed(1)} GB` : `${m} MB`);
 const program = (p: LoadJson['rest']['programs'][number]): string =>
-  `${p.name}${p.processes > 1 ? ` ×${p.processes}` : ''} ${p.cpu >= 1 ? `${p.cpu}%` : size(p.memoryMb)}`;
+  `${p.name}${p.processes > 1 ? ` ×${p.processes}` : ''}${p.within ? ` in ${p.within}` : ''} ${p.cpu >= 1 ? `${p.cpu}%` : size(p.memoryMb)}`;
 const figures = (t: { cpu: number; memoryMb: number }): string => `${`${t.cpu}%`.padStart(5)}  ${size(t.memoryMb).padStart(7)}`;
 
 /** Quiet programs of a busy tree are noise: those that use CPU, else the two largest. */
