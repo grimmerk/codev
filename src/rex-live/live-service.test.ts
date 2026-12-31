@@ -91,6 +91,7 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProce
     open,
     names,
     foreground,
+    program,
     /** Rex says at once that another program is in front, and which. */
     front: (n: number, pid: number, name = 'zsh') => {
       const block = id('block', n);
@@ -260,6 +261,16 @@ describe('the live view of a Rex pane', () => {
     await service.open(1, { pid: 501 });
     expect(await service.type(1, 0, { kind: 'text', text: 'y' })).toEqual({ ok: false, message: 'Rex did not take it: the block is not a terminal' });
     expect(await service.type(1, 0, { kind: 'paste', text: 'y' })).toEqual({ ok: true });
+  });
+
+  it('keys meant for the shell do not reach a session that has just started in it', async () => {
+    const { rex, service, sent, at } = await setup({ looksMs: [5000] });
+    await service.open(1, { address: at(2) });
+    rex.calls.length = 0;
+    rex.program[id('block', 2)] = 'claude'; // no event yet
+    expect(await service.type(1, 0, { kind: 'text', text: 'ls' })).toEqual({ ok: false, message: expect.stringContaining('another program') });
+    expect(typed(rex.calls)).toEqual([]);
+    expect(sent[1].filter((m) => m.kind === 'is')).toMatchObject([{ session: { title: 'Claude Code' }, front: 1 }]);
   });
 
   it('keys keep their order', async () => {

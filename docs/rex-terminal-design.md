@@ -56,7 +56,7 @@ These are pass or fail. A way that fails one is out, whatever else it offers.
 
 **The choice is C.** It is the only one that meets all must-haves. Its risk, an undocumented form, is contained:
 
-- Only the *beginning* of the stream is in a form of Rex's own; after it come the plain bytes of the program. CodeV needs three facts about it: the ticket and the answer to it, where the first snapshot ends, and how Rex marks its own notes. All three are in `rex-wire.ts`, are checked before use, and anything else gives the sentence "this version of Rex sends its terminals in a form CodeV does not know" instead of a wrong picture.
+- Only the *beginning* of the stream is in a form of Rex's own; after it come the plain bytes of the program. CodeV needs three facts about it: the ticket and the answer to it, where the first snapshot ends, and how Rex marks its own notes. All three are in `rex-wire.ts`, are checked before use, and Rex's notes are taken only with the mark of this very connection in them; anything else gives the sentence "this version of Rex sends its terminals in a form CodeV does not know" instead of a wrong picture.
 - The snapshot itself is in Ghostty's binary form, which xterm.js cannot read. CodeV skips it and asks for the screen with the documented `format`.
 - Everything typed goes through documented methods (`client.action`, `block.event`).
 - The setting is off by default and says so.
@@ -89,7 +89,7 @@ Diagram 1: one pane, from Rex to the screen and back.
 
 **Keys are Rex's business.** `↩`, arrows, `⌃C` go as key events with Rex's names, and Rex writes what the program asked for: `⇧↩` is `ESC [13;2u` for a program with the Kitty keyboard protocol, `ESC [27;2;13~` for another. Text goes as text, from a text field at the cursor, so that input methods (Chinese, Japanese), dead keys and the emoji picker work.
 
-**The size of the letters.** xterm.js 6.0.0 keeps its scroll position in the row height of the size before, so that the first turn of the wheel would do nothing. When the letters got another size, the picture is drawn anew.
+**The size of the letters.** xterm.js 6.0.0 keeps its scroll position in the row height of the size before, so that the first turn of the wheel would do nothing. When the letters got another size, the picture is drawn anew. It also rounds its cells to whole pixels, so that at some sizes two font sizes each call the other one right (6 of 45 tried); once made smaller, the letters do not grow again until the window, the pane or the zoom is another.
 
 **Width.** Rex counts an emoji as two columns, xterm.js by itself as one, which would move the rest of the line. `@xterm/addon-unicode11` (MIT, 40 KB) corrects that.
 
@@ -103,7 +103,11 @@ A pane of Rex is a running session, often with a question on it that one key ans
 | You take the pane for CodeV's own shell, press `↩` for a new line and type | `↩` begins nothing, and no other key you would press in a shell does; `⌘↩` is none |
 | `↩` pressed along with the click or the `⌘↩`, or a key held down meanwhile | No `↩` goes for half a second, and the repeats of a key that was already down do not go |
 | You leave, come back, and type | Leaving the window or the tab ends typing |
-| The session ends and another program is in the pane | Typing ends, the name changes |
+| The session ends, or is stopped with `⌃Z`, and the shell gets what you type | **Typing belongs to the program in front.** Before each key CodeV asks Rex which one that is (0.3 ms; Rex's own event comes 0.2 to 1 s late). Another one than the bar names: nothing is sent, typing ends, the name changes |
+| A session starts in a shell that you are typing into | The same, the other way round. It is known by its program (`claude`, `codex`) before it has registered |
+| Rex hangs, you type it again, and then it arrives twice | The view ends and says whether nothing was sent, or that it may still arrive |
+| `⌘Z` and `⇧⌘Z` bring back letters sent before | Undo and redo send nothing |
+| The picture is old, or its lowest rows do not fit | A picture that could not be taken anew says so and typing ends. One that is larger than its place scrolls and begins at the cursor, where a question stands |
 | A click to select text | Moving the mouse selects; only a click without moving begins typing. No click and no wheel is passed to the program |
 | Something is started in CodeV's own shell (`>$ command`, a new session) | The tab goes back to that shell first |
 
