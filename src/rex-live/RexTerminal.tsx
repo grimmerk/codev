@@ -533,7 +533,10 @@ export const RexTerminal: FC<{
             if (e.relatedTarget !== termRef.current?.textarea) stopTyping();
           }}
           onInput={(e) => {
-            if (!(e.nativeEvent as InputEvent).isComposing) takeText();
+            const { inputType, isComposing } = e.nativeEvent as InputEvent;
+            // ⌘Z and ⇧⌘Z bring back letters that were sent long ago.
+            if (inputType?.startsWith('history')) e.currentTarget.value = '';
+            else if (!isComposing) takeText();
           }}
           onCompositionStart={(e) => {
             if (guardRef.current.typing()) e.currentTarget.style.opacity = '1';
