@@ -114,6 +114,16 @@ describe('texts', () => {
     expect(warningText(1, at(0.41), memoryUsers({ sessions: [], leftBehind: [], rest }), titleOf, 'footprint').body).toMatch(/^Not a session: Some Browser uses 6 GB/);
   });
 
+  it('of what runs in a shared service it says where, and that it cannot be paused; not that it is no session’s', () => {
+    const programs = [{ name: 'vitest', within: 'tmux', processes: 41, cpu: 0, rssKb: 19 * GB }];
+    const users = memoryUsers({ sessions: [small], leftBehind: [], rest: { ...tree(20), programs } });
+    for (const incomplete of [false, true]) {
+      const { body } = warningText(1, at(0.41), users, titleOf, 'footprint', incomplete);
+      expect(body).toMatch(/^In tmux: vitest uses 19 GB in 41 programs, and cannot be paused from here\. /);
+      expect(body).not.toContain('Not a session');
+    }
+  });
+
   it('does not call an app "not a session" when that could not be found out', () => {
     const users = memoryUsers({ sessions: [], leftBehind: [], rest });
     const { body } = warningText(1, at(0.41), users, titleOf, 'footprint', true);

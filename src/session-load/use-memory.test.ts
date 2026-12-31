@@ -186,6 +186,13 @@ describe('the lines', () => {
     expect(none(one({ kind: 'app', name: 'A Browser', sessionId: undefined, pid: undefined, pausable: undefined }))).toBe(false);
   });
 
+  it('what runs in a shared service: where, and that it cannot be paused, in the line and in its tooltip', () => {
+    const inTmux: MemoryUser = { kind: 'app', name: 'vitest', within: 'tmux', rssKb: 19 * GB, processes: 41, programs: [] };
+    const node = TightLine({ state: state({ users: { ok: true, memoryIs: 'footprint', incomplete: false, users: [inTmux] } }), titleOf, onShow: vi.fn() });
+    expect(textOf(node)).toContain('In tmux: vitestuses 19 GB· cannot be paused from here');
+    expect(elementsOf(node as never).map((e) => e.props['data-tip']).join('\n')).toContain('A session can have started it, or you: in tmux nothing tells them apart');
+  });
+
   it('what is paused is there with its time, and one click continues it', () => {
     const s = state({ paused: [record()], memory: null });
     const node = PausedLines({ state: s, titleOf });

@@ -29,7 +29,7 @@ import {
   SessionRoot,
   weightyPids,
 } from './session-load';
-import { isServiceByCommand, isServiceByName, mayBeService } from './shared-services';
+import { mayBeService, serviceByCommand, serviceByName } from './shared-services';
 
 /** A Mac under load answers late: 15 s, as for the live view's listing. */
 const PS_TIMEOUT_MS = 15_000;
@@ -117,8 +117,8 @@ export const createLoadReader = (deps: LoadDeps) => {
   let last: LoadSample | null = null;
   const named = new Map<string, string | null>();
   const scripts = new Map<string, string | null>();
-  /** Of those that can be a shared service: is it one? */
-  const serves = new Map<string, boolean>();
+  /** Of those that can be a shared service: which one it is, null for none. */
+  const serves = new Map<string, string | null>();
 
   let busyMs = 0;
   const timed = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -208,7 +208,7 @@ export const createLoadReader = (deps: LoadDeps) => {
       ]),
     );
     if (commands) for (const pid of toRead) if (commands.has(pid)) scripts.set(keyOf(pid), scriptName(commands.get(pid) as string));
-    for (const p of toTell) if (commands?.has(p.pid)) serves.set(programKey(p), isServiceByCommand(p, commands.get(p.pid) as string));
+    for (const p of toTell) if (commands?.has(p.pid)) serves.set(programKey(p), serviceByCommand(p, commands.get(p.pid) as string));
     // One that has ended meanwhile answers nothing, and leaves nothing open.
     let incomplete = (toName.length > 0 && !environments) || (toName.length + toTell.length > 0 && !commands);
     for (const pid of toName) {
@@ -221,20 +221,20 @@ export const createLoadReader = (deps: LoadDeps) => {
     }
     const sessionOfPid = (pid: number) => named.get(keyOf(pid)) ?? null;
     const scriptOf = (pid: number) => scripts.get(keyOf(pid));
-    const isService = (pid: number) => serves.get(keyOf(pid)) === true;
+    const serviceOf = (pid: number) => serves.get(keyOf(pid)) ?? null;
     const registered = new Set([...roots, ...oneShots].map((r) => r.pid));
     const services = [...now.table.values()].filter(
-      (p) => !registered.has(p.pid) && (isServiceByName(p) || (mayBeService(p) && (serves.get(programKey(p)) ?? footprint))),
+      (p) => !registered.has(p.pid) && (serviceByName(p) || serviceOf(p.pid) || (footprint && mayBeService(p) && !serves.has(programKey(p)))),
     );
     return {
-      ...composeLoad(before, now, roots, { sessionOfPid, oneShots, isService, scriptOf, incomplete }, footprint ? 'memory' : 'cpu'),
+      ...composeLoad(before, now, roots, { sessionOfPid, oneShots, serviceOf, scriptOf, incomplete }, footprint ? 'memory' : 'cpu'),
       registrations,
       busyMs,
       memoryIs: measured ? 'footprint' : 'resident',
       facts: {
         before,
         now,
-        owners: ownersOf(now.table, roots, sessionOfPid, oneShots, isService),
+        owners: ownersOf(now.table, roots, sessionOfPid, oneShots, serviceOf),
         registered,
         services: new Map(services.map((p) => [p.pid, p.start])),
         scriptOf,

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  isServiceByCommand,
-  isServiceByName,
   mayBeService,
+  serviceByCommand,
+  serviceByName,
   SHARED_SERVICES,
 } from './shared-services';
 
@@ -19,30 +19,36 @@ describe('shared services', () => {
   });
 
   it('by name: tmux and Rex wherever they stand, Claude Code only without a parent', () => {
-    const at = (ppid: number, comm: string) => isServiceByName({ ppid, comm });
-    for (const comm of [
-      'tmux',
-      '/opt/homebrew/bin/tmux',
-      'tmux: server',
-      'SCREEN',
-      '/Users/dev/Library/Application Support/x/Versions/Current/Rex Server.app/Contents/MacOS/rex',
+    const at = (ppid: number, comm: string) => serviceByName({ ppid, comm });
+    for (const [comm, name] of [
+      ['tmux', 'tmux'],
+      ['/opt/homebrew/bin/tmux', 'tmux'],
+      ['tmux: server', 'tmux'],
+      ['SCREEN', 'screen'],
+      [
+        '/Users/dev/Library/Application Support/x/Versions/Current/Rex Server.app/Contents/MacOS/rex',
+        'the Rex server',
+      ],
     ]) {
-      expect([at(1, comm), at(90, comm)], comm).toEqual([true, true]);
+      expect([at(1, comm), at(90, comm)], comm).toEqual([name, name]);
     }
-    expect([at(1, 'claude'), at(90, 'claude')]).toEqual([true, false]);
+    expect([at(1, 'claude'), at(90, 'claude')]).toEqual([
+      'Claude Code’s background service',
+      null,
+    ]);
     for (const comm of [
       'node',
       'tmuxinator',
       'redis-server unixsocket:/tmp/r.sock',
       '/Applications/Rex.app/Contents/MacOS/Rex',
     ])
-      expect(at(1, comm), comm).toBe(false);
+      expect(at(1, comm), comm).toBeNull();
   });
 
   it('by command line: Codex’s server on a socket and the plugin’s broker', () => {
     const is = (comm: string, args: string) =>
       mayBeService({ ppid: 1, comm }) &&
-      isServiceByCommand({ ppid: 1, comm }, `${comm} ${args}`);
+      serviceByCommand({ ppid: 1, comm }, `${comm} ${args}`) !== null;
     expect(
       is(
         CODEX,

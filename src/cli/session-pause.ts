@@ -18,7 +18,7 @@
  */
 import { isClaudeCommand } from './claude-command';
 import { LoadProcess, LoadSample, Owner, programName, share } from './session-load';
-import { isServiceByName } from './shared-services';
+import { serviceByName } from './shared-services';
 
 /** From here on a part of the tree is worth pausing; helpers such as MCP servers stay below, and Claude would hang without them. */
 export const PAUSE_FROM = { rssKb: 300 * 1024, cpu: 100 };
@@ -76,7 +76,7 @@ export const neverStopped = (
 ): Set<number> => {
   const never = new Set<number>();
   const isAgent = (p: Node) => registered.has(p.pid) || isClaudeCommand(p.comm);
-  const isService = (p: Node) => isServiceByName(p) || services.get(p.pid) === p.start;
+  const isService = (p: Node) => !!serviceByName(p) || services.get(p.pid) === p.start;
   for (const p of table.values()) {
     const above = ancestorsOf(table, p.pid);
     if (isAgent(p) || p.pid === self) {

@@ -109,7 +109,7 @@ describe('whose a process is', () => {
   const owners = ownersOf(t, ROOTS, (pid) => env[pid] ?? null);
   const who = (pid: number) => {
     const o = owners.get(pid);
-    return !o ? null : 'left' in o ? `left ${o.left}` : o.root.sessionId;
+    return !o ? null : 'left' in o ? `left ${o.left}` : 'service' in o ? `in ${o.service}` : o.root.sessionId;
   };
 
   it('goes to the nearest session above it', () => {
@@ -128,7 +128,7 @@ describe('whose a process is', () => {
 
   it('asks only those that can say it: no system programs, no service of Claude Code, nothing under a session or an app', () => {
     expect(pidsToAsk(t, [...ROOTS, { pid: 800, sessionId: GONE }]).sort((a, b) => a - b)).toEqual([50, 300, 301, 400, 401, 402, 500]);
-    expect([700, 701].map(who)).toEqual([null, null]);
+    expect([700, 701].map(who)).toEqual(['in Claude Code’s background service', 'in Claude Code’s background service']);
   });
 
   it('a service that others connect to is nobody’s, with all below it; a session in there is itself', () => {
@@ -148,8 +148,8 @@ describe('whose a process is', () => {
       // What only outlived its parent is still the session's.
       line(600, 1, 900, '0:03.00', 'node'),
     );
-    const o = ownersOf(rows, ROOTS, () => S1, [], (pid) => pid === 300 || pid === 400);
-    expect([300, 301, 400, 401, 500, 501].map((pid) => o.get(pid))).toEqual([null, null, null, null, null, null]);
+    const o = ownersOf(rows, ROOTS, () => S1, [], (pid) => (pid === 300 || pid === 400 ? 'Codex' : null));
+    expect([300, 301, 400, 401, 500, 501].map((pid) => o.get(pid))).toEqual(['Codex', 'Codex', 'Codex', 'Codex', 'tmux', 'tmux'].map((service) => ({ service })));
     expect([110, 201, 600].map((pid) => o.get(pid))).toMatchObject([{ root: { pid: 100 } }, { root: { pid: 200 } }, { root: { pid: 100 } }]);
     expect(pidsToAsk(rows, ROOTS)).not.toContain(501);
   });
@@ -193,7 +193,7 @@ describe('whose a process is', () => {
     const lines = [line(100, 1, 300, '1:00.00', 'claude'), line(300, 1, 70, '0:03.00', 'node')];
     const kind = (rows: string[], oneShots: typeof ROOTS) => {
       const o = ownersOf(table(...rows), ROOTS, () => ONE, oneShots).get(300);
-      return !o ? null : 'left' in o ? 'left' : o.root.pid;
+      return !o || 'service' in o ? null : 'left' in o ? 'left' : o.root.pid;
     };
     expect(kind([...lines, line(110, 100, 200, '0:09.00', 'claude')], [run])).toBe(100);
     // Started by hand: it is nobody's, but not left behind either.
@@ -240,6 +240,14 @@ describe('composeLoad', () => {
 
   it('adds up programs by name, the heaviest first', () => {
     expect(report.sessions[0].programs.map((p) => [p.name, p.processes, Math.round(p.cpu)])).toEqual([['vitest', 2, 290], ['node', 1, 10], ['claude', 1, 3]]);
+  });
+
+  it('what runs in a shared service is in the rest, by the service it runs in', () => {
+    const rows = (time: string) => table(line(500, 1, 5, '0:00.10', 'tmux'), line(501, 500, 90, time, 'node'), line(600, 1, 90, time, 'node'));
+    const r = composeLoad({ at: 0, table: rows('0:01.00') }, { at: 1000, table: rows('0:02.00') }, [], { sessionOfPid: () => S1, scriptOf: () => 'vitest' });
+    // The one on its own names a session that does not run; the one in tmux names it too, and is not asked.
+    expect(r.leftBehind).toMatchObject([{ pids: [600] }]);
+    expect(r.rest.programs).toMatchObject([{ name: 'vitest', within: 'tmux', processes: 1, cpu: 100 }, { name: 'tmux', within: 'tmux' }]);
   });
 
   it('every process is counted once', () => {

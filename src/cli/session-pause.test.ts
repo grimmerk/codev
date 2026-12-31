@@ -37,7 +37,7 @@ const factsOf = (rows: Row[], sessions: Record<number, string>, named: Record<nu
   return {
     before: { at: 0, table: table(0) },
     now,
-    owners: ownersOf(now.table, roots, (pid) => named[pid] ?? null, shots, (pid) => services.includes(pid)),
+    owners: ownersOf(now.table, roots, (pid) => named[pid] ?? null, shots, (pid) => (services.includes(pid) ? 'a service' : null)),
     registered: new Set([...roots, ...shots].map((r) => r.pid)),
     services: new Map(services.map((pid) => [pid, START])),
     scriptOf: (): string | null => null,

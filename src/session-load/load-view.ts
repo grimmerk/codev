@@ -3,7 +3,7 @@
  * words, and the order of the rows. Pure; the reading is src/cli/session-load.ts.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad, TreeLoad } from '../cli/session-load';
-import type { MemoryNow } from './memory';
+import { MemoryNow, NOT_FROM_HERE } from './memory';
 
 export type LoadAnswer =
   | {
@@ -31,7 +31,7 @@ const times = (p: ProgramLoad): string => (p.processes > 1 ? `${p.name} ×${p.pr
 
 /** Its programs, one per line; not those that weigh nothing, nor the session's own process. */
 const programLines = (t: TreeLoad): string[] =>
-  t.programs.filter((p) => !(p.name === 'claude' && p.processes === 1) && (p.cpu >= 0.5 || p.rssKb >= 20 * 1024)).map((p) => `${times(p)}: ${percent(p.cpu)}, ${size(p.rssKb)}`);
+  t.programs.filter((p) => !(p.name === 'claude' && p.processes === 1) && (p.cpu >= 0.5 || p.rssKb >= 20 * 1024)).map((p) => `${times(p)}${p.within ? ` in ${p.within}` : ''}: ${percent(p.cpu)}, ${size(p.rssKb)}`);
 
 /** More than one whole core: worth a colour. */
 export const isHeavy = (t: TreeLoad): boolean => t.cpu >= 100;
@@ -46,7 +46,9 @@ export const rowTip = (s: SessionTreeLoad): string =>
 
 export const restTip = (r: LoadReport): string =>
   [
-    r.incomplete ? 'Processes of no session, and some of which could not be found out whose they are' : 'Processes that no session started, as far as can be told',
+    r.incomplete ? 'Processes of no session, and some of which could not be found out whose they are' : 'Processes of no session, as far as can be told',
+    // Which of the sessions started it, or the person, is not to be told there.
+    ...(r.rest.programs.some((p) => p.within) ? [`A session can have started what runs in ${[...new Set(r.rest.programs.flatMap((p) => p.within ?? []))].join(' or ')}: nothing tells it from what others run there, so it ${NOT_FROM_HERE}`] : []),
     ...programLines(r.rest),
   ].join('\n');
 

@@ -46,7 +46,9 @@ Details that matter:
 | `tmux`, `screen`, `zellij` | the person's own windows | `tmux`: the server and what runs in it have the session in their environment. The other two by name only |
 | Rex Server, which lies in `~/Library/Application Support` and so is no installed app | the tabs of every Rex window | a running one that a session had started |
 
-  Not on the list, because nothing names a session there: `redis-server --daemonize` writes its title over its environment; Paseo and Docker run from `/Applications`. PostgreSQL, MySQL and MongoDB were not looked at. A session that keeps a server as its own child (`redis-server` or `next dev` in a background command) can pause it. That a process has cut itself loose from its parent is no sign of a service: test browsers do the same.
+  Such a program is shown with the service it runs in, `vitest ×40 in tmux`, never as one that no session started: a session may well have started it. The warning (§6) says `In tmux: vitest uses 19 GB in 41 programs, and cannot be paused from here`.
+
+  Not on the list, because nothing names a session there: `redis-server --daemonize` writes its title over its environment; Paseo and Docker run from `/Applications`. PostgreSQL, MySQL and MongoDB were not looked at. A session that keeps a server as its own child (`redis-server` or `next dev` in a background command) can pause it. A shared service of another kind that a session started, a Gradle daemon for example, still counts as that session's and is paused with it: it was not looked at. That a process has cut itself loose from its parent is no sign of a service: test browsers do the same.
 - One-shot runs (`claude -p`, the Agent SDK) are not sessions here, as in the rest of CodeV. They count for the session that started them, and so does what they left, as long as they run.
 
 ## 3. CPU and memory
@@ -132,7 +134,7 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 - Nothing is paused without a click or the command. No limits for memory, no other priority.
 - What a closed session left behind cannot be paused, only what a running one started. The pids are there.
 - The live rows keep showing resident sizes, so in the line above them a session can have a higher figure than in its row.
-- Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. So they are in "everything else", by their own names, whoever started that service (§2), and cannot be paused.
+- Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. So they are in "everything else", with "in Codex’s background service" behind their names, whoever started that service (§2), and cannot be paused.
 - What a session runs in a `tmux` window is not seen as the session's, and cannot be paused: nothing tells it from a window of the person's own.
 - Whether `CLAUDE_CODE_SESSION_ID` follows `/clear` and `/branch` for new children was not tested.
 - No history: it says what is, not what was.
