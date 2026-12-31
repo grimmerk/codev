@@ -13,6 +13,15 @@ vi.mock('./electron-actions', () => ({
   saveWorkingFolder: vi.fn(async () => ({ status: 'ok' })),
 }));
 
+/** An element of the side panel: `is`, inside what `within` names besides. */
+const inThePanel = (is: string, value?: string, within: string[] = []) => ({
+  value,
+  matches: (q: string) => q === is,
+  closest(q: string) {
+    return [is, '[data-session-panel]', ...within].includes(q) ? this : null;
+  },
+});
+
 const session = (sessionId: string, over = {}): ListViewSession => ({
   sessionId,
   project: `/w/${sessionId}`,
@@ -265,7 +274,7 @@ describe('registerSwitcherListeners', () => {
         vi.advanceTimersByTime(300);
         return vi.mocked(ctx.refocusRespectingLayers).mock.calls.length;
       };
-      const inPanel = { closest: (q: string) => (q.includes('[data-session-panel]') ? { value: 'half a reply' } : null) };
+      const inPanel = inThePanel('[data-reply-box]', 'half a reply');
       (document as any).activeElement = inPanel;
       expect(await show()).toBe(0);
       // Asked for by its key: what is typed next is a search.
@@ -365,7 +374,7 @@ describe('registerSwitcherListeners', () => {
 
     it('an empty reply box left focused does not take the next search; one just clicked keeps the focus', async () => {
       const { ctx } = await setup();
-      const box = { closest: (q: string) => (q.includes('[data-session-panel]') ? { value: '' } : null) };
+      const box = { ...inThePanel('[data-reply-box]', ''), closest: (q: string) => (q.includes('[data-session-panel]') ? {} : null) };
       (document as any).activeElement = box;
       const press = new Event('pointerdown');
       Object.defineProperty(press, 'target', { value: box });
@@ -377,6 +386,33 @@ describe('registerSwitcherListeners', () => {
       await pushes.onFocusWindow(null);
       vi.advanceTimersByTime(300);
       expect(ctx.refocusRespectingLayers).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['an option', inThePanel('[data-ask-option]', undefined, ['[data-ask-card]'])],
+      ['an empty own text', inThePanel('[data-ask-own]', '', ['[data-ask-card]'])],
+      ['the messages, where a question that ended left them', inThePanel('[data-messages]')],
+    ])('another app and back, with the keys on %s: they stay out of the search box', async (_what, at) => {
+      const { ctx } = await setup();
+      (document as any).activeElement = at;
+      await pushes.onFocusWindow(null);
+      vi.advanceTimersByTime(300);
+      expect(ctx.refocusRespectingLayers).not.toHaveBeenCalled();
+    });
+
+    it('the shortcut asks for a search: it takes the keys from the messages, not from an open question', async () => {
+      const { ctx } = await setup();
+      const open = (at: unknown) => {
+        vi.mocked(ctx.refocusRespectingLayers).mockClear();
+        (document as any).activeElement = at;
+        pushes.onSwitcherOpened(null);
+        vi.advanceTimersByTime(100);
+        return vi.mocked(ctx.refocusRespectingLayers).mock.calls.length;
+      };
+      expect(open(inThePanel('[data-ask-option]', undefined, ['[data-ask-card]']))).toBe(0);
+      expect(open(inThePanel('[data-ask-own]', 'half', ['[data-ask-card]']))).toBe(0);
+      expect(open(inThePanel('[data-messages]'))).toBe(1);
+      expect(open(inThePanel('[data-reply-box]', 'half a reply'))).toBe(1);
     });
 
     it('leaves the selection to the side panel when it keeps its session', async () => {

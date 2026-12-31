@@ -33,8 +33,14 @@ const TABLE: [Happened, Holder[], Goal, Goal, Goal][] = [
   [{ what: 'reply came back', done: false, away: false }, ['messages'], 'stay', 'stay', 'stay'],
   [{ what: 'quote by number', afterCard: true }, HOLDERS, 'stay', 'stay', 'stay'],
   [{ what: 'quote by number', afterCard: false }, HOLDERS, 'reply', 'reply', 'reply'],
-  [{ what: 'window came back', asked: true }, ['nowhere'], 'messages', 'messages', 'messages'],
-  [{ what: 'window came back', asked: false }, ['nowhere'], 'reply', 'reply', 'reply'],
+  [{ what: 'window came back', asked: true }, ['nowhere', 'elsewhere', 'decide button'], 'messages', 'sessions', 'messages'],
+  [{ what: 'window came back', asked: false }, ['nowhere', 'elsewhere', 'decide button'], 'reply', 'sessions', 'reply'],
+  [{ what: 'window came back', asked: true }, ['card', 'own text', 'messages', 'reply'], 'stay', 'stay', 'stay'],
+  [{ what: 'window came back', asked: false }, ['card', 'own text', 'messages', 'reply'], 'stay', 'stay', 'stay'],
+  [{ what: 'window came back', asked: false, justClicked: true }, ['empty reply'], 'stay', 'stay', 'stay'],
+  [{ what: 'window came back', asked: false, justClicked: false }, ['empty reply'], 'stay', 'sessions', 'stay'],
+  [{ what: 'search asked for' }, ['card', 'own text'], 'stay', 'stay', 'stay'],
+  [{ what: 'search asked for' }, ['messages', 'reply', 'empty reply', 'nowhere', 'elsewhere'], 'sessions', 'sessions', 'sessions'],
   [{ what: 'panel clicked' }, ['nowhere', 'messages'], 'sessions', 'sessions', 'sessions'],
   [{ what: 'panel clicked' }, ['card', 'own text', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'stay'],
   [{ what: 'arrow in the panel' }, ['nowhere', 'messages', 'empty reply'], 'sessions', 'sessions', 'sessions'],
@@ -47,6 +53,7 @@ describe('who gets the keyboard', () => {
   });
 
   const REPLIES = [true, false].flatMap((done) => [true, false].map((away) => ({ what: 'reply came back', done, away })));
+  const BACK = [true, false].map((asked) => ({ what: 'window came back', asked }));
   // The two rules, over everything there is, so that a new line of the table cannot break them.
   it('a question that comes by itself never takes it', () => {
     for (const view of VIEWS) for (const holder of HOLDERS) for (const touched of [true, false]) expect(keyboardGoal(view, holder, shown(false, touched))).toBe('stay');
@@ -55,7 +62,7 @@ describe('who gets the keyboard', () => {
   it('what leaves a card never lands in a box that can send, search or resume', () => {
     for (const view of VIEWS)
       for (const holder of ['card', 'own text', 'messages', 'nowhere'] as const)
-        for (const event of [{ what: 'question went' }, { what: 'answered' }, { what: 'quote by number', afterCard: true }, ...(holder === 'nowhere' ? [] : REPLIES)] as Happened[]) {
+        for (const event of [{ what: 'question went' }, { what: 'answered' }, { what: 'quote by number', afterCard: true }, ...(holder === 'nowhere' ? [] : [...REPLIES, ...BACK])] as Happened[]) {
           const goal = keyboardGoal(view, holder, event);
           expect(['reply', 'find', 'sessions']).not.toContain(goal);
           // Decide mode goes on to another session: a view that opens, with rules of its own for a key meant for the last one.

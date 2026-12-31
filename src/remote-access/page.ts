@@ -445,7 +445,8 @@ export const PAGE_JS = `
     a.card = { note: note, withdraw: withdraw, busy: function (on) { send.disabled = yes.disabled = on; },
       // The button stands where Send was: the second tap of a double tap must not be its answer.
       ask: function (text) { words.textContent = text; confirm.hidden = false; send.hidden = true; if (confirm.scrollIntoView) confirm.scrollIntoView({ block: 'nearest' }); } };
-    if (a.posting) { a.card.busy(true); note.textContent = 'Your answer is on its way\\u2026'; }
+    if (a.posting) { a.card.busy(true); note.textContent = onItsWay(a); }
+    else if (a.unsure) note.textContent = UNSURE;
     // One POST. The first tap has no key and sends nothing: CodeV answers with the words
     // it would send and a key for them, and only the second tap brings that back.
     function post(key) {
@@ -455,43 +456,59 @@ export const PAGE_JS = `
     }
     send.addEventListener('click', function () { post(''); });
     yes.addEventListener('click', function () { if (a.key && Date.now() - a.askedAt > SETTLE_MS) post(a.key); });
-    no.addEventListener('click', function () { withdraw(); note.textContent = 'Not sent.'; });
+    no.addEventListener('click', function () { withdraw(); note.textContent = a.unsure ? UNSURE : 'Not sent.'; });
     redraw.forEach(function (f) { f(); });
     box.hidden = false;
     state.ask = a;
   }
 
+  // Longer than the Mac needs. Without an end one lost answer would keep every Send of the page off.
+  var ANSWER_MS = 15000;
+
   // What comes back belongs to the question, whatever is on the page by then: its card, another one, another session.
   function sendAnswer(a, key, choices) {
-    state.busy = a.posting = true; setReplyState();
+    state.busy = a.posting = true; a.sending = !!key; setReplyState();
     a.card.busy(true); a.card.note.textContent = key ? 'Sending\\u2026' : 'Looking\\u2026';
     var body = { id: a.session, request: a.id, nonce: a.nonce, choices: choices };
     if (key) body.confirm = key;
-    return api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
-      var d = r.data || {};
-      a.posting = false;
-      a.card.note.textContent = '';
-      if (d.ok) return over(a, '\\u2713 ' + d.message, true);
-      if (d.via === 'over') return over(a, a.unsure ? MAYBE : d.message);
-      // The Mac still has the question, and a poll had not: ask again what is open.
-      if (a.left) { a.left = false; state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
-      if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.card.ask(d.message); }
-      else a.card.note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
-    }).catch(function (e) {
-      a.posting = false;
+    var waits = true;
+    // Once: the page is free again, for whatever is sent next.
+    function free() {
+      waits = false; clearTimeout(timer);
+      state.busy = a.posting = false; a.card.busy(false); setReplyState();
+    }
+    // No answer. Only the second tap sends anything, and that may have arrived; from then on it is not certain.
+    function lost(why) {
+      free();
       if (key) a.unsure = true;
       if (a.left) return say(a, a.unsure ? MAYBE : GONE);
       a.card.withdraw();
-      a.card.note.textContent = 'No answer from the Mac: ' + (e && e.message || e) + '. Look at the session before you send again.';
-    }).then(function () {
-      state.busy = false; a.card.busy(false); setReplyState();
-      if (a.done) setTimeout(function () { loadDetail('poll'); }, 1000);
-    });
+      a.card.note.textContent = 'No answer from the Mac' + (why ? ': ' + why : '') + '. ' + (a.unsure ? UNSURE : 'Nothing was sent.');
+    }
+    var timer = setTimeout(function () { if (waits) lost(''); }, ANSWER_MS);
+    return api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
+      var d = r.data || {}, late = !waits;
+      if (!late) { free(); a.card.note.textContent = ''; }
+      // Late, but it says what is true: an uncertain word is taken back. A later tap may have settled it already.
+      if (a.done) return;
+      if (d.ok || d.via === 'over') {
+        over(a, d.ok ? '\\u2713 ' + d.message : a.unsure ? MAYBE : d.message, d.ok);
+        setTimeout(function () { loadDetail('poll'); }, 1000);
+        return;
+      }
+      if (late) return;
+      // The Mac still has the question, and a poll had not: ask again what is open.
+      if (a.left) { a.left = false; unsay(a); state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
+      if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.card.ask(d.message); }
+      else a.card.note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
+    }).catch(function (e) { if (waits) lost(e && e.message || String(e)); });
   }
 
   // After an answer whose confirmation got lost: nobody here knows.
   var MAYBE = 'The question is not open any more. Your answer may have arrived: look at the conversation above.';
   var GONE = 'The question was answered somewhere else, or the session went on. Nothing was sent from here.';
+
+  var UNSURE = 'Your answer may have arrived: look at the session before you send again.';
 
   // The Mac has taken the answer, or refused it for good. Nothing else ends a question for this page.
   function over(a, text, sent) {
@@ -499,13 +516,16 @@ export const PAGE_JS = `
     say(a, text, sent);
   }
 
+  function onItsWay(a) { return a.sending ? 'Your answer is on its way\\u2026' : 'Looking at the question on the Mac\\u2026'; }
+  function unsay(a) { state.said = state.said.filter(function (o) { return o.id !== a.id; }); drawSaid(); }
+
   // What came of a question stays above the next one, and so do words that were not sent.
   function say(a, text, sent) {
     if (state.ask === a) { state.ask = null; $('ask').hidden = true; }
     var kept = sent ? '' : a.choices.map(function (c) { return c.text.trim(); }).filter(Boolean).join('\\n\\n');
     // A good word is over with the next one; a refusal is not.
     state.said = state.said.filter(function (o) { return o.id !== a.id && !(o.sent && o.session === a.session); });
-    state.said.push({ id: a.id, session: a.session, text: text, kept: kept, sent: !!sent, unsure: a.unsure });
+    state.said.push({ id: a.id, session: a.session, text: text, kept: kept, sent: !!sent, unsure: a.unsure, pending: a.posting });
     drawSaid();
   }
 
@@ -516,7 +536,7 @@ export const PAGE_JS = `
       box.appendChild(el('div', 'outcome', o.text));
       if (!o.kept) return;
       var kept = el('div', 'kept'); box.appendChild(kept);
-      kept.appendChild(el('div', '', o.unsure ? 'What you wrote, in case it did not arrive:' : 'What you wrote was not sent:'));
+      kept.appendChild(el('div', '', o.pending ? 'What you wrote:' : o.unsure ? 'What you wrote, in case it did not arrive:' : 'What you wrote was not sent:'));
       var words = el('div', 'words', o.kept); kept.appendChild(words);
       var row = el('div', 'confirmRow'); kept.appendChild(row);
       var copy = el('button', 'keptCopy', 'Copy'); copy.type = 'button'; row.appendChild(copy);
@@ -536,8 +556,7 @@ export const PAGE_JS = `
     // One poll without it proves nothing (the Mac looked at a bad moment): a question that is back is open.
     else if (known && known.left) {
       known.left = false;
-      state.said = state.said.filter(function (o) { return o.id !== known.id; });
-      drawSaid();
+      unsay(known);
     }
     // Every other question of this session is not there now, also one that went while another session was on the page.
     Object.keys(state.asked).forEach(function (id) {
@@ -546,8 +565,9 @@ export const PAGE_JS = `
       a.left = true;
       var shown = state.ask === a;
       if (shown) { state.ask = null; $('ask').hidden = true; }
-      // A tap is on its way: its answer says what came of it.
-      if (!a.posting && (shown || a.began || a.unsure)) say(a, a.unsure ? MAYBE : GONE);
+      // A tap is on its way: its answer, or the end of the wait, says what came of it.
+      if (a.posting) say(a, onItsWay(a));
+      else if (shown || a.began || a.unsure) say(a, a.unsure ? MAYBE : GONE);
     });
     if (ask && !(state.ask && state.ask.id === ask.id)) buildAsk(ask);
   }
@@ -660,7 +680,7 @@ export const PAGE_JS = `
     if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
     // Read, except for words that nobody has copied yet.
     var left = state.id;
-    state.said = state.said.filter(function (o) { return o.session !== left || o.kept; });
+    state.said = state.said.filter(function (o) { return o.session !== left || o.kept || o.pending; });
     if (id && state.drafts[id]) box.value = state.drafts[id];
     seen = box.value;
     state.id = id; state.visit += 1; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;

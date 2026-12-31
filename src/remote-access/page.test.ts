@@ -104,6 +104,9 @@ const loadPage = (
   };
   const winListeners: Record<string, (() => void)[]> = {};
   const copied: string[] = [];
+  /** They run only when a test says so. */
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let lastTimer = 0;
   const ctx = {
     navigator: { clipboard: { writeText: async (t: string) => void copied.push(t) } },
     document: {
@@ -116,8 +119,8 @@ const loadPage = (
     location: { hash: `#s=${SID}`, reload: () => undefined },
     history: { length: 1, back: () => undefined },
     fetch,
-    setTimeout: () => 0,
-    clearTimeout: () => undefined,
+    setTimeout: (fn: () => void, ms: number) => (timers.set(++lastTimer, { fn, ms }), lastTimer),
+    clearTimeout: (t: number) => void timers.delete(t),
     setInterval: (fn: () => void) => ((poll = fn), 0),
     Date,
     Uint8Array,
@@ -144,6 +147,11 @@ const loadPage = (
       await settle();
     },
     settle,
+    /** So long nobody answered: the timers of this length run out. */
+    after: async (ms: number) => {
+      for (const [t, timer] of [...timers]) if (timer.ms === ms && timers.delete(t)) timer.fn();
+      await settle();
+    },
     /** The page comes to the front. */
     visible: async () => {
       for (const fn of docListeners.visibilitychange ?? []) fn();
@@ -871,7 +879,7 @@ describe('remote page: an open question is answered there, with a second tap', (
     await p.settle();
     Object.assign(p.session, { key: 'k2', ask: NEXT });
     await p.poll();
-    expect(p.$('askSaid').hidden).toBe(true); // nobody knows yet
+    expect(p.$('askSaid').all).toContain('Your answer is on its way');
     answer(OVER);
     await p.settle();
     await p.settle();
@@ -922,6 +930,115 @@ describe('remote page: an open question is answered there, with a second tap', (
     await p.settle();
     await p.settle();
     expect([p.$('ask').hidden, p.$('title').textContent, p.$('askSaid').hidden]).toEqual([false, 'new', true]);
+  });
+
+  describe('the Mac does not answer', () => {
+    const WAIT = 15_000;
+    /** Both taps; the answer to the second comes when `reply` is called, or never. */
+    const sent = async () => {
+      let reply: (v: unknown) => void = () => undefined;
+      const p = await open((body) => (body.confirm ? (new Promise((r) => (reply = r)) as never) : CONFIRM));
+      await p.opt(1);
+      p.write(1, 'plums');
+      await p.send();
+      now += 1000;
+      p.find('askYes')[0].fire('click');
+      await p.settle();
+      return { p, reply: async (v: unknown) => (reply(v), await p.settle(), await p.settle()) };
+    };
+
+    it('and a poll comes without the question: on its way, then not certain; the words stay, and Send works again', async () => {
+      const { p, reply } = await sent();
+      Object.assign(p.session, { key: 'k2', ask: null });
+      await p.poll();
+      expect(p.$('ask').hidden).toBe(true);
+      expect(p.$('askSaid').all).toContain('Your answer is on its way');
+      expect(p.$('askSaid').all).toContain('plums');
+      expect(p.$('askSaid').all).not.toContain('not sent');
+      // Another session, and back: it is still on its way, and Send is off everywhere.
+      p.go(SID2);
+      await p.settle();
+      expect(p.$('replySend').disabled).toBe(true);
+      p.go(SID);
+      await p.settle();
+      expect(p.$('askSaid').all).toContain('Your answer is on its way');
+      await p.after(WAIT);
+      expect(p.$('replySend').disabled).toBe(false);
+      expect(p.$('askSaid').all).toContain('Your answer may have arrived');
+      expect(p.$('askSaid').all).toContain('in case it did not arrive');
+      expect(p.$('askSaid').all).toContain('plums');
+      expect(p.$('askSaid').all).not.toContain('Nothing was sent');
+      // The Mac was only slow: its word replaces the uncertain one.
+      await reply(DONE);
+      expect(p.$('askSaid').all).toBe('✓ Sent.');
+    });
+
+    it('and the question is still there: the card says that it is not certain, and can be sent again', async () => {
+      const { p } = await sent();
+      await p.after(WAIT);
+      expect(p.$('ask').hidden).toBe(false);
+      expect(p.find('askNote')[0].textContent).toBe('No answer from the Mac. Your answer may have arrived: look at the session before you send again.');
+      expect(p.find('own')[1].value).toBe('plums');
+      // Also when the session is opened again.
+      p.go(SID2);
+      p.go(SID);
+      await p.settle();
+      expect(p.find('askNote')[0].textContent).toContain('may have arrived');
+      now += 1000;
+      await p.send();
+      expect(p.posts).toHaveLength(3);
+      expect(p.posts[2].body).not.toHaveProperty('confirm');
+    });
+
+    it('a late answer does not free the page while the next one is on its way', async () => {
+      const replies: ((v: unknown) => void)[] = [];
+      const p = await open(() => (p.posts.length === 1 ? CONFIRM : (new Promise((r) => replies.push(r)) as never)));
+      await p.opt(1);
+      await p.send();
+      await p.yes(); // nobody answers
+      await p.after(WAIT);
+      await p.send(); // looks again, and nobody answers yet
+      expect([p.posts.length, p.$('replySend').disabled]).toEqual([3, true]);
+      replies[0]({ status: 500, data: { error: 'late' } });
+      await p.settle();
+      await p.settle();
+      expect(p.$('replySend').disabled).toBe(true);
+      expect(p.find('askNote')[0].textContent).toContain('Looking');
+      replies[1](CONFIRM);
+      await p.settle();
+      await p.settle();
+      expect([p.$('replySend').disabled, p.find('askConfirm')[0].hidden]).toEqual([false, false]);
+    });
+
+    it('once it is not certain it stays so: also after Cancel, and when the next first tap is lost', async () => {
+      const p = await open(() => (p.posts.length === 1 || p.posts.length === 3 ? CONFIRM : (new Promise(() => undefined) as never)));
+      await p.opt(1);
+      await p.send();
+      await p.yes();
+      await p.after(WAIT);
+      await p.send();
+      await p.tap(p.find('askNo')[0]);
+      expect(p.find('askNote')[0].textContent).toContain('may have arrived');
+      await p.send();
+      await p.after(WAIT);
+      expect(p.find('askNote')[0].textContent).toBe('No answer from the Mac. Your answer may have arrived: look at the session before you send again.');
+    });
+
+    it('to the first tap: nothing was sent, and it says so', async () => {
+      const p = await open(() => new Promise(() => undefined) as never);
+      await p.opt(1);
+      await p.send();
+      await p.after(WAIT);
+      expect(p.find('askNote')[0].textContent).toBe('No answer from the Mac. Nothing was sent.');
+      expect(p.$('replySend').disabled).toBe(false);
+    });
+
+    it('an answer in time ends the wait', async () => {
+      const { p, reply } = await sent();
+      await reply(DONE);
+      await p.after(WAIT);
+      expect(p.$('askSaid').all).toBe('✓ Sent.');
+    });
   });
 
   it('a first tap on its way while the question goes: no confirmation for a question that is gone, but a word', async () => {

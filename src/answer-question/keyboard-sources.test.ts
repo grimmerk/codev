@@ -4,6 +4,10 @@
  * every view that can show a question: each line that sets the focus, or makes
  * something focusable, either does what `keyboardGoal` said or stands here with
  * its reason. A new one fails until somebody has thought about it.
+ *
+ * It sees only what is written as a focus. A call that moves the keys through
+ * another function (`focusList`, `refocusRespectingLayers`, `onLeave`) is held
+ * by tests of what happens: register-listeners.test.ts, use-session-panel.test.ts.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -12,9 +16,9 @@ import { expect, it } from 'vitest';
 const SRC = path.join(__dirname, '..');
 /** Whole folders, so that a new file is read too. */
 const FOLDERS = ['answer-question', 'session-panel', 'decide', 'open-questions', 'quote-reply'];
-const FILES = ['session-conversation-ui.tsx', 'conversation-items-ui.tsx', 'switcher/use-keyboard-layers.ts', 'reply-images/use-reply-files.ts'];
+const FILES = ['session-conversation-ui.tsx', 'conversation-items-ui.tsx', 'session-identity-ui.tsx', 'switcher/use-keyboard-layers.ts', 'switcher/register-listeners.ts', 'reply-images/use-reply-files.ts'];
 
-const TOUCHES = /\.focus\(|focusAtEnd\(|focusMessages\(|autoFocus|tab[iI]ndex/;
+const TOUCHES = /\.focus(?:\?\.)?\(|focusAtEnd\(|focusMessages\(|autoFocus|tab[iI]ndex/;
 
 /** A piece of the line → why it may be there. `goal`: it does what keyboardGoal answered. */
 const KNOWN: Record<string, [piece: string, reason: string][]> = {
@@ -56,6 +60,15 @@ const KNOWN: Record<string, [piece: string, reason: string][]> = {
     ['  box.focus();', 'goal: reply, in focusAtEnd'],
   ],
   'quote-reply/QuoteLayer.tsx': [['tabIndex={-1}', 'the buttons beside selected text: for the mouse, the keys are q and t']],
+  'session-identity-ui.tsx': [
+    ['            tabIndex={empty ? -1 : 0}', 'a line of the details (⌘I), which has no question'],
+    ['                e.currentTarget.focus({ preventScroll: true });', 'the details: the pointer moves the line that has the keys'],
+    ['      ?.focus();', 'the details: ↑ ↓'],
+    ['    else dialogRef.current?.focus();', 'the details open'],
+    ['        tabIndex={-1}', 'the details, for the line above'],
+    ['        tabIndex={0}', 'the right-click menu'],
+    ['        ref={(el) => el?.focus()}', 'the right-click menu opens'],
+  ],
   'switcher/use-keyboard-layers.ts': [
     ['paletteInputRef.current?.focus();', 'the command palette is open above the view'],
     ['return focusMessages(messages);', 'goal: messages (window came back)'],
