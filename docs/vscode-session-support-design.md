@@ -163,7 +163,7 @@ VS Code sessions require fundamentally different handling from terminal sessions
 | Operation | Cost | Notes |
 |-----------|------|-------|
 | Detection (active) | +0ms | Same `sessions/*.json` read, removed filter |
-| JSONL scan (closed) | the directory listings | The `entrypoint` of each file is read once per run of the app, in process (`src/transcript-entrypoint.ts`); cached 30s |
+| JSONL scan (closed) | the directory listings | The `entrypoint` of a file is read in process, and again only when the file changed (`src/transcript-entrypoint.ts`); cached 30s |
 | Hooks index skip | saves one read per file | Known VS Code sessions skip the entrypoint check |
 | head/tail read per session | ~5-10ms | Parallel head-20 + tail-100 + grep-c |
 | ai-title | none of its own | Found by the title scan |

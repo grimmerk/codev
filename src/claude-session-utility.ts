@@ -157,6 +157,7 @@ import { shellAnswer } from './cli/patience';
 import { execLine } from './cli/shell-line';
 import { readAdded } from './transcript-added';
 import { createEntrypointReader } from './transcript-entrypoint';
+import { isUnchanged, ReadMark } from './transcript-mark';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
@@ -267,7 +268,7 @@ export const invalidateSessionCache = () => {
   cachedPRRefs = null;
   cachedForkedFrom = null;
   enrichedFileState.clear();
-  prRefBytes.clear();
+  readMarks.clear();
   historyScanner.clear();
   backgroundJobs.clear();
   // The disk cache is still valid (freshness is per file, by mtime+size);
@@ -848,11 +849,11 @@ export const scanClosedVSCodeSessions = async (
       const sessionId = f.replace('.jsonl', '');
       if (knownIds.has(sessionId) || activeSessionIds.has(sessionId)) continue;
       const jsonlPath = path.join(dirPath, f);
-      const entrypoint = entrypointReader.known(jsonlPath);
-      if (!entrypoint) unsniffed.push({ sessionId, jsonlPath });
-      else if (isTranscriptOnlyEntrypoint(entrypoint)) {
+      const known = entrypointReader.known(jsonlPath);
+      if (!known) unsniffed.push({ sessionId, jsonlPath });
+      else if (isTranscriptOnlyEntrypoint(known.entrypoint)) {
         // cwd will be read from JSONL content (directory name decode is lossy)
-        vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
+        vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint: known.entrypoint });
       }
     }
   }
@@ -2714,9 +2715,9 @@ let cachedForkedFrom: Map<string, string> | null = null;
 // every popup interaction kicked off another multi-second full rescan.
 const enrichedFileState = new Map<string, { mtimeMs: number; size: number }>();
 // How far each transcript was read for PR references, the PR link and the
-// recap (whole lines). Transcripts are append-only, so the next pass reads
-// only what was added (transcript-added.ts).
-const prRefBytes = new Map<string, number>();
+// recap (whole lines). The next pass reads only what was added, as long as the
+// text before that is still the text that was read (transcript-mark.ts).
+const readMarks = new Map<string, ReadMark>();
 // Serialize scans: concurrent callers queue up and then mostly hit the
 // accumulated cache (correct even when they pass different session sets).
 let enrichmentQueue: Promise<void> = Promise.resolve();
@@ -2738,7 +2739,7 @@ const currentEnrichmentState = (): EnrichmentState => ({
   prLinks: (cachedPRLinks ??= new Map()),
   recaps: (cachedRecaps ??= new Map()),
   prRefs: (cachedPRRefs ??= new Map()),
-  prRefBytes,
+  readMarks,
   forkedFrom: (cachedForkedFrom ??= new Map()),
 });
 
@@ -2758,7 +2759,7 @@ const ensureEnrichmentLoaded = (): void => {
   fill(mem.prLinks, disk.prLinks);
   fill(mem.recaps, disk.recaps);
   fill(mem.prRefs, disk.prRefs);
-  fill(mem.prRefBytes, disk.prRefBytes);
+  fill(mem.readMarks, disk.readMarks);
   fill(mem.forkedFrom, disk.forkedFrom);
   if (disk.fileState.size > 0) {
     console.log(
@@ -2895,13 +2896,16 @@ export const loadSessionEnrichment = async (
         toReadHead.push({ id: session.sessionId, jsonlPath });
       }
       const prev = enrichedFileState.get(session.sessionId);
-      // A file whose miner pass failed has state but no offset; it is
-      // re-read rather than skipped forever.
+      // A file whose pass failed has state but no mark; it is re-read
+      // rather than skipped forever. The mark also tells this file from
+      // another account's with the same session id.
+      const mark = readMarks.get(session.sessionId);
       if (
         prev &&
         prev.mtimeMs === stat.mtimeMs &&
         prev.size === stat.size &&
-        prRefBytes.has(session.sessionId)
+        mark &&
+        isUnchanged(mark, stat)
       ) {
         continue;
       }
@@ -2928,16 +2932,12 @@ export const loadSessionEnrichment = async (
         // measured tail -5 hit 0, tail -20 hit 12).
         // The rest (the PR references the assistant mentioned (issue #140),
         // the last PR link, the last recap) comes from what was added since
-        // the last pass (transcript-added.ts); from the start when the file
-        // shrank (a rewritten transcript), in which case the old references
-        // go too.
+        // the last pass (transcript-added.ts).
         const id = session.sessionId;
-        const prevBytes = prRefBytes.get(id) ?? 0;
-        const from = prevBytes <= size ? prevBytes : 0;
-        const known = from === 0 ? [] : (prRefs.get(id) ?? []);
+        const known = prRefs.get(id) ?? [];
         const [found, added, tailOutput] = await Promise.all([
           readTranscriptTitleAsync(jsonlPath, 1024 * 1024),
-          readAdded(jsonlPath, from, size, new Set(known)),
+          readAdded(jsonlPath, readMarks.get(id), known),
           readTailUtf8(jsonlPath, 256 * 1024),
         ]);
 
@@ -2957,12 +2957,19 @@ export const loadSessionEnrichment = async (
         }
 
         if (added) {
+          // Read from the start: the file is not the one that was read, so
+          // what was known came from text that may be gone.
+          if (added.fromStart) {
+            prLinks.delete(id);
+            recaps.delete(id);
+            prRefs.delete(id);
+          }
           if (added.prLink) prLinks.set(id, added.prLink);
           if (added.recap) recaps.set(id, added.recap);
-          const all = [...known, ...added.refs];
-          if (all.length > 0) prRefs.set(id, all);
-          else prRefs.delete(id);
-          prRefBytes.set(id, added.scannedTo);
+          if (added.refs.length > 0) {
+            prRefs.set(id, [...(prRefs.get(id) ?? []), ...added.refs]);
+          }
+          readMarks.set(id, added.mark);
         }
 
         // Mark fresh ONLY when every read succeeded — a failed pass stays

@@ -10,6 +10,24 @@
 import { useState } from 'react';
 import { mergeExpired } from '../session-expired';
 
+/**
+ * Main's answer laid over what was known. `asked` has a key for each session
+ * that main looked at for this answer: one of those without a value has none
+ * now (its transcript can have been replaced). The others keep what they had.
+ */
+export const withAnswer = <T>(
+  prev: Record<string, T>,
+  answer: Record<string, T>,
+  asked: Record<string, unknown> = {},
+): Record<string, T> => {
+  const gone = Object.keys(asked).filter((id) => id in prev && !(id in answer));
+  // The same object when there is nothing to say: no render for it.
+  if (gone.length === 0 && Object.keys(answer).length === 0) return prev;
+  const next = { ...prev, ...answer };
+  for (const id of gone) delete next[id];
+  return next;
+};
+
 /** Every map is by session id. An answer adds to it; `expired` and `archived` marks can also be taken back. `applyEnrichment` is the one way in. */
 export const useSessionEnrichment = () => {
   const [customTitles, setCustomTitles] = useState<Record<string, string>>({});
@@ -48,12 +66,11 @@ export const useSessionEnrichment = () => {
     if (enrichment.branches && Object.keys(enrichment.branches).length > 0) {
       setBranches((prev: Record<string, string>) => ({ ...prev, ...enrichment.branches }));
     }
-    if (enrichment.prLinks && Object.keys(enrichment.prLinks).length > 0) {
-      setPrLinks((prev) => ({ ...prev, ...enrichment.prLinks }));
-    }
-    if (enrichment.recaps && Object.keys(enrichment.recaps).length > 0) {
-      setRecaps((prev) => ({ ...prev, ...enrichment.recaps }));
-    }
+    const { prLinks: links, recaps: said, expired: asked } = enrichment;
+    // Not even asked for a render when it says nothing about anybody.
+    const says = (part: object | undefined) => !!part && (!!asked || Object.keys(part).length > 0);
+    if (says(links)) setPrLinks((prev) => withAnswer(prev, links, asked));
+    if (says(said)) setRecaps((prev) => withAnswer(prev, said, asked));
   };
   return {
     customTitles,

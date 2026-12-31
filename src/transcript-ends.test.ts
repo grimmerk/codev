@@ -114,7 +114,8 @@ describe('createLineCounter: a file that grows', () => {
 
   it('reads only what is new', async () => {
     const count = createLineCounter(WORD);
-    const end = `${'end '.repeat(60)}\n`;
+    // Longer than the text that is compared (transcript-mark.ts).
+    const end = `${'end '.repeat(1100)}\n`;
     fs.writeFileSync(file, `${WORD}\n${WORD}\n${end}`);
     expect(await count(file)).toBe(2);
     // Changed far before its end, which no transcript is: that part is not read again.

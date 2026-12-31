@@ -6,9 +6,10 @@
  * had changed, each time the window opened. A running session changes all the
  * time, and transcripts grow to hundreds of MB: with twenty running sessions of
  * 4 GB together, one look at the list read 8 GB in up to forty programs, and
- * the PR badges came when the slowest was through. A transcript is only ever
- * added to, and the references were already read from where the last pass
- * stopped. So all three come from that one read now, in this process.
+ * the PR badges came when the slowest was through. The references were already
+ * read from where the last pass stopped, so all three come from that one read
+ * now, in this process. When the text before that point is not the text that was
+ * read, it begins at the start again (transcript-mark.ts).
  *
  * No Electron imports, so this runs under vitest.
  */
@@ -16,16 +17,19 @@ import * as fs from 'fs';
 
 import { withoutRecapHint } from './cli/transcript-record';
 import { minePrRefs } from './enrichment-cache';
+import { goOnFrom, markOf, ReadMark, tailAfter } from './transcript-mark';
 
 export interface Added {
-  /** PR references not in `seen`, in the order they were written. */
+  /** PR references that were not known, in the order they were written. */
   refs: string[];
-  /** The last one in what was read; absent when there is none. */
+  /** The last one in what was read; undefined when there is none. */
   prLink?: { prNumber: number; prUrl: string };
-  /** The last one in what was read; absent when there is none. */
+  /** The last one in what was read; undefined when there is none. */
   recap?: { text: string; at: string };
-  /** The byte after the last whole line: the next pass starts here. */
-  scannedTo: number;
+  /** It was read from its first byte: what was known of it before is not in this file, or is in here. */
+  fromStart: boolean;
+  /** The end of the last whole line: the next pass goes on from here. */
+  mark: ReadMark;
 }
 
 const NEWLINE = 0x0a;
@@ -77,26 +81,34 @@ const recapOf = (r: any): Added['recap'] => {
 };
 
 /**
- * Reads `[from, size)`, whole lines only. `from` is a `scannedTo` of an earlier
- * pass, or 0. Null when the file cannot be read: nothing was learned, so the
- * caller keeps what it has and asks again.
+ * Reads on from where the last pass stopped, whole lines only; from the start
+ * when the text before that is not what was read (`goOnFrom`). `known`: the
+ * references found so far. Null when the file cannot be read: nothing was
+ * learned, so the caller keeps what it has and asks again.
  */
 export const readAdded = async (
   file: string,
-  from: number,
-  size: number,
-  seen: Set<string>,
+  before: ReadMark | undefined,
+  known: readonly string[],
   chunkBytes = CHUNK_BYTES,
 ): Promise<Added | null> => {
   let fh: fs.promises.FileHandle | null = null;
   try {
     fh = await fs.promises.open(file, 'r');
-    const added: Added = { refs: [], scannedTo: from };
-    let pos = from;
+    // Of the open file: a path can be another file a moment later.
+    const stat = await fh.stat();
+    const from = await goOnFrom(fh, stat, before);
+    let { tail } = from;
+    const fromStart = from.at === 0;
+    const seen = new Set(fromStart ? [] : known);
+    const refs: string[] = [];
+    let prLink: Added['prLink'];
+    let recap: Added['recap'];
+    let pos = from.at;
     // Bytes, not text: a character that a piece cuts in two is put together again.
     let carry: Buffer = Buffer.alloc(0);
-    while (pos < size) {
-      const buf = Buffer.alloc(Math.min(chunkBytes, size - pos));
+    while (pos < stat.size) {
+      const buf = Buffer.alloc(Math.min(chunkBytes, stat.size - pos));
       // Casts here and below: this @types/node mistypes Buffer against Uint8Array.
       const { bytesRead } = await fh.read(
         buf as unknown as Uint8Array,
@@ -116,18 +128,22 @@ export const readAdded = async (
         continue;
       }
       const lines = chunk.subarray(0, lastNewline + 1);
-      added.refs.push(...minePrRefs(lines.toString('utf-8'), seen));
-      added.prLink =
-        lastOf(lines, '"type":"pr-link"', prLinkOf) ?? added.prLink;
-      added.recap =
-        lastOf(lines, '"subtype":"away_summary"', recapOf) ?? added.recap;
+      refs.push(...minePrRefs(lines.toString('utf-8'), seen));
+      prLink = lastOf(lines, '"type":"pr-link"', prLinkOf) ?? prLink;
+      recap = lastOf(lines, '"subtype":"away_summary"', recapOf) ?? recap;
+      tail = tailAfter(tail, lines);
       carry = Buffer.from(
         chunk.subarray(lastNewline + 1) as unknown as Uint8Array,
       );
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    added.scannedTo = pos - carry.length;
-    return added;
+    return {
+      refs,
+      prLink,
+      recap,
+      fromStart,
+      mark: markOf(stat, pos - carry.length, tail),
+    };
   } catch {
     return null;
   } finally {
