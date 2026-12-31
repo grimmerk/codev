@@ -166,7 +166,7 @@ export const SessionPanel: FC<{
           // focus itself (into the reply box), or it is an open question's.
           setTimeout(() => {
             const a = document.activeElement as HTMLElement | null;
-            const holder = a?.closest('textarea, input, [role="dialog"], [data-ask-card], [data-messages]') ? holderOf(a) : 'nowhere';
+            const holder = a?.closest('textarea, input, [role="dialog"], [data-ask-card]') ? holderOf(a) : 'nowhere';
             if (keyboardGoal('panel', holder, { what: 'panel clicked' }) === 'sessions') props.focusList();
           }, 0);
         }}

@@ -8,6 +8,7 @@
  */
 import { useEffect, useRef } from 'react';
 import type { MutableRefObject, RefObject } from 'react';
+import { focusMessages, keyboardGoal } from '../answer-question/keyboard';
 import type { useSessionIdentityUi } from '../session-identity-ui';
 import type { LaunchAccount } from './LaunchAccountPicker';
 import type { GroupPrompt } from './PinGroupDialog';
@@ -84,9 +85,12 @@ export const useKeyboardLayers = (ctx: UseKeyboardLayersContext) => {
     const layers = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
     const top = layers[layers.length - 1];
     if (!top || top.contains(document.activeElement)) return;
+    // With a question on screen its options and fields come first in the page, and a key would choose there.
+    const messages = top.querySelector<HTMLElement>('[data-messages]');
+    const event = { what: 'window came back', asked: !!top.querySelector('[data-ask-card]') } as const;
+    if (messages && keyboardGoal(top.matches('[data-decide]') ? 'decide' : 'window', 'nowhere', event) === 'messages') return focusMessages(messages);
     const target =
-      // Never the own-text field of an open question: a reply would become its answer.
-      top.querySelector<HTMLElement>('textarea:not([disabled]):not([data-ask-own])') ??
+      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
       top.querySelector<HTMLElement>('input:not([disabled])') ??
       top.querySelector<HTMLElement>('[tabindex="0"]') ??
       top;

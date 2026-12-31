@@ -135,7 +135,7 @@ D2 — where an answer can come from, and the one way it takes
 
 **Keys.** On the card `1` to `9` choose an option of the question that has the keyboard, and so does `Space` on an option. `↑` `↓` go through its options, the own text and on to the next question, `Tab` goes on, `⌘↩` sends. `↩` alone never chooses: after a number it is pressed to go on, and would change the answer or take it back. In a one-choice question a number chooses and never takes back, and the keyboard goes on to the next question without an answer. For 0.3 s after that the same number does nothing, and a held key never repeats: the second press of a double press would otherwise choose in the next question. From anywhere else in the view `⌘1` to `⌘9` do the same and take the keyboard to the card; while no question is open they quote, as before. A plain digit in the reply box, in Find or in the own text is text. While a question is open, and for a second after it went, `⌘↩` in the reply box does not send the reply: the key was meant for the question. `Esc` in the own text goes back to the options.
 
-**Who has the keyboard** is decided in one place, `keyboardGoal` in `src/answer-question/keyboard.ts`. The views say what happened and do what it answers. Apart from that only a key that names its place moves the focus: `⌘F` to Find, `⌘1` to `⌘9` to the question. Two rules stand above the table:
+**Who has the keyboard** is decided in one place, `keyboardGoal` in `src/answer-question/keyboard.ts`. The views say what happened and do what it answers. The few places that move the focus by themselves, such as `⌘F` to Find, stand with their reason in `keyboard-sources.test.ts`. Two rules stand above the table:
 
 1. A question that comes by itself never takes the keyboard. Only one that was open before the view was opened gets it, and only when no key was pressed and nothing clicked since.
 2. What leaves a card never lands in a box that can send, search or resume. The keys that follow were meant for the card. They go to the messages, where they scroll, or do nothing.
@@ -149,10 +149,13 @@ D2 — where an answer can come from, and the one way it takes
 | Its answer was sent | the messages | the messages | the next card, a view that opens |
 | "↓ Claude asks a question" is pressed | the question | the question | the question |
 | A typed reply was sent, and nobody is on a question by then | reply box | the list | the next card |
+| A typed reply comes back while the keys are on the messages | stay | stay | the next card |
+| `⌘1` to `⌘9` right after a question went, or while the keys are where its card left them | nothing, and a word that it is not open any more | the same | the same |
+| The window is shown again, nothing has the keyboard, and a question is on screen | the messages | – | the messages |
 | `↑` `↓` outside a card | scroll | the list, also from the messages and an empty reply box | scroll |
 | `Esc` outside a card | closes the view | the list | leaves |
 
-Why one place: the first version decided at five places, and four reviews in a row found a way for a key to land where it could send, search or choose: the search box of the list (where `⌘↩` opens another session), the reply box, and the next question ("take the first" chose one of its options). Each fix closed one way. `keyboard.test.ts` holds every line of the table, and both rules over all combinations.
+Why one place: the first version decided at five places, and four reviews in a row found a way for a key to land where it could send, search or choose: the search box of the list (where `⌘↩` opens another session), the reply box, and the next question ("take the first" chose one of its options). Each fix closed one way. `keyboard.test.ts` holds every line of the table, and both rules over all combinations. `keyboard-sources.test.ts` reads the source of these views: a line that sets the focus and is not on its list, with a reason, fails.
 
 **What was chosen or written** is kept by question. It is there again when the view is closed and opened. When a question ends before its answer was sent (the 10 minutes are over in the middle of a sentence, the terminal was faster), the own words are offered below the message with **Copy**, until somebody dismisses them.
 

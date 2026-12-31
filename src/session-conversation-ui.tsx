@@ -27,7 +27,7 @@ import remarkGfm from 'remark-gfm';
 
 import { AskCard, AskCardHandle } from './answer-question/AskCard';
 import { answersLine, askDrafts, digitOf, isAnswerKey, isSameAsk, wasOvertaken } from './answer-question/ask-choices';
-import { beginsNothing, type Happened, holderOf, keyboardGoal } from './answer-question/keyboard';
+import { beginsNothing, focusMessages, type Happened, holderOf, keyboardGoal, type View } from './answer-question/keyboard';
 import { LeftText } from './answer-question/LeftText';
 import { useSessionAsk } from './answer-question/use-session-ask';
 import { WaitingLine } from './answer-question/WaitingLine';
@@ -681,14 +681,17 @@ export const SessionConversation: FC<{
    */
   const keysGivenAt = useRef(Date.now());
   const askRef = useRef<AskCardHandle | null>(null);
+  /** The keys are on the messages because a card left them there, and nothing was clicked since. */
+  const leftByCard = useRef(false);
   /**
    * Who gets the keyboard now is decided in one place for every view
    * (answer-question/keyboard.ts). This says what happened and does it.
    */
+  const viewNow = (): View => (!panelRef.current ? 'window' : panelRef.current.deciding ? 'decide' : 'panel');
   const keyboard = (event: Happened): void => {
     const host = panelRef.current;
     const messages = listRef.current;
-    switch (keyboardGoal(!host ? 'window' : host.deciding ? 'decide' : 'panel', holderOf(document.activeElement), event)) {
+    switch (keyboardGoal(viewNow(), holderOf(document.activeElement), event)) {
       case 'card':
         return askRef.current?.focus();
       case 'find':
@@ -701,12 +704,8 @@ export const SessionConversation: FC<{
       case 'next':
         return host?.onLeave();
       case 'messages':
-        if (messages && !messages.hasAttribute('tabindex')) {
-          // In the panel only for now: a click on its text must not keep the keys from the list.
-          messages.setAttribute('tabindex', '-1');
-          messages.addEventListener('blur', () => messages.removeAttribute('tabindex'), { once: true });
-        }
-        return messages?.focus({ preventScroll: true });
+        leftByCard.current = true;
+        return focusMessages(messages);
     }
   };
   // `r` in the list, or "Reply here": the panel's box takes the keys.
@@ -1340,7 +1339,10 @@ export const SessionConversation: FC<{
     <div
       {...rootProps}
       onKeyDownCapture={(e) => (touched.current ||= !beginsNothing(e.key))}
-      onPointerDownCapture={() => (touched.current = true)}
+      onPointerDownCapture={() => {
+        touched.current = true;
+        leftByCard.current = false;
+      }}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
@@ -1356,7 +1358,10 @@ export const SessionConversation: FC<{
         const nth = (unfolded || isDeciding) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? quotesByKey(questions, isDeciding)[Number(e.key) - 1] : undefined;
         if (nth) {
           e.preventDefault();
-          if (!reply.includes(`"${nth}"`)) quoteQuestions([nth]);
+          const holder = holderOf(document.activeElement);
+          const afterCard = (leftByCard.current && holder === 'messages') || isAnswerKey(false, askWas.current.wentAt, Date.now());
+          if (keyboardGoal(viewNow(), holder, { what: 'quote by number', afterCard }) === 'stay') setNotice('That question is not open any more: the number chose nothing.');
+          else if (!reply.includes(`"${nth}"`)) quoteQuestions([nth]);
           return;
         }
         if (inPanel) {
