@@ -255,7 +255,7 @@ export const IDE_NOT_KNOWN_MESSAGE =
  * looked up (docs/codex-accounts-design.md §5).
  */
 export const codexUnsureMessage = (folder: string): string =>
-  `Git did not say whose repository “${folder}” is, so your rule for its owner was not applied: Codex in this session may use the wrong account. Before you use Codex there, close the session and open it again.`;
+  `Codex in this session may use the wrong account: git did not say whose repository “${folder}” is, so your rule for its owner was not applied. Close the session and open it again before you use Codex there.`;
 
 /**
  * Any other one-line notice from the switch path, already worded (a

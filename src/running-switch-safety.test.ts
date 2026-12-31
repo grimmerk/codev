@@ -662,7 +662,7 @@ describe('a start whose Codex account is a guess', () => {
     process.env.PATH = saved;
   });
   const said = () =>
-    notices.filter((n) => /Git did not say whose repository “shop” is/.test(n))
+    notices.filter((n) => /git did not say whose repository “shop” is/.test(n))
       .length;
 
   it('is said in the window, however it is started; a look at the session only marks its resume command', async () => {
@@ -684,7 +684,7 @@ describe('a start whose Codex account is a guess', () => {
       expect.stringContaining('codex-own'),
     ]);
     // After "Opening in …", which would take its place in the banner.
-    expect(notices[notices.length - 1]).toMatch(/^Git did not say/);
+    expect(notices[notices.length - 1]).toMatch(/^Codex in this session may/);
     await resumeSessionWithPrompt(
       stopped(),
       project,
