@@ -14,15 +14,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { queueDir, QueueState, readQueue, waitingFor } from './queue';
+import { queueDir, QueueState, readQueue, Stopped, waitingFor } from './queue';
 import { scheduleDir, writeJsonAtomic } from './scheduled-send';
 import { programName } from './session-load';
 import type { LoadFacts, RunPs } from './session-load-read';
 import {
+  ancestorsOf,
   parsePaused,
   parsePauseTable,
   PAUSE_LISTING_ARGS,
   PausedLook,
+  PausedProcess,
   PausedRecord,
   PausePlan,
   PauseProcess,
@@ -236,9 +238,9 @@ export const createPauser = (deps: PauseDeps) => {
     }
   };
 
-  const queueWaits = (pids: number[]): number | null => {
-    const queue = pids.length ? deps.queue() : null;
-    return queue && waitingFor(queue, pids);
+  const queueWaits = (stopped: readonly Stopped[]): number | null => {
+    const queue = stopped.length ? deps.queue() : null;
+    return queue && waitingFor(queue, stopped);
   };
 
   return {
@@ -255,6 +257,7 @@ export const createPauser = (deps: PauseDeps) => {
         const planned = new Map(plan.processes.map((p) => [p.pid, p.start]));
         const names = new Map(plan.processes.map((p) => [p.pid, p.name]));
         const told = new Map<number, PauseProcess>();
+        const noted: PausedProcess[] = [];
         const nameOf = (p: PauseProcess) => names.get(p.pid) ?? programName(p.comm);
         const named = (list: PauseProcess[]) => list.map((p) => ({ pid: p.pid, name: nameOf(p) }));
         let seen = await listing();
@@ -262,13 +265,16 @@ export const createPauser = (deps: PauseDeps) => {
           const next = toStop(seen.table, planned, registeredIn(seen.table), deps.self, deps.uid, facts.services).filter((p) => told.get(p.pid)?.start !== p.start);
           if (next.length === 0) break;
           const at = deps.now();
+          const { table: then } = seen;
+          const notes = next.map((p) => ({ pid: p.pid, start: p.start, name: nameOf(p), at, above: ancestorsOf(then, p.pid) }));
+          noted.push(...notes);
           await update((records) =>
             withPaused(records, {
               sessionId: root.sessionId,
               sessionPid: root.pid,
               sessionStart: root.start,
               pausedAt: at,
-              processes: next.map((p) => ({ pid: p.pid, start: p.start, name: nameOf(p), at })),
+              processes: notes,
             }),
           );
           // Asleep in between, or waiting for the lock: the numbers can mean others by now.
@@ -284,7 +290,7 @@ export const createPauser = (deps: PauseDeps) => {
             seen = await listing();
           } catch {
             // They are written down: said as told, since nobody saw them stop.
-            return { stopped: [], stopping: named([...told.values()]), queueWaits: queueWaits([...told.keys()]), plan };
+            return { stopped: [], stopping: named([...told.values()]), queueWaits: queueWaits(noted), plan };
           }
         }
         await update((records) => reconcile(records, seen.table, seen.takenAt));
@@ -292,7 +298,7 @@ export const createPauser = (deps: PauseDeps) => {
         return {
           stopped: named(alive.filter((p) => stoppedIn(seen.table, p))),
           stopping: named(alive.filter((p) => !stoppedIn(seen.table, p))),
-          queueWaits: queueWaits(alive.map((p) => p.pid)),
+          queueWaits: queueWaits(noted.filter((n) => alive.some((p) => p.pid === n.pid && p.start === n.start))),
           plan,
         };
       });
@@ -334,7 +340,7 @@ export const createPauser = (deps: PauseDeps) => {
       return kept.map((r) => ({
         ...r,
         stopping: r.processes.filter((p) => !stoppedIn(table, p)).length,
-        queueWaits: queueWaits(r.processes.map((p) => p.pid)),
+        queueWaits: queueWaits(r.processes),
         sessionNow:
           table.get(r.sessionPid)?.start === r.sessionStart
             ? registrations.find((g) => g.pid === r.sessionPid && startOf(g) === r.sessionStart)?.sessionId ?? r.sessionId

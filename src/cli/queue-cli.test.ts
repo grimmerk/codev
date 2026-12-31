@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { Hold, QueueState, Ticket } from './queue';
+import { Hold, outlook, QueueState, Ticket } from './queue';
 import {
   launcher,
   lineOf,
@@ -16,6 +16,7 @@ import {
   runOptions,
   runQueueCli,
 } from './queue-cli';
+import { waitingLine } from './queue-run';
 import type { PausedRecord } from './session-pause';
 
 const dirs: string[] = [];
@@ -257,6 +258,35 @@ describe('codev queue: a job that CodeV has paused', () => {
         continueWith: 'codev session unpause 1f0e2c9a',
       });
     }
+  });
+
+  it('also when only programs below it were: its shell goes on, and waits for them', () => {
+    const [record] = pausedAt(500, 460_000);
+    const below = (above?: number[]) => [
+      { ...record, processes: [{ ...record.processes[0], above }] },
+    ];
+    // Below the command, or below its `codev queue run`.
+    for (const above of [
+      [70, 9, 7, 1],
+      [71, 7],
+    ]) {
+      expect(queueText(state, 520_000, below(above))).toContain(
+        'programs it started PAUSED for 1m 0s, keeps its turn, goes on with: codev session unpause 1f0e2c9a',
+      );
+      expect(
+        queueJson(state, 520_000, below(above)).running[0].paused,
+      ).toMatchObject({ since: 460_000, part: true });
+    }
+    // Whoever waits for it reads the same.
+    const seen = outlook(state, ticket('b', { waitsSince: 1 }), 520_000);
+    expect(waitingLine(state, seen, 520_000, below([9]))).toContain(
+      'programs that a (yarn) started have been paused for 1m 0s, and it keeps its turn (to continue them: codev session unpause 1f0e2c9a)',
+    );
+    // Another program of that session, or a note of a CodeV that did not write this down.
+    for (const above of [[70, 1], undefined])
+      expect(
+        queueJson(state, 520_000, below(above)).running[0].paused,
+      ).toBeNull();
   });
 
   it('not when the note is older than the job: the number was another process’s', () => {

@@ -351,7 +351,7 @@ export const queueText = (
       const notes = [
         ...(p
           ? [
-              `PAUSED for ${formatDuration(now - p.since)}, keeps its turn, goes on with: ${continueWith(p)}`,
+              `${p.part ? 'programs it started PAUSED' : 'PAUSED'} for ${formatDuration(now - p.since)}, keeps its turn, goes on with: ${continueWith(p)}`,
             ]
           : []),
         ...(t.maxMs && ran > t.maxMs

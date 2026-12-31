@@ -199,6 +199,8 @@ export interface PausedProcess {
   name: string;
   /** When it was told to stop, ms since 1970. */
   at: number;
+  /** What it ran in then, the nearest first: a job of `codev queue` can be among them. Not in a file of an older CodeV. */
+  above?: number[];
 }
 export interface PausedRecord {
   sessionId: string;
@@ -217,7 +219,7 @@ export interface PausedRecord {
 export const parsePaused = (raw: unknown): PausedRecord[] | null => {
   const list = (raw as { paused?: unknown } | null)?.paused;
   if (!Array.isArray(list)) return null;
-  const isProcess = (p: PausedProcess) => Number.isInteger(p?.pid) && p.pid > 1 && typeof p.start === 'string' && typeof p.name === 'string' && typeof p.at === 'number';
+  const isProcess = (p: PausedProcess) => Number.isInteger(p?.pid) && p.pid > 1 && typeof p.start === 'string' && typeof p.name === 'string' && typeof p.at === 'number' && (p.above === undefined || (Array.isArray(p.above) && p.above.every(Number.isInteger)));
   const ok = list.every(
     (r: PausedRecord) =>
       typeof r?.sessionId === 'string' &&

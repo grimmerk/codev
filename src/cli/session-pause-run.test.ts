@@ -195,7 +195,7 @@ describe('createPauser', () => {
   });
 
   it('says when what it stopped has the turn in the queue, at once and at each look, and that others have to wait', async () => {
-    const job = (pid: number) => ({ pid, commandPid: undefined as number | undefined });
+    const job = (pid: number) => ({ pid, commandPid: undefined as number | undefined, waitsSince: 0 });
     let queue: unknown = { running: [job(120)], waiting: [job(7), job(8)] };
     const m = mac(ROWS, { queue: () => queue as ReturnType<PauseDeps['queue']> });
     const pauser = createPauser(m.deps);
@@ -205,6 +205,23 @@ describe('createPauser', () => {
     queue = { running: [job(800)], waiting: [job(7)] };
     expect((await pauser.paused())[0].queueWaits).toBeNull();
     queue = null;
+    expect((await pauser.paused())[0].queueWaits).toBeNull();
+  });
+
+  it('a job whose shell goes on, since a claude runs in it too: its tests are stopped, and it has the turn all the same', async () => {
+    const rows: Parameters<typeof mac>[0] = [[100, 1, 'claude'], [110, 100, 'zsh'], [115, 110, 'node'], [116, 115, 'bash'], [117, 116, 'claude'], [120, 116, 'vitest'], [121, 120, 'node']];
+    const at = (waitsSince: number) => ({ running: [{ pid: 115, commandPid: 116, waitsSince }], waiting: [{}, {}, {}] }) as unknown as ReturnType<PauseDeps['queue']>;
+    let queue = at(0);
+    const m = mac(rows, { queue: () => queue });
+    const pauser = createPauser(m.deps);
+    const done = await pauser.pause(m.facts(), ROOT);
+    expect(done.stopped.map((p) => p.pid)).toEqual([120, 121]);
+    expect(done.queueWaits).toBe(3);
+    const [record] = createPauser(m.deps).recorded();
+    expect(record.processes.map((p) => p.above)).toEqual([[116, 115, 110, 100], [120, 116, 115, 110, 100]]);
+    expect((await pauser.paused())[0].queueWaits).toBe(3);
+    // A job that came later and got the number of one that ended.
+    queue = at(m.deps.now() + 1);
     expect((await pauser.paused())[0].queueWaits).toBeNull();
   });
 

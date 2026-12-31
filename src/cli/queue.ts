@@ -167,12 +167,36 @@ export const slotsInUse = (
   ...Array<number>(s.unknown).fill(1),
 ];
 
+/** A process that was stopped, as far as it matters to a job. */
+export interface Stopped {
+  pid: number;
+  /** The processes it ran in, as far up as was listed. */
+  above?: readonly number[];
+  /** Epoch ms. */
+  at: number;
+}
+
+/**
+ * Was it stopped as a part of this job: the job itself, or anything below it?
+ * The shell of a job that also runs a `claude` is never stopped, and waits all
+ * the same for what is. One stopped before the job came ran in another process
+ * that had the number. Pure.
+ */
+export const isInJob = (
+  t: Pick<Ticket, 'pid' | 'commandPid' | 'waitsSince'>,
+  p: Stopped,
+): boolean =>
+  p.at >= t.waitsSince &&
+  [p.pid, ...(p.above ?? [])].some(
+    (pid) => pid === t.pid || pid === t.commandPid,
+  );
+
 /** How many jobs wait while one of these processes keeps a turn; null when none of them has one. Pure. */
 export const waitingFor = (
   s: Pick<QueueState, 'running' | 'waiting'>,
-  pids: readonly number[],
+  stopped: readonly Stopped[],
 ): number | null =>
-  s.running.some((t) => pids.includes(t.pid) || pids.includes(t.commandPid))
+  s.running.some((t) => stopped.some((p) => isInJob(t, p)))
     ? s.waiting.length
     : null;
 

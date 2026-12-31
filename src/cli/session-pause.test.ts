@@ -223,6 +223,13 @@ describe('what is remembered', () => {
     expect(withPaused([record()], { ...add, sessionStart: 'later' })).toHaveLength(2);
   });
 
+  it('reads a file with and without what a program ran in', () => {
+    const file = (above?: unknown) => ({ version: 1, paused: [{ sessionId: S1, sessionPid: 100, sessionStart: START, pausedAt: 5, processes: [{ pid: 110, start: START, name: 'vitest', at: 5, above }] }] });
+    expect(parsePaused(file([100, 50]))?.[0].processes[0].above).toEqual([100, 50]);
+    expect(parsePaused(file())).toHaveLength(1);
+    expect(parsePaused(file('100'))).toBeNull();
+  });
+
   it('refuses a file it does not understand whole', () => {
     expect(parsePaused({ version: 1, paused: [record()] })).toHaveLength(1);
     expect(parsePaused({ paused: [record(), { sessionId: S2 }] })).toBeNull();

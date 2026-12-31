@@ -7,7 +7,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 
-import type { Ticket } from './queue';
+import { isInJob, Ticket } from './queue';
 import { PausedRecord, parsePaused } from './session-pause';
 import { pausedFile } from './session-pause-run';
 
@@ -27,6 +27,8 @@ export interface PauseOfJob {
   sessionId: string;
   /** Epoch ms. */
   since: number;
+  /** Only programs that the job started; it waits for them. */
+  part?: true;
 }
 
 /** The pause that holds this job, if one does. Pure. */
@@ -34,11 +36,13 @@ export const pauseOf = (
   t: Pick<Ticket, 'pid' | 'commandPid' | 'waitsSince'>,
   records: readonly PausedRecord[],
 ): PauseOfJob | undefined => {
-  for (const r of records)
-    for (const p of r.processes)
-      // Told to stop since the job is there: an older note means another process that had the number.
-      if ((p.pid === t.pid || p.pid === t.commandPid) && p.at >= t.waitsSince)
-        return { sessionId: r.sessionId, since: p.at };
+  for (const { sessionId, processes } of records) {
+    const its = processes.filter((p) => isInJob(t, p));
+    if (!its.length) continue;
+    const whole = its.some((p) => p.pid === t.pid || p.pid === t.commandPid);
+    const since = Math.min(...its.map((p) => p.at));
+    return { sessionId, since, ...(whole ? {} : { part: true as const }) };
+  }
   return undefined;
 };
 

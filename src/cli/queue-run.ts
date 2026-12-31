@@ -95,8 +95,12 @@ const say = (o: RunOptions, line: string): void => {
 const who = (t: { name: string; program: string }): string =>
   `${t.name} (${t.program})`;
 
-const pausedText = (t: Ticket, p: PauseOfJob, now: number): string =>
-  `${who(t)} has been paused for ${formatDuration(now - p.since)} and keeps its turn (to continue it: ${continueWith(p)})`;
+const pausedText = (t: Ticket, p: PauseOfJob, now: number): string => {
+  const since = formatDuration(now - p.since);
+  return p.part
+    ? `programs that ${who(t)} started have been paused for ${since}, and it keeps its turn (to continue them: ${continueWith(p)})`
+    : `${who(t)} has been paused for ${since} and keeps its turn (to continue it: ${continueWith(p)})`;
+};
 
 /** The first line a waiter prints: who runs, and how many go first. Pure. */
 export const waitingLine = (
