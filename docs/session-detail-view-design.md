@@ -242,6 +242,14 @@ that could be read a moment ago and cannot now counts as an unknown state. Measu
 2.1.358: `/config` and `/model` say `waiting` while they are open, with a new
 `statusUpdatedAt` each, and `idle` when they are closed; `/clear` changes the id.
 
+**After `←`.** One `←` at an empty prompt moves the session to the background, and its tab
+shows the list of agents, with a field that starts a **new** session. The file still names
+the old id and says `idle`; only `parkedJobId` is new. It stays there after `Esc` or `↩` in
+the list too, and rightly: the tab shows the talk again, but as the background session,
+which has another id (measured with 2.1.358). So with that field nothing is typed for the
+old id, whatever the tab shows, and the message names the job. The field is not documented;
+without it (another version), only the look after the Enter would notice.
+
 **One yes, one prompt.** The `confirmKey` of `needs-attention` holds the time since when
 the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
 A yes given for the prompt on screen does not answer the one that took its place.

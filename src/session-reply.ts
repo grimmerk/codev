@@ -781,7 +781,7 @@ const sendBackground = async (
   const proc = procs.find((p) => p.pid === pid);
   if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
   const now = await readState();
-  if (now.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+  if (now.moved) return { ok: false, via: 'other-session', message: now.moved };
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
@@ -823,6 +823,8 @@ export interface ProcessSays {
   status: string;
   /** When `status` last changed, epoch ms. */
   statusUpdatedAt?: number;
+  /** `←` was pressed in its tab: it goes on in the background as this job (cli/session-self.ts). */
+  parkedJobId?: string;
 }
 
 /** The session's state as read a moment ago. */
@@ -830,12 +832,20 @@ interface StateNow {
   status: string | undefined;
   idleBacked: boolean;
   since?: number;
-  /** Its process runs another session by now. */
-  moved: boolean;
+  /** Its process does not show this session any more: why nothing is sent. */
+  moved: string | null;
 }
 
 const MOVED_MESSAGE =
   'Its tab runs another session by now (/clear, /resume or /branch was used there); nothing was sent. The list shows the new one after its next refresh.';
+
+/**
+ * After `←` a tab shows the list of agents, whose field starts a NEW session
+ * with what is typed. After `Esc` or `↩` there it shows the talk again, but
+ * that goes on under another id: never the session of this reply.
+ */
+const parkedMessage = (job: string): string =>
+  `This session went on in the background, as ${job} (← was pressed in its tab); nothing was sent. Reply to it from its own row in the list, or type in the tab. If the tab shows the list of agents, ↩ on the session opens it there.`;
 
 let configured: ReplyDeps | null = null;
 
@@ -982,14 +992,15 @@ const deliverNow = async (
       const hookSince = entry ? entry.timestamp * 1000 : undefined;
       // It could be read a moment ago: whatever it would say now is not known.
       // A prompt that the hook knows is known all the same.
-      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: false };
+      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: null };
       hasSpoken = !!says;
       if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
-        return { status: undefined, idleBacked: false, moved: true };
+        return { status: undefined, idleBacked: false, moved: MOVED_MESSAGE };
       }
+      if (says?.parkedJobId) return { status: undefined, idleBacked: false, moved: parkedMessage(says.parkedJobId) };
       // Its own word on an open prompt or dialog, whatever the hook says.
       if (says?.status === 'waiting') {
-        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: false };
+        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: null };
       }
       let idleBacked = false;
       if (entry?.status === 'idle') {
@@ -997,13 +1008,13 @@ const deliverNow = async (
         const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
         idleBacked = isIdleBacked(entry.timestamp, ev);
       }
-      return { status: entry?.status, idleBacked, since: hookSince, moved: false };
+      return { status: entry?.status, idleBacked, since: hookSince, moved: null };
     };
     const codevPty = deps.codevPty();
     const leftoverKey = target.sessionId.toLowerCase();
     const leftover = leftovers.has(leftoverKey);
     const state = await readState();
-    if (state.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+    if (state.moved) return { ok: false, via: 'other-session', message: state.moved };
     const facts = {
       procs,
       ...state,
@@ -1050,7 +1061,7 @@ const deliverNow = async (
      */
     const unconfirmed = async () => {
       const now = await readState();
-      if (now.moved) return 'moved' as const;
+      if (now.moved) return now.moved;
       const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
@@ -1058,7 +1069,7 @@ const deliverNow = async (
     const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
       const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
       if (hands) return { ok: false, via: 'not-foreground', message: hands };
-      if (need === 'moved') return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+      if (typeof need === 'string') return { ok: false, via: 'other-session', message: need };
       if (need) return refuseUnconfirmed(need, 'The session changed just before sending. ');
       writing = true;
       return null;
@@ -1090,7 +1101,7 @@ const deliverNow = async (
     const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
       const [changed, hands] = await Promise.all([
         unconfirmed().then(
-          (need) => (need === 'moved' ? 'its tab runs another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
+          (need) => (typeof need === 'string' ? 'its tab shows another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
           () => "the session's state could not be read again",
         ),
         notForeground(),

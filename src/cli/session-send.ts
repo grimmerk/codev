@@ -31,7 +31,7 @@ import { execFile } from 'child_process';
 import { CodexRpc, connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { addScheduled, defaultScheduleDir, parseAt, pidAlive, replaceKeyed, runnerStatus } from './scheduled-send';
 import { isFullSessionId } from './session-identity';
-import type { Registration } from './session-self';
+import { goesOnAs, type Registration } from './session-self';
 
 // ---------------------------------------------------------------------------
 // Target syntax
@@ -564,7 +564,13 @@ export interface ClaudeMatch {
   title: string;
   account: string;
   sendTo: string | null;
+  /** It went on in this background job, which does not run now. */
+  goesOnIn?: string;
 }
+
+/** Why a message for a session that `←` moved to the background was not sent. Pure. */
+const parkedNote = (name: string, job: string): string =>
+  `send: "${name}" went on in the background (← was pressed in its tab) as ${job}, which does not run now; nothing was sent`;
 
 export interface SendDeps {
   out: (line: string) => void;
@@ -954,7 +960,10 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     let unverified = false;
     let sessionId: string;
     if (target.kind === 'claude-uds') {
-      const reg = deps.liveRegistrations().find((r) => r.messagingSocketPath === target.socketPath);
+      const running = deps.liveRegistrations();
+      const listens = running.find((r) => r.messagingSocketPath === target.socketPath);
+      const reg = listens && goesOnAs(listens, running);
+      if (listens && !reg) return fail(1, parkedNote(listens.name || listens.sessionId, listens.parkedJobId as string));
       const blind = reg ? null : deps.listingFailure?.() ?? null;
       if (!reg && !(blind && deps.isSocket(target.socketPath))) {
         return fail(1, `send: no running Claude session listens on ${target.socketPath}` +
@@ -963,7 +972,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       // `ps` denied (Codex's sandbox): whether the session runs is unknown,
       // not "no" — try the socket (only an existing socket) and let the
       // write say.
-      socketPath = target.socketPath;
+      socketPath = reg?.messagingSocketPath ?? target.socketPath;
       label = reg ? reg.name || reg.sessionId : target.socketPath;
       unverified = !reg;
       // No registration (unverified): no session id, so no background route.
@@ -978,6 +987,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       }
       const live = matches.filter((m) => m.sendTo);
       if (!live.length) {
+        if (matches.length === 1 && matches[0].goesOnIn) return fail(1, parkedNote(target.query, matches[0].goesOnIn));
         if (matches.length > 1) {
           return fail(1, `send: none of the ${matches.length} sessions that match "${target.query}" is running; use one's id`, { matches });
         }

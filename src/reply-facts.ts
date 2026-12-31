@@ -25,7 +25,7 @@ export const processSays = async (accounts: readonly IdentityAccount[], proc: Li
   }
   // VS Code and Claude Desktop are not known to keep the status right.
   if (!says || (says.entrypoint && says.entrypoint !== 'cli')) return null;
-  return { sessionId: says.sessionId, status: says.status, statusUpdatedAt: says.statusUpdatedAt };
+  return { sessionId: says.sessionId, status: says.status, statusUpdatedAt: says.statusUpdatedAt, ...(says.parkedJobId ? { parkedJobId: says.parkedJobId } : {}) };
 };
 
 /** Does `accountLabel` have a transcript of this id that is another file than the one of `other`? */

@@ -854,6 +854,20 @@ describe('deliverReply', () => {
     }
   });
 
+  it('nor to one left with ←, whose field starts a new session: the registration still says idle', async () => {
+    const parked = { status: 'idle', parkedJobId: '6ca62e92' };
+    for (const { over, split } of ways) {
+      const left = fakeDeps({ ...over, ...says(parked) });
+      expect(await deliverReply({ sessionId: SID }, 'yes, merge it', left)).toMatchObject({ ok: false, via: 'other-session', message: expect.stringMatching(/6ca62e92.*nothing was sent.*own row/) });
+      expect(await previewReply({ sessionId: SID }, 'yes, merge it', left)).toMatchObject({ ok: false, via: 'other-session' });
+      expect(left.calls).toEqual([]);
+      if (!split) continue;
+      const late = fakeDeps({ ...over, ...says({}, {}, parked) });
+      expect(await deliverReply({ sessionId: SID }, 'yes, merge it', late)).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+      expect(writes(late.calls)).toHaveLength(1);
+    }
+  });
+
   // Each way of typing: the deps that select it, whether a call is a write,
   // and the call that is its paste (Terminal.app has no separate Enter).
   const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
