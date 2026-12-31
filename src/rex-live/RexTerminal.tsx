@@ -88,6 +88,19 @@ export const RexTerminal: FC<{
 
   // --- the picture ---
 
+  /** The text field stands at the cursor, so that an input method opens its list there. */
+  const placeField = useCallback(() => {
+    const term = termRef.current;
+    const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
+    const field = fieldRef.current;
+    if (!term || !screen || !field) return;
+    const h = screen.offsetHeight / term.rows;
+    field.style.left = `${(term.buffer.active.cursorX * screen.offsetWidth) / term.cols + 4}px`;
+    field.style.top = `${term.buffer.active.cursorY * h + 2}px`;
+    field.style.height = field.style.lineHeight = `${h}px`;
+    field.style.fontSize = `${term.options.fontSize}px`;
+  }, []);
+
   const fit = useCallback(() => {
     const term = termRef.current;
     const box = boxRef.current;
@@ -105,7 +118,8 @@ export const RexTerminal: FC<{
     });
     if (size !== term.options.fontSize) term.options.fontSize = size;
     if (zoomRef.current) box.scrollTop = box.scrollHeight;
-  }, []);
+    placeField();
+  }, [placeField]);
 
   /** The size of a cell is known only after a font was drawn, so the first answer is looked at again. */
   const fitSoon = useCallback(() => {
@@ -116,19 +130,6 @@ export const RexTerminal: FC<{
     };
     requestAnimationFrame(again);
   }, [fit]);
-
-  /** The text field stands at the cursor, so that an input method opens its list there. */
-  const placeField = useCallback(() => {
-    const term = termRef.current;
-    const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
-    const field = fieldRef.current;
-    if (!term || !screen || !field) return;
-    const h = screen.offsetHeight / term.rows;
-    field.style.left = `${(term.buffer.active.cursorX * screen.offsetWidth) / term.cols + 4}px`;
-    field.style.top = `${term.buffer.active.cursorY * h + 2}px`;
-    field.style.height = field.style.lineHeight = `${h}px`;
-    field.style.fontSize = `${term.options.fontSize}px`;
-  }, []);
 
   const terminal = useCallback(
     (cols: number, rows: number): Terminal => {
@@ -314,7 +315,6 @@ export const RexTerminal: FC<{
     zoomRef.current = step === 0 ? 0 : Math.min(Math.max(zoomRef.current + step, 0), ZOOMS.length - 1);
     setZoomed(zoomRef.current > 0);
     fitSoon();
-    requestAnimationFrame(placeField);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -379,14 +379,20 @@ export const RexTerminal: FC<{
         </span>
       )}
       <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over ? STATE.warn.text : undefined }}>
-        {hint ??
-          (over
-            ? state.message
-            : state.kind === 'opening'
-              ? 'Connecting to Rex …'
-              : typing
-                ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops</>
-                : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ⌘↩ to type</>)}
+        {over
+          ? state.message
+          : (hint ??
+            (state.kind === 'opening' ? (
+              'Connecting to Rex …'
+            ) : typing ? (
+              <>
+                Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops
+              </>
+            ) : (
+              <>
+                <b style={{ color: TEXT.primary }}>{title}</b> · click it or press ⌘↩ to type
+              </>
+            )))}
       </span>
       {typing && (
         <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
@@ -427,8 +433,8 @@ export const RexTerminal: FC<{
         }}
         style={{
           height: '100%',
-          // Not made larger, all of it fits; xterm.js keeps helpers outside its picture that would still count.
-          overflow: zoomed ? 'auto' : 'hidden',
+          // Not made larger, all of it fits. `clip`, since with `hidden` the text field can still move it.
+          overflow: zoomed ? 'auto' : 'clip',
           position: 'relative',
           opacity: over ? 0.45 : 1,
           boxShadow: typing ? `inset 0 0 0 1px ${ACCENT.base}` : undefined,
