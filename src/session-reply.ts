@@ -54,6 +54,12 @@
  *   Words typed in a reply box go in as several small pastes (`pasteParts`),
  *   or Claude reads them as pasted from somewhere else; what came into the
  *   box at once stays one paste, so that Claude does read it that way.
+ * - **Sent is what the transcript shows** (reply-arrival.ts). An Enter that was
+ *   pressed proves nothing: the tab can be on a view that throws keys away. So
+ *   the answer is `ok` only when the session's transcript has the message.
+ *   When it has not, or CodeV cannot tell, the answer says which of the two,
+ *   and the next reply looks again before anything is typed: a text that
+ *   arrived meanwhile is never sent twice.
  *
  * The text itself is checked first (`checkReplyText`): no control characters
  * besides newline and tab — an ESC in it could end the bracketed paste early,
@@ -67,6 +73,7 @@ import { BACKGROUND_REPLY_MESSAGE, BACKGROUND_WAITING_MESSAGE } from './backgrou
 import { findCmuxSurfaceByTty } from './cmux-tree';
 import { COMMAND_NOTE, isCommandText } from './command-text';
 import type { LiveSession } from './live-sessions';
+import { Arrival, ARRIVAL_MS, SentText } from './reply-arrival';
 import type { StatusEntry } from './session-status-hooks';
 import { escapeAppleScript } from './terminal-switch';
 import { drivenTerminal } from './terminals';
@@ -116,10 +123,13 @@ export interface ReplyResult {
    * `not-foreground` (the session's process does not have the terminal's
    * keyboard), `background` (a `claude --bg` session: no tab to type
    * into; attach it instead), `background-waiting` (a background session
-   * waiting for an answer: answer it first), `background-unconfirmed` (handed
+   * waiting for an answer: answer it first), `background-ended` (it
+   * ended in that moment, and nobody answers), `background-unconfirmed` (handed
    * to a background session, but its transcript did not show it in time),
    * `pasted-not-sent` (the text is in the prompt,
-   * the Enter was not pressed), `ambiguous`, `unsupported`, `not-found`,
+   * the Enter was not pressed), `not-seen` (Enter was pressed, and the
+   * transcript does not show the message), `cannot-tell` (nor can CodeV know
+   * whether it should), `ran-in-shell`, `ambiguous`, `unsupported`, `not-found`,
    * `error`.
    */
   via: string;
@@ -137,6 +147,8 @@ export interface ReplyResult {
   maybeDelivered?: true;
   /** It went into the session's input box, behind whatever was in it; from `previewReply`: it would. */
   typed?: true;
+  /** Text that somebody had left unsent in that box, and that went out in front of the reply. */
+  wentAlong?: string;
 }
 
 /** What the transcript says about the last turn; see `isIdleBacked`. */
@@ -238,6 +250,8 @@ export interface ReplyDeps {
     proc: LiveSession;
     text: string;
   }) => Promise<string | null>;
+  /** Whether the session's transcript shows the text, waiting `limitMs` for it at most (reply-arrival.ts). */
+  arrival: (req: { sessionId: string; cwd: string; accountLabel?: string; sent: SentText; limitMs: number }) => Promise<Arrival>;
   /** Resume a stopped session with `text` as its first prompt. */
   resume: (req: {
     sessionId: string;
@@ -246,6 +260,7 @@ export interface ReplyDeps {
     text: string;
   }) => Promise<ReplyResult>;
   sleep: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
 // ---------------------------------------------------------------------------
@@ -536,9 +551,9 @@ const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,99}$/;
 
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 
-/** A reply pasted earlier is still in the session's input box, not submitted. */
+/** An earlier reply has not been seen to arrive: it can still be in the session's input box. */
 const LEFTOVER_NOTE =
-  'An earlier reply was pasted into this session and not seen to go out, so it may still be in its input box; this one would be added to it.';
+  'An earlier reply was typed into this session and has not been seen to arrive. It may still be in its input box, and this one would be added to it: look at its tab first.';
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
@@ -794,7 +809,7 @@ const sendBackground = async (
   const request = { sessionId: target.sessionId, proc, text: body };
   const line = await deps.backgroundLine?.(request);
   const now = await readState();
-  if (now.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+  if (now.moved) return { ok: false, via: 'other-session', message: now.moved };
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
@@ -809,6 +824,14 @@ const sendBackground = async (
       ok: true,
       via: 'background-resume',
       message: `Sent to the background session — its transcript shows the message (${Math.max(1, Math.round(out.afterMs / 1000))} s).`,
+    };
+  }
+  if (out.kind === 'ended') {
+    // Sending it again is right here: it resumes the session in a tab.
+    return {
+      ok: false,
+      via: 'background-ended',
+      message: 'The background session ended just before your message reached it. The message stands in its transcript, but nobody works on it: send it again to resume the session with it.',
     };
   }
   if (out.kind === 'spawn-failed') {
@@ -836,6 +859,8 @@ export interface ProcessSays {
   status: string;
   /** When `status` last changed, epoch ms. */
   statusUpdatedAt?: number;
+  /** `←` was pressed in its tab: it goes on in the background as this job (cli/session-self.ts). */
+  parkedJobId?: string;
 }
 
 /** The session's state as read a moment ago. */
@@ -843,12 +868,20 @@ interface StateNow {
   status: string | undefined;
   idleBacked: boolean;
   since?: number;
-  /** Its process runs another session by now. */
-  moved: boolean;
+  /** Its process does not show this session any more: why nothing is sent. */
+  moved: string | null;
 }
 
 const MOVED_MESSAGE =
   'Its tab runs another session by now (/clear, /resume or /branch was used there); nothing was sent. The list shows the new one after its next refresh.';
+
+/**
+ * After `←` a tab shows the list of agents, whose field starts a NEW session
+ * with what is typed. After `Esc` or `↩` there it shows the talk again, but
+ * that goes on under another id: never the session of this reply.
+ */
+const parkedMessage = (job: string): string =>
+  `This session went on in the background, as ${job} (← was pressed in its tab); nothing was sent. Reply to it from its own row in the list, or type in the tab. If the tab shows the list of agents, ↩ on the session opens it there.`;
 
 let configured: ReplyDeps | null = null;
 
@@ -861,13 +894,21 @@ export const setReplyDeps = (deps: ReplyDeps): void => {
 };
 
 /**
- * Sessions (lower-cased id) whose last paste was not followed by an Enter:
- * the text is probably still in the input box, and the next reply would be
- * submitted together with it. Set by a paste, cleared by its Enter. It can
- * be out of date (the person may have sent or cleared the text in the
- * terminal), which costs one extra question, never a lost reply.
+ * The last text typed into each session (lower-cased id) that has not been
+ * seen to arrive: it may still be in the input box, and the next reply would
+ * be submitted together with it. Set by a paste, cleared by the transcript.
+ * The next reply looks once more first: by then it may have arrived, late or
+ * by the person's own Enter. It can be out of date (the person cleared the
+ * box), which costs one extra question, never a lost reply.
  */
-const leftovers = new Set<string>();
+const leftovers = new Map<string, SentText>();
+
+/** For a command, which often leaves no trace: not long after what it does would show. */
+const COMMAND_ARRIVAL_MS = 4000;
+/** A session that is resumed starts first. */
+const RESUME_ARRIVAL_MS = 45_000;
+
+const LOOK_FIRST = 'Look at its tab before you send it again: it may be there.';
 
 /** Forget every unsent paste (tests; the app never needs it). */
 export const clearLeftovers = (): void => leftovers.clear();
@@ -922,11 +963,14 @@ const deliverNow = async (
   if (!deps) return { ok: false, via: 'error', message: 'Reply delivery is not set up in this process.' };
   const checked = checkReplyText(text);
   if ('message' in checked) return { ok: false, via: 'invalid-text', message: checked.message };
-  const body = checked.text;
+  // Claude Code takes `\` and Enter for a line break: the reply would stay in the input box.
+  const body = checked.text.endsWith('\\') ? `${checked.text} ` : checked.text;
   if (!target || typeof target.sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(target.sessionId)) {
     return { ok: false, via: 'error', message: 'Not a session id.' };
   }
   const command = !!target.confirmCommands && isCommandText(body);
+  const now = deps.now ?? Date.now;
+  const leftoverKey = target.sessionId.toLowerCase();
   /** A write was started and not reported as missed: a failure from here on may have left text behind. */
   let writing = false;
   try {
@@ -950,6 +994,30 @@ const deliverNow = async (
       // No answer is not a no: then it asks.
       other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => true)) ? other : null;
 
+    // The process that gets the text, or whose viewer does (`planLiveReply`
+    // chooses the same one): another one with this id says nothing about it.
+    const speaker: LiveSession | undefined = procs.find((p) => p.background && !p.viewer) ?? procs.find((p) => p.tty || p.viewer) ?? procs[0];
+    /** Does the session's transcript show `sent`? */
+    const arrival = (sent: SentText, limitMs: number): Promise<Arrival> =>
+      deps
+        .arrival({
+          sessionId: target.sessionId,
+          cwd: speaker?.cwd ?? target.project ?? '',
+          accountLabel: speaker ? speaker.accountLabel : target.accountLabel,
+          sent,
+          limitMs,
+        })
+        .catch((err) => ({ kind: 'cannot-tell' as const, why: (err as Error)?.message ?? String(err) }));
+    let earlier = leftovers.get(leftoverKey);
+    if (earlier && (await arrival(earlier, 0)).kind === 'arrived') {
+      leftovers.delete(leftoverKey);
+      // The draft stayed in its box: this is that reply, and not a second one.
+      if (!preview && earlier.text === body) {
+        return { ok: true, via: 'arrived-before', message: 'This had arrived meanwhile; it was not sent a second time.' };
+      }
+      earlier = undefined;
+    }
+
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
       // `claude --resume` would only fail in a new terminal (#135). Neither
@@ -968,24 +1036,37 @@ const deliverNow = async (
         return {
           ok: false,
           via: 'confirm-resume',
-          message: `The session is not running. Resume it with this message as its first prompt?${command ? ` ${COMMAND_NOTE}` : ''}`,
+          message: `The session is not running.${earlier ? ' An earlier try has not been seen to arrive.' : ''} Resume it with this message as its first prompt?${command ? ` ${COMMAND_NOTE}` : ''}`,
         };
       }
       if (!target.project) {
         return { ok: false, via: 'error', message: 'Cannot resume: the session has no project path.' };
       }
-      return await deps.resume({
+      const sent: SentText = { text: body, sentAt: now() };
+      const opened = await deps.resume({
         sessionId: target.sessionId,
         project: target.project,
         accountLabel: target.accountLabel,
         text: body,
       });
+      if (!opened.ok && !opened.maybeDelivered) return opened;
+      leftovers.set(leftoverKey, sent);
+      const came = await arrival(sent, RESUME_ARRIVAL_MS);
+      if (came.kind === 'arrived') {
+        leftovers.delete(leftoverKey);
+        return { ok: true, via: opened.via, message: 'Resumed with your message as its first prompt.' };
+      }
+      return opened.ok
+        ? {
+            ok: false,
+            via: came.kind,
+            maybeDelivered: true,
+            message: `${opened.message} ${came.kind === 'cannot-tell' ? `CodeV cannot tell whether it arrived: ${came.why}.` : 'The session has not shown the message yet: it may still be starting, or ask something first.'} ${LOOK_FIRST}`,
+          }
+        : opened;
     }
 
     /** The session's state NOW: read to plan, and again right before each write. */
-    // The process that gets the text, or whose viewer does (`planLiveReply`
-    // chooses the same one): another one with this id says nothing about it.
-    const speaker = procs.find((p) => p.background && !p.viewer) ?? procs.find((p) => p.tty || p.viewer) ?? procs[0];
     let hasSpoken = false;
     const readState = async (): Promise<StateNow> => {
       const [entry, says] = await Promise.all([
@@ -995,14 +1076,15 @@ const deliverNow = async (
       const hookSince = entry ? entry.timestamp * 1000 : undefined;
       // It could be read a moment ago: whatever it would say now is not known.
       // A prompt that the hook knows is known all the same.
-      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: false };
+      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: null };
       hasSpoken = !!says;
       if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
-        return { status: undefined, idleBacked: false, moved: true };
+        return { status: undefined, idleBacked: false, moved: MOVED_MESSAGE };
       }
+      if (says?.parkedJobId) return { status: undefined, idleBacked: false, moved: parkedMessage(says.parkedJobId) };
       // Its own word on an open prompt or dialog, whatever the hook says.
       if (says?.status === 'waiting') {
-        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: false };
+        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: null };
       }
       let idleBacked = false;
       if (entry?.status === 'idle') {
@@ -1010,13 +1092,12 @@ const deliverNow = async (
         const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
         idleBacked = isIdleBacked(entry.timestamp, ev);
       }
-      return { status: entry?.status, idleBacked, since: hookSince, moved: false };
+      return { status: entry?.status, idleBacked, since: hookSince, moved: null };
     };
     const codevPty = deps.codevPty();
-    const leftoverKey = target.sessionId.toLowerCase();
-    const leftover = leftovers.has(leftoverKey);
+    const leftover = !!earlier;
     const state = await readState();
-    if (state.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+    if (state.moved) return { ok: false, via: 'other-session', message: state.moved };
     const facts = {
       procs,
       ...state,
@@ -1036,9 +1117,13 @@ const deliverNow = async (
       return { ok: true, via: READY, message: 'Handed over as its next turn; takes several seconds.' };
     }
     if (plan.kind === 'send-background') {
-      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
+      const handed: SentText = { text: body, sentAt: now() };
+      const result = await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
         writing = true;
       });
+      // The next reply looks once more whether it came after all.
+      if (result.maybeDelivered) leftovers.set(leftoverKey, handed);
+      return result;
     }
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
 
@@ -1063,7 +1148,7 @@ const deliverNow = async (
      */
     const unconfirmed = async () => {
       const now = await readState();
-      if (now.moved) return 'moved' as const;
+      if (now.moved) return now.moved;
       const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
@@ -1071,7 +1156,7 @@ const deliverNow = async (
     const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
       const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
       if (hands) return { ok: false, via: 'not-foreground', message: hands };
-      if (need === 'moved') return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
+      if (typeof need === 'string') return { ok: false, via: 'other-session', message: need };
       if (need) return refuseUnconfirmed(need, 'The session changed just before sending. ');
       writing = true;
       return null;
@@ -1103,7 +1188,7 @@ const deliverNow = async (
     const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
       const [changed, hands] = await Promise.all([
         unconfirmed().then(
-          (need) => (need === 'moved' ? 'its tab runs another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
+          (need) => (typeof need === 'string' ? 'its tab shows another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
           () => "the session's state could not be read again",
         ),
         notForeground(),
@@ -1119,13 +1204,43 @@ const deliverNow = async (
       return changed ? pastedNotSent(changed) : null;
     };
 
-    /** The Enter went in: whatever was in the input box is submitted. */
-    const sentNow = (): ReplyResult => {
-      leftovers.delete(leftoverKey);
-      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).`, typed: true };
+    /** The text goes into the input box; until the transcript shows it, the next reply must ask. */
+    let sent: SentText = { text: body, foreign: target.foreign, sentAt: now() };
+    const pastedNow = (): void => {
+      sent = { ...sent, sentAt: now() };
+      leftovers.set(leftoverKey, sent);
     };
-    /** The text is in the input box; until the Enter, the next reply must ask. */
-    const pastedNow = (): void => void leftovers.add(leftoverKey);
+    /**
+     * Enter was pressed: is the message there? `unsure` is the answer when it
+     * is not and the terminal did not confirm the Enter either.
+     */
+    const entered = async (unsure?: ReplyResult): Promise<ReplyResult> => {
+      const place = `${placeName(plan)} (${tty})`;
+      const via = plan.app === 'driven' ? plan.terminal : app;
+      const isCommand = isCommandText(body);
+      const came = await arrival(sent, isCommand ? COMMAND_ARRIVAL_MS : ARRIVAL_MS);
+      if (came.kind === 'arrived') {
+        leftovers.delete(leftoverKey);
+        return { ok: true, via, message: `Sent to ${place}.`, typed: true, ...(came.before ? { wentAlong: came.before } : {}) };
+      }
+      if (came.kind === 'ran') {
+        leftovers.delete(leftoverKey);
+        return { ok: false, via: 'ran-in-shell', maybeDelivered: true, message: `The input box in ${place} was in shell mode (a “!” stood there), so your reply ran as a shell command, and Claude did not get it as a message. Look at that tab.` };
+      }
+      if (unsure) return unsure;
+      if (isCommand) {
+        // What a command does can show where its words do not.
+        const after = await readState();
+        if (after.moved || after.status === 'needs-attention') {
+          leftovers.delete(leftoverKey);
+          return { ok: true, via, typed: true, message: after.moved ? `Ran in ${place}: that tab has another session now.` : `Ran in ${place}, which now shows a dialog.` };
+        }
+        return { ok: false, via: 'cannot-tell', maybeDelivered: true, message: `Typed into ${place}, but CodeV cannot tell whether it ran: a command does not always show in the transcript. ${LOOK_FIRST}` };
+      }
+      return came.kind === 'cannot-tell'
+        ? { ok: false, via: came.kind, maybeDelivered: true, message: `Typed into ${place}, but CodeV cannot tell whether it arrived: ${came.why}. ${LOOK_FIRST}` }
+        : { ok: false, via: came.kind, maybeDelivered: true, message: `Typed into ${place}, but the session has not shown it. Its tab may be on another view (⌃O, a search, a menu), which takes the keys. ${LOOK_FIRST}` };
+    };
     switch (app) {
       case 'codev-pty': {
         const before = await refuseBeforePaste();
@@ -1142,7 +1257,7 @@ const deliverNow = async (
           leftovers.delete(leftoverKey);
           return pastedNotSent("CodeV's Term tab was closed or restarted");
         }
-        return sentNow();
+        return await entered();
       }
       case 'driven': {
         const { terminal, label } = plan as Extract<typeof plan, { app: 'driven' }>;
@@ -1168,15 +1283,15 @@ const deliverNow = async (
         try {
           await input.enter();
         } catch (err) {
-          // No answer is not a no: the session may have it. The next reply asks first.
-          return {
+          // No answer is not a no: the transcript knows.
+          return await entered({
             ok: false,
             via: 'pasted-not-sent',
             maybeDelivered: true,
             message: `The text was pasted, but ${label} did not confirm Enter (${(err as Error)?.message ?? String(err)}), so it may have been sent — check the tab before sending again.`,
-          };
+          });
         }
-        return sentNow();
+        return await entered();
       }
       case 'cmux': {
         const surface = findCmuxSurfaceByTty(await deps.cmux(['tree', '--all']), tty);
@@ -1192,14 +1307,15 @@ const deliverNow = async (
         try {
           await deps.cmux(['send-key', ...where, 'enter']);
         } catch (err) {
-          return pastedNotSent((err as Error)?.message ?? String(err));
+          return await entered(pastedNotSent((err as Error)?.message ?? String(err)));
         }
-        return sentNow();
+        return await entered();
       }
       default: {
         /** The script looked and found no tab: nothing was typed. */
         const notSent = (out: string): ReplyResult => {
-          if (!leftover) leftovers.delete(leftoverKey);
+          if (earlier) leftovers.set(leftoverKey, earlier);
+          else leftovers.delete(leftoverKey);
           return out === 'no tty'
             ? {
                 ok: false,
@@ -1217,7 +1333,7 @@ const deliverNow = async (
           // `do script` types the text and the Return in one write, so this is
           // the last look before both (the script takes ~0.1–0.3 s).
           const out = await deps.osascript(buildTerminalAppReplyScript(tty, body, target.foreign));
-          return out === 'sent' ? sentNow() : notSent(out);
+          return out === 'sent' ? await entered() : notSent(out);
         }
         // iTerm2, Ghostty: paste, wait, look again, then Enter. Ghostty gets
         // one command for each part: when it fails between two, some of the
@@ -1244,9 +1360,9 @@ const deliverNow = async (
         try {
           out = await deps.osascript(app === 'iterm2' ? buildITerm2EnterScript(tty) : buildGhosttyEnterScript(tty));
         } catch (err) {
-          return pastedNotSent((err as Error)?.message ?? String(err));
+          return await entered(pastedNotSent((err as Error)?.message ?? String(err)));
         }
-        if (out === 'sent') return sentNow();
+        if (out === 'sent') return await entered();
         return pastedNotSent(`the ${APP_NAME[app]} tab with ${tty} could not be found again`);
       }
     }

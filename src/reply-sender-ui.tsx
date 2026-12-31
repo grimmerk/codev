@@ -96,8 +96,6 @@ export const useReplySender = (
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  /** Counts the replies: a note is for the one the box speaks of. */
-  const nthRef = useRef(0);
   const onNoteAwayRef = useRef(onNoteAway);
   onNoteAwayRef.current = onNoteAway;
   const alive = useRef(true);
@@ -112,7 +110,6 @@ export const useReplySender = (
     setPending(null);
     setOutcome(null);
     setNote(null);
-    nthRef.current += 1;
   }, [target.sessionId]);
   const sendingRef = useRef(false);
   const elsewhereRef = useRef(false);
@@ -163,8 +160,6 @@ export const useReplySender = (
       setSending(true);
       setOutcome(null);
       setNote(null);
-      const sentAt = Date.now();
-      const nth = ++nthRef.current;
       try {
         const result = await window.electronAPI.deliverReply(
           { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, exactAccount: target.exactAccount, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
@@ -180,17 +175,9 @@ export const useReplySender = (
         }
         settle(result);
         if (alive.current) show(result);
-        if (result.ok && result.typed) {
-          window.electronAPI
-            .replyWentAlong({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel }, text, sentAt)
-            .then(
-              (extra) => {
-                if (!extra) return;
-                if (alive.current && nthRef.current === nth) setNote(wentAlongNote(extra));
-                else onNoteAwayRef.current?.(wentAlongNote(extra));
-              },
-              () => undefined, // not known: nothing is said
-            );
+        if (result.wentAlong) {
+          if (alive.current) setNote(wentAlongNote(result.wentAlong));
+          else onNoteAwayRef.current?.(wentAlongNote(result.wentAlong));
         }
         return result;
       } catch (err) {
@@ -312,10 +299,10 @@ export const ReplyPendingBar: FC<{
   </div>
 );
 
-/** ✓ or ✗ and the answer's sentence, and what else went out. */
+/** ✓, ✗, or ⚠ for a reply that may be there all the same; the answer's sentence, and what else went out. */
 export const ReplyOutcomeLine: FC<{ outcome: ReplyResult; note?: string | null }> = ({ outcome, note }) => (
-  <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
-    {outcome.ok ? '✓ ' : '✗ '}
+  <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : outcome.maybeDelivered ? STATE.warn.text : STATE.danger.text }}>
+    {outcome.ok ? '✓ ' : outcome.maybeDelivered ? '⚠ ' : '✗ '}
     {outcome.message}
     {note && (
       <div role="status" style={{ color: STATE.warn.text, wordBreak: 'break-word' }}>

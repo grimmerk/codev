@@ -1137,6 +1137,7 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     sessionId: string,
     sock: string,
     entrypoint = 'cli',
+    more: object = {},
   ): void => {
     fs.mkdirSync(path.join(account.dir, 'sessions'), { recursive: true });
     fs.writeFileSync(
@@ -1154,6 +1155,7 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
         name: 'billing fix',
         status: 'idle',
         messagingSocketPath: sock,
+        ...more,
       }),
     );
   };
@@ -1181,6 +1183,14 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
       env: () => ({}),
     };
     expect(JSON.parse(run('self').stdout)).toMatchObject({ sessionId: ID_B, sendTo: `uds:${sock}` });
+  });
+
+  it('no address after ← moved the session to the background, but the job it goes on in', async () => {
+    const sock = path.join(tmp, 'a.sock');
+    await listenOn(sock);
+    register(work, 702, ID_B, sock, 'cli', { parkedJobId: '6ca62e92' });
+    running(702);
+    expect(JSON.parse(run('show', ID_B).stdout).sessions[0]).toMatchObject({ live: true, messagingSocketPath: null, sendTo: null, goesOnIn: '6ca62e92' });
   });
 
   it('no address when the registration names a path that is not a socket now', () => {

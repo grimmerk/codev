@@ -503,7 +503,7 @@ export const PAGE_JS = `
         return;
       }
       clearPending();
-      note.textContent = (d.ok ? 'Sent' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
+      note.textContent = (d.ok ? 'Sent' : d.maybeDelivered ? 'Not certain' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
       if (d.ok) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
     }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
       .then(function () { state.busy = false; setReplyState(); });

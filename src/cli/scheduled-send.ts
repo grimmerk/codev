@@ -492,12 +492,14 @@ export const replaceKeyed = (
 // Firing (the app's timer, and `scheduled --now`)
 // ---------------------------------------------------------------------------
 
-/** How one delivery went. `maybe`: it may have arrived — recorded, never retried. */
+/** How one delivery went. */
 export interface DeliveryResult {
   ok: boolean;
   detail: string;
   /** Nothing was sent, because this session is not running: the message can wait for it. */
   notRunning?: string;
+  /** It may have arrived all the same: recorded as `unknown`, never sent again. */
+  unsure?: boolean;
 }
 
 /** A claim older than STALE_CLAIM_MS; null when its file is gone. */
@@ -655,7 +657,7 @@ export const deliverClaimed = async (
   } catch (err) {
     r = { ok: false, detail: (err as Error).message || String(err) };
   }
-  const outcome: Outcome = r.ok ? 'sent' : 'failed';
+  const outcome: Outcome = r.ok ? 'sent' : r.unsure ? 'unknown' : 'failed';
   if (!r.ok && r.notRunning) {
     // `scheduled --now` before its time: it still waits for the time first.
     const due = dueState(e.dueAt, now()) !== 'wait';

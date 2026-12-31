@@ -28,6 +28,9 @@ describe('processSays', () => {
   it('reads the session, its state and since when', async () => {
     register('main');
     expect(await processSays(accounts as any, proc())).toEqual({ sessionId: SID, status: 'waiting', statusUpdatedAt: 42 });
+    // As Claude Code 2.1.358 leaves it after `←`.
+    register('main', { status: 'idle', parkedJobId: '6ca62e92' });
+    expect(await processSays(accounts as any, proc())).toEqual({ sessionId: SID, status: 'idle', statusUpdatedAt: 42, parkedJobId: '6ca62e92' });
   });
 
   it('does not take the file of another process for it', async () => {

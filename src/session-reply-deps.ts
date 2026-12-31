@@ -12,10 +12,15 @@ import * as os from 'os';
 
 import { getScannableAccounts } from './accounts';
 import { HiddenViewer, sendViaHiddenResume } from './background-reply';
+import { isBackgroundKind } from './background-session';
 import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
+import { pidAlive } from './cli/scheduled-send';
+import { readAllRegistrations } from './cli/session-self';
 import { readTurnEvidence } from './cli/session-transcript';
+import { patience } from './cli/patience';
 import { collectLiveSessions } from './live-sessions';
+import { ARRIVAL_MS, watchArrival, watchMessage } from './reply-arrival';
 import { hasOwnTranscript, processSays } from './reply-facts';
 import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
@@ -98,6 +103,21 @@ const runCmux = (args: string[]): Promise<string> =>
     });
   });
 
+/** A busy Mac is slow to write a message down, but somebody waits for the answer. */
+const arrivalLimit = (ms: number): number => Math.min(patience(ms), Math.max(ms, 60_000));
+const clock = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: () => Date.now() };
+const transcriptOf = (sessionId: string, cwd: string, accountLabel?: string) => (): string | null => {
+  const loc = locateSessionTranscript(sessionId, cwd, accountLabel);
+  return isLiveTranscript(loc) ? loc.path : null;
+};
+
+/** `SendDeps.arrived` for the app's scheduled messages. */
+export const messageArrived = async (sessionId: string, messageId: string, sentAt: number) => {
+  // Without its folder the transcript is found all the same, by looking in more places.
+  const proc = (await collectLiveSessions().catch((): null => null))?.live.find((s) => s.sessionId === sessionId);
+  return watchMessage(transcriptOf(sessionId, proc?.cwd ?? '', proc?.accountLabel), messageId, sentAt, arrivalLimit(ARRIVAL_MS), clock);
+};
+
 export const createReplyDeps = (opts: {
   /** CodeV's own Term tab, owned by main.ts. */
   codevPty: ReplyDeps['codevPty'];
@@ -131,6 +151,8 @@ export const createReplyDeps = (opts: {
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
   ownTranscript: async (req) => hasOwnTranscript(getScannableAccounts(), req),
+  arrival: ({ sessionId, cwd, accountLabel, sent, limitMs }) =>
+    watchArrival(transcriptOf(sessionId, cwd, accountLabel), sent, arrivalLimit(limitMs), clock),
   backgroundLine: ({ sessionId, proc, text }) =>
     hiddenResumeLine(sessionId, proc.cwd ?? '', proc.accountLabel, text),
   sendToBackground: async ({ sessionId, proc, text, line }) => {
@@ -215,8 +237,11 @@ export const createReplyDeps = (opts: {
             return { text: '', end: offset };
           }
         },
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        now: () => Date.now(),
+        isHeld: () =>
+          readAllRegistrations(getScannableAccounts()).some(
+            (r) => r.sessionId === sessionId && isBackgroundKind(r.kind) && (!proc.accountLabel || r.accountLabel === proc.accountLabel) && pidAlive(r.pid),
+          ),
+        ...clock,
       },
       { line, cwd, text },
     );
@@ -225,5 +250,5 @@ export const createReplyDeps = (opts: {
     const { app, mode } = await opts.terminalSettings();
     return resumeSessionWithPrompt(sessionId, project, accountLabel, text, app, mode, opts.runInCodevPty);
   },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep: clock.sleep,
 });

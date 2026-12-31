@@ -5,6 +5,7 @@ import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
 import type { LiveSession } from './live-sessions';
+import { Arrival, ARRIVAL_MS } from './reply-arrival';
 import {
   appleScriptText,
   bracketedPaste,
@@ -411,6 +412,9 @@ describe('planLiveReply', () => {
 /** CodeV's Term tab. */
 const term = (tty = 'ttys012') => ({ tty, handle: 'pty-1' });
 
+/** For a test with a terminal of its own: the session takes what is sent. */
+const arrives: ReplyDeps['arrival'] = async () => ({ kind: 'arrived', before: '' });
+
 const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] } => {
   clearLeftovers(); // a new fake terminal has an empty input box
   const calls: string[] = [];
@@ -449,6 +453,12 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       return args[0] === 'tree' ? '├── workspace workspace:7\n│   └── surface surface:9 [terminal] "t" tty=ttys012' : '';
     },
     hasTranscript: async () => true,
+    // The session takes it when an Enter came after the last paste, or with a resume.
+    arrival: async () => {
+      const last = (what: RegExp) => calls.reduce((at, c, i) => (what.test(c) ? i : at), -1);
+      const enter = last(/^(osa:(enter|script)|rex:enter|cmux:send-key|pty:"\\r"|resume:)/);
+      return enter >= 0 && enter >= last(/^(osa:(paste|script)|rex:"|cmux:send |pty:.*200~)/) ? { kind: 'arrived', before: '' } : { kind: 'not-seen' };
+    },
     resume: async (req) => {
       calls.push(`resume:${JSON.stringify(req)}`);
       return { ok: true, via: 'resume:iterm2', message: 'ok' };
@@ -547,6 +557,18 @@ describe('deliverReply to a background session with no viewer', () => {
     expect(r.message).toMatch(/no pty.*nothing was sent/);
   });
 
+  it('one that ended in that moment: said, and sending it again resumes it', async () => {
+    let procs = [proc({ background: true, tty: null })];
+    const deps = fakeDeps({ liveProcesses: async () => procs, sendToBackground: async () => ((procs = []), { kind: 'ended' }) });
+    const r = await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps);
+    expect(r).toMatchObject({ ok: false, via: 'background-ended', message: expect.stringMatching(/nobody works on it: send it again/) });
+    expect(r.maybeDelivered).toBeUndefined();
+    // Its words stand in the transcript, and are no reason not to send them.
+    const later = { ...deps, arrival: arrives };
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', later)).toMatchObject({ via: 'confirm-resume' });
+    expect(await deliverReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'go on', later)).toMatchObject({ ok: true, via: 'resume:iterm2' });
+  });
+
   it('without the route (no sendToBackground) the old refusal stands', async () => {
     const deps = fakeDeps({ liveProcesses: async () => [bg] });
     expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'background', pid: 39839 });
@@ -609,6 +631,7 @@ describe('deliverReply', () => {
         sleep: async (ms) => {
           order.push(`sleep:${ms}`);
         },
+        arrival: arrives,
       });
       expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: terminal });
       expect(order).toEqual(['look', 'osa:paste', 'sleep:200', 'look', 'osa:enter']);
@@ -627,6 +650,7 @@ describe('deliverReply', () => {
         order.push(base.calls[base.calls.length - 1]);
         return r;
       },
+      arrival: arrives,
     });
     expect(await deliverReply({ sessionId: SID }, 'hi', t)).toMatchObject({ ok: true, via: 'terminal' });
     expect(order).toEqual(['look', 'osa:script']);
@@ -688,7 +712,7 @@ describe('deliverReply', () => {
     answer = async () => 'not found';
     expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ via: 'not-found' });
     answer = async () => 'pasted';
-    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: true });
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, { ...deps, arrival: arrives })).toMatchObject({ ok: true });
   });
 
   it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {
@@ -883,6 +907,20 @@ describe('deliverReply', () => {
     }
   });
 
+  it('nor to one left with ←, whose field starts a new session: the registration still says idle', async () => {
+    const parked = { status: 'idle', parkedJobId: '6ca62e92' };
+    for (const { over, split } of ways) {
+      const left = fakeDeps({ ...over, ...says(parked) });
+      expect(await deliverReply({ sessionId: SID }, 'yes, merge it', left)).toMatchObject({ ok: false, via: 'other-session', message: expect.stringMatching(/6ca62e92.*nothing was sent.*own row/) });
+      expect(await previewReply({ sessionId: SID }, 'yes, merge it', left)).toMatchObject({ ok: false, via: 'other-session' });
+      expect(left.calls).toEqual([]);
+      if (!split) continue;
+      const late = fakeDeps({ ...over, ...says({}, {}, parked) });
+      expect(await deliverReply({ sessionId: SID }, 'yes, merge it', late)).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+      expect(writes(late.calls)).toHaveLength(1);
+    }
+  });
+
   // Each way of typing: the deps that select it, whether a call is a write,
   // and the call that is its paste (Terminal.app has no separate Enter).
   const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
@@ -1041,6 +1079,71 @@ describe('deliverReply', () => {
     }
   });
 
+  it('is sent only when the transcript shows it: an Enter alone proves nothing', async () => {
+    for (const { over, name } of ways) {
+      const asked: { text: string; limitMs: number }[] = [];
+      let says: Arrival = { kind: 'not-seen' };
+      const deps = fakeDeps({ ...over, arrival: async (q) => (asked.push({ text: q.sent.text, limitMs: q.limitMs }), says) });
+      const lost = await deliverReply({ sessionId: SID }, 'go on', deps);
+      expect(lost).toMatchObject({ ok: false, via: 'not-seen', maybeDelivered: true, message: expect.stringMatching(/has not shown it.*Look at its tab before you send it again/) });
+      expect(asked).toEqual([{ text: 'go on', limitMs: ARRIVAL_MS }]);
+      const typed = writes(deps.calls).length;
+      // Again, and it is still not there: asked first, and nothing typed.
+      expect(await deliverReply({ sessionId: SID }, 'go on', deps), name).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
+      expect(asked[1]).toEqual({ text: 'go on', limitMs: 0 });
+      // It came late, on a slow Mac or by the person's own Enter: the same words are not sent a second time …
+      says = { kind: 'arrived', before: '' };
+      expect(await previewReply({ sessionId: SID }, 'something else', deps)).toMatchObject({ ok: true });
+      expect(writes(deps.calls)).toHaveLength(typed);
+      says = { kind: 'cannot-tell', why: 'no transcript of it was found' };
+      expect(await deliverReply({ sessionId: SID }, 'go on', deps)).toMatchObject({ ok: false, via: 'cannot-tell', maybeDelivered: true, message: expect.stringMatching(/cannot tell.*no transcript/) });
+      says = { kind: 'arrived', before: '' };
+      const before = writes(deps.calls).length;
+      expect(await deliverReply({ sessionId: SID }, 'go on', deps)).toMatchObject({ ok: true, via: 'arrived-before', message: expect.stringMatching(/not sent a second time/) });
+      expect(writes(deps.calls)).toHaveLength(before);
+      // … and other words go out as ever.
+      expect(await deliverReply({ sessionId: SID }, 'and the tests', deps)).toMatchObject({ ok: true, via: expect.not.stringMatching(/arrived/) });
+      expect(writes(deps.calls).length).toBeGreaterThan(before);
+    }
+  });
+
+  it('looks in the transcript of the account and the folder its process runs in', async () => {
+    const asked: object[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [proc({ cwd: '/there', accountLabel: 'side' })],
+      arrival: async (q) => (asked.push(q), { kind: 'arrived', before: 'wait:' }),
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/old', accountLabel: 'main' }, 'hi', deps)).toMatchObject({ ok: true, wentAlong: 'wait:' });
+    expect(asked).toEqual([expect.objectContaining({ sessionId: SID, cwd: '/there', accountLabel: 'side' })]);
+  });
+
+  it('a reply that ends with a backslash is still sent by the Enter', async () => {
+    const deps = fakeDeps({ codevPty: () => term() });
+    expect(await deliverReply({ sessionId: SID }, 'it is C:\\temp\\', deps)).toMatchObject({ ok: true });
+    expect(deps.calls[0]).toBe(`pty:${JSON.stringify(bracketedPaste('it is C:\\temp\\ '))}`);
+  });
+
+  it('says that a reply ran as a shell command, and that a command may leave no trace', async () => {
+    const shell = await deliverReply({ sessionId: SID }, 'go on', fakeDeps({ arrival: async () => ({ kind: 'ran' }) }));
+    expect(shell).toMatchObject({ ok: false, via: 'ran-in-shell', maybeDelivered: true, message: expect.stringMatching(/shell mode/) });
+    const silent: Partial<ReplyDeps> = { arrival: async () => ({ kind: 'not-seen' }) };
+    expect(await deliverReply({ sessionId: SID }, '/rename x', fakeDeps(silent))).toMatchObject({ ok: false, via: 'cannot-tell', maybeDelivered: true });
+    // What it did shows instead: a dialog, another session in the tab.
+    expect(await deliverReply({ sessionId: SID }, '/config', fakeDeps({ ...silent, ...says({}, {}, {}, { status: 'waiting' }) }))).toMatchObject({ ok: true, message: expect.stringMatching(/dialog/) });
+    expect(await deliverReply({ sessionId: SID }, '/clear', fakeDeps({ ...silent, ...says({}, {}, {}, { sessionId: '11111111-2222-4333-8444-555555555555' }) }))).toMatchObject({ ok: true, message: expect.stringMatching(/another session/) });
+  });
+
+  it('a resumed session has its first prompt when its transcript shows it', async () => {
+    const stopped = (arrival: ReplyDeps['arrival']) => fakeDeps({ liveProcesses: async () => [], arrival });
+    const resume = { sessionId: SID, project: '/p', accountLabel: 'side', resumeIfNotRunning: true };
+    expect(await deliverReply(resume, 'go on', stopped(arrives))).toMatchObject({ ok: true, via: 'resume:iterm2' });
+    const lost = stopped(async (q) => (expect(q).toMatchObject({ cwd: '/p', accountLabel: 'side' }), { kind: 'not-seen' }));
+    expect(await deliverReply(resume, 'go on', lost)).toMatchObject({ ok: false, via: 'not-seen', maybeDelivered: true });
+    // Pressed again after it did arrive: no second tab.
+    expect(await deliverReply(resume, 'go on', { ...lost, arrival: arrives })).toMatchObject({ ok: true, via: 'arrived-before' });
+    expect(lost.calls.filter((c) => c.startsWith('resume:'))).toHaveLength(1);
+  });
+
   it('text left in the input box is named before the next reply is added to it', async () => {
     for (const { over, paste } of ways.filter((w) => w.split)) {
       const seq = ['idle', 'idle', 'working', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle'];
@@ -1108,6 +1211,7 @@ describe('deliverReply', () => {
         return true;
       },
       sleep: () => gate,
+      arrival: arrives,
     });
     const first = deliverReply({ sessionId: SID }, 'one', deps);
     const second = deliverReply({ sessionId: SID.toUpperCase() }, 'two', deps);
@@ -1169,7 +1273,7 @@ describe('deliverReply', () => {
     }
     // Unchanged: both writes reach it.
     const same = spawn1();
-    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(codevPtyAccess(() => same)))).toMatchObject({
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ ...codevPtyAccess(() => same), arrival: arrives }))).toMatchObject({
       ok: true,
       via: 'codev-pty',
     });
@@ -1430,6 +1534,7 @@ describe.skipIf(!hasPython)('pty delivery through a real pseudo-terminal', () =>
         liveProcesses: async () => [proc({ tty: 'ttys999' })],
         writeCodevPty: (d) => child.stdin.write(d),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        arrival: arrives,
       });
       const r = await deliverReply({ sessionId: SID }, 'first "line"\nsecond\tline', deps);
       expect(r).toMatchObject({ ok: true, via: 'codev-pty' });

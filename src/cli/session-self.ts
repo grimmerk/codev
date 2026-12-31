@@ -75,6 +75,14 @@ export interface Registration {
    * takes; '' when the file has none (every other kind).
    */
   jobId: string;
+  /**
+   * Set once `←` was pressed in the session's tab: its talk goes on in the
+   * background session with this `jobId`, under another session id. The file
+   * stays as it was otherwise (same `sessionId`, `idle`), and the field stays
+   * also after `Esc` or `↩` in the list (measured with 2.1.358). Neither the
+   * tab nor the socket reaches the session of this file any more.
+   */
+  parkedJobId?: string;
   accountLabel: string;
   accountDir: string;
 }
@@ -230,6 +238,7 @@ export const registrationFrom = (
     ...(num(r.statusUpdatedAt) > 0 ? { statusUpdatedAt: num(r.statusUpdatedAt) } : {}),
     messagingSocketPath: str(r.messagingSocketPath),
     jobId: str(r.jobId),
+    ...(str(r.parkedJobId) ? { parkedJobId: str(r.parkedJobId) } : {}),
     accountLabel: account.label,
     accountDir: account.dir,
   };
@@ -511,6 +520,13 @@ export type RegisteredStart = Pick<Registration, 'pid' | 'procStart' | 'startedA
  * than its file; this much is for a clock that was set back in between.
  */
 const START_SLACK_MS = 2000;
+
+/**
+ * The registration under which `reg`'s talk goes on: itself, or for a parked
+ * one (`parkedJobId`) the background session's; null when that does not run. Pure.
+ */
+export const goesOnAs = (reg: Registration, all: readonly Registration[]): Registration | null =>
+  reg.parkedJobId ? all.find((r) => r.jobId === reg.parkedJobId && r.accountDir === reg.accountDir) ?? null : reg;
 
 /**
  * Is the process this registration describes still running? Pure.

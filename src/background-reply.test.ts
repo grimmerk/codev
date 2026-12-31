@@ -60,6 +60,7 @@ const harness = (opts: {
   exitsOnHangUp?: boolean;
   spawnThrows?: boolean;
   unreadable?: boolean;
+  isHeld?: () => boolean;
 }) => {
   let transcript = JSON.stringify(userRec('earlier turn')) + '\n';
   let t = 0;
@@ -103,6 +104,7 @@ const harness = (opts: {
       const buf = Buffer.from(transcript);
       return { text: buf.subarray(offset).toString('utf-8'), end: buf.length };
     },
+    isHeld: opts.isHeld ?? (() => true),
     sleep: async (ms) => {
       t += ms;
       opts.onPoll?.({ append, elapsed: t, exit: () => resolveExit() });
@@ -122,6 +124,13 @@ describe('sendViaHiddenResume', () => {
     const out = await sendViaHiddenResume(h.deps, req);
     expect(out).toEqual({ kind: 'sent', afterMs: 3000 });
     expect(h.calls).toEqual(["spawn /p claude --resume X 'hi'", 'hangUp']);
+  });
+
+  it('a session that ended meanwhile writes the record as well, and the hang-up ends its turn: not sent', async () => {
+    const h = harness({ onPoll: ({ append, elapsed }) => elapsed === 3000 && append(queuedRec(TEXT)), isHeld: () => (h.calls.push('held?'), false) });
+    expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'ended' });
+    // Asked before the hang-up: after it nobody holds it.
+    expect(h.calls.slice(1)).toEqual(['held?', 'hangUp']);
   });
 
   it('does not count a matching record that was already there before the spawn', async () => {

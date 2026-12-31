@@ -141,8 +141,8 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
           <div style={lines}>
             {outcome.results.map((r) => (
               <div key={receiverKey(r.receiver)} style={line}>
-                <span style={{ color: r.kind === 'sent' ? STATE.live.text : r.kind === 'unsure' || r.kind === 'resuming' ? STATE.pin.text : STATE.danger.text }}>
-                  {{ sent: '✓', resuming: '↗', unsure: '?', 'not-sent': '✗' }[r.kind]}
+                <span style={{ color: r.kind === 'sent' ? STATE.live.text : r.kind === 'unsure' ? STATE.pin.text : STATE.danger.text }}>
+                  {{ sent: '✓', unsure: '?', 'not-sent': '✗' }[r.kind]}
                 </span>
                 <span style={name} data-tip={r.receiver.sessionId}>{receiverLabel(r.receiver, outcome.results.map((x) => x.receiver))}</span>
                 {accountOf(r.receiver.accountLabel)}

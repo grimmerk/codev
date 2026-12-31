@@ -296,6 +296,8 @@ while the session works on one prompt. null when unknown. In --pretty lists,
 nothing about running.
 
 Reaching a session from another one (list, show and self):
+  goesOnIn = only for a session that ← moved to the background: the short id of
+  the background session it goes on as (its sendTo is null, send there).
   sendTo = for a running session, the address another Claude Code session
   passes to SendMessage: uds:<its messaging socket>. Always this form, never
   the title — a title reaches only the sender's own account, and the socket
@@ -957,12 +959,14 @@ const isoOrNull = (ms: number): string | null =>
  * SENDER's account, and this command cannot know which account its caller
  * runs under (the shell may carry either CLAUDE_CONFIG_DIR). The socket
  * works from either account. Null when not running, when the registration
- * names no socket, or when that path is not a socket now.
+ * names no socket, when that path is not a socket now, or when the session
+ * went on in the background: its old process takes a message and shows it
+ * nowhere (`Registration.parkedJobId`).
  */
 export const messagingFields = (
   reg: Registration | null,
 ): { messagingSocketPath: string | null; sendTo: string | null } => {
-  const p = reg?.messagingSocketPath;
+  const p = reg?.parkedJobId ? '' : reg?.messagingSocketPath;
   let isSocket = false;
   if (p && path.isAbsolute(p)) {
     try {
@@ -982,6 +986,7 @@ const liveFields = (s: CliSession) => ({
   pid: s.live?.pid ?? null,
   status: s.live ? s.live.status || null : null,
   ...messagingFields(s.live),
+  ...(s.live?.parkedJobId ? { goesOnIn: s.live.parkedJobId } : {}),
 });
 
 /**
@@ -2157,14 +2162,23 @@ const showAll = (query: string): Record<string, unknown>[] => {
   return parsed.sessions || [];
 };
 
-/** The same, as the matches `send` needs. */
-const resolveClaudeForSend = (query: string): ClaudeMatch[] =>
-  showAll(query).map((s) => ({
-    sessionId: String(s.sessionId),
-    title: typeof s.title === 'string' ? s.title : '',
-    account: typeof s.account === 'string' ? s.account : '',
-    sendTo: typeof s.sendTo === 'string' ? s.sendTo : null,
-  }));
+/** The same, as the matches `send` needs. One that went on in the background is that session. */
+const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
+  let running: Registration[] | null = null;
+  const found = showAll(query).map((s): ClaudeMatch => {
+    const match = {
+      sessionId: String(s.sessionId),
+      title: typeof s.title === 'string' ? s.title : '',
+      account: typeof s.account === 'string' ? s.account : '',
+      sendTo: typeof s.sendTo === 'string' ? s.sendTo : null,
+    };
+    if (typeof s.goesOnIn !== 'string') return match;
+    running ??= liveRegistrations(registryAccounts());
+    const on = running.find((r) => r.jobId === s.goesOnIn && r.accountLabel === match.account);
+    return on ? { ...match, sessionId: on.sessionId, sendTo: messagingFields(on).sendTo } : { ...match, goesOnIn: s.goesOnIn };
+  });
+  return found.filter((m, i) => found.findIndex((x) => x.sessionId === m.sessionId) === i);
+};
 
 /**
  * The real `send` dependencies: resolver, live registrations, Codex homes and
@@ -2258,12 +2272,14 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     const route = pick(out, 'route');
     return { ok: true, detail: `${route}: ${pick(out, 'note')}` };
   }
-  // The closed session a refused send names in its error.
+  // The closed session a refused send names in its error, and whether it may have arrived.
   let notRunning = '';
+  let unsure = false;
   for (const l of err) {
     try {
-      const { notRunning: id } = JSON.parse(l) as { notRunning?: unknown };
-      if (typeof id === 'string') notRunning = id;
+      const said = JSON.parse(l) as { notRunning?: unknown; unsure?: unknown };
+      if (typeof said.notRunning === 'string') notRunning = said.notRunning;
+      if (said.unsure === true) unsure = true;
     } catch {
       // not JSON
     }
@@ -2272,6 +2288,7 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     ok: false,
     detail: pick(err, 'error') || `send exited with ${code}`,
     ...(notRunning ? { notRunning } : {}),
+    ...(unsure ? { unsure } : {}),
   };
 };
 
