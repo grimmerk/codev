@@ -2927,7 +2927,10 @@ const permissionServer = new PermissionServer({
 });
 
 /** To the views that show a session's question: ask again (the list itself stays here). */
-const asksChanged = () => switcherWindow?.webContents.send('session-asks-changed');
+const asksChanged = () => {
+  // Every open request ends when CodeV quits, and the window may have gone before.
+  if (switcherWindow && !switcherWindow.isDestroyed()) switcherWindow.webContents.send('session-asks-changed');
+};
 
 // Every answer goes through here: the pill's card, ⌘O with the side panel and
 // decide mode, and the phone page (src/session-asks.ts).

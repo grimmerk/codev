@@ -1324,7 +1324,8 @@ export const SessionConversation: FC<{
     <div
       {...rootProps}
       ref={rootRef}
-      tabIndex={-1}
+      // Not in the panel: there the keys belong to the list, and this element keeps them to itself.
+      tabIndex={inPanel ? undefined : -1}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
@@ -1520,7 +1521,7 @@ export const SessionConversation: FC<{
                 </div>
               )}
               {ask && (
-                <AskCard key={ask.id} ask={ask} handleRef={askRef} send={sendAnswer} onDone={afterAnswer(ask.id)} onFocusLost={catchFocus} onOpenTerminal={openTerminal} />
+                <AskCard key={ask.id} ask={ask} handleRef={askRef} send={sendAnswer} onDone={afterAnswer(ask.id)} onEngaged={() => panelRef.current?.onEngaged()} onFocusLost={catchFocus} onOpenTerminal={openTerminal} />
               )}
             </Fragment>
           )}

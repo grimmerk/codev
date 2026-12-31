@@ -51,10 +51,12 @@ export const AskCard: FC<{
   handleRef: MutableRefObject<AskCardHandle | null>;
   send: (choices: Choice[]) => Promise<AnswerResult>;
   onDone: (result: AnswerResult) => void;
+  /** The card is being used. */
+  onEngaged: () => void;
   /** The card goes, and the keyboard was on it. */
   onFocusLost: () => void;
   onOpenTerminal: () => void;
-}> = ({ ask, handleRef, send, onDone, onFocusLost, onOpenTerminal }) => {
+}> = ({ ask, handleRef, send, onDone, onEngaged, onFocusLost, onOpenTerminal }) => {
   const { questions } = ask;
   const [choices, setChoices] = useState<Choice[]>(() => askDrafts.get(ask.id) ?? questions.map(noChoice));
   const [sending, setSending] = useState(false);
@@ -109,7 +111,7 @@ export const AskCard: FC<{
     onItsWay.current = false;
     if (alive.current) setSending(false);
     if (result.ok === false && result.open && alive.current) return setProblem(result.message);
-    askDrafts.drop(ask.id);
+    if (result.ok || !(result as { open?: boolean }).open) askDrafts.drop(ask.id);
     return onDone(result);
   };
 
@@ -155,6 +157,7 @@ export const AskCard: FC<{
       data-ask-card
       role="group"
       aria-label="Claude asks"
+      onFocus={onEngaged}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || !e.metaKey || e.repeat || isImeKey(e.nativeEvent)) return;
         e.preventDefault();
