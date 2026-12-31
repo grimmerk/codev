@@ -62,7 +62,7 @@ Files:
 | `src/remote-access/reply-adapter.ts` | The one place the reply box calls: maps the request to `deliverReply` ([Replying](#replying)) |
 | `src/RemoteAccessSettings.tsx` | Settings → Remote |
 
-Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), `readAllStatuses` (the status hooks), `getSessionIdentity` and `readTranscriptPage` (the reader of the `⌘O` conversation view, made small by `src/remote-access/phone-items.ts`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
+Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), the statuses as the window shows them (`withTermStatus` in `main.ts`), `getSessionIdentity` and `readTranscriptPage` (the reader of the `⌘O` conversation view, made small by `src/remote-access/phone-items.ts`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
 
 ## 3. What is exposed
 
@@ -71,7 +71,7 @@ To an authenticated request only:
 | Route | Returns |
 |---|---|
 | `GET /`, `/app.js`, `/app.css` | The page |
-| `GET /api/sessions?q=` | Up to 60 rows (plus every running session): title, last prompt (300 chars), project folder name, account label, running or not, hook status, last activity time |
+| `GET /api/sessions?q=` | Up to 60 rows (plus every running session): title, last prompt (300 chars), project folder name, account label, running or not (null when the process list gave no answer), the state its dot has in the window, last activity time |
 | `GET /api/session?id=&limit=&have=` | The last `limit` (60, ≤ 400) items of one session ([Conversation items](#conversation-items)) and a `key` for them; `{unchanged: true}` when `have` is that key |
 | `POST /api/reply` | Hands `{id, text, confirm?, state?}` to the reply adapter; `confirm` is absent, `"busy"` with `state` (the `confirmKey` CodeV answered with) or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
@@ -93,6 +93,8 @@ What a record means is decided once for every view, in `src/cli/transcript-recor
 | End of a turn | "Worked for 6 s · done 18:40", in the phone's own time zone |
 
 Under the items the page says "Working · 1m 20s · <the newest call or progress message>" while a turn runs (what decides that: `docs/session-detail-view-design.md`, "While a turn runs, and after it"; the seconds count on the phone), or that the session waits for you. An open question is in the transcript only when a `PreToolUse` hook runs in that session (measured, same document, "When a question is in the transcript"); without one the page says only that the session waits for a permission prompt or a question.
+
+**The state is the window's.** The list and the conversation view show what the dot of that session shows in the window, by one rule (`remoteStatus`; `docs/session-status-hooks-design.md`, "One rule for the state"). The list of processes is shared for 8 s, and while it is young nobody waits for the next one. Older than a minute, after a night or when `ps` keeps giving no answer, it is no answer any more: the page waits for a new one, and without one it says that it is not known what runs. A session begun since would otherwise read as "not running", its open prompt left out.
 
 **The poll.** Every 4 s the page asks with the `key` it has. The key is a hash of the whole answer, so any new item, a status change or a grown tool run changes it, and an unchanged session answers 59 bytes. The file is not read when its size and time have not changed. Measured on 2026-12-23 on the ten largest real transcripts (152 to 276 MB), 60 items: 5 to 34 ms per read when the file grew (7 to 48 ms with a build running beside it), under 0.1 ms when it did not, 5 to 38 KB sent. At most the last 16 MB is read. The page redraws only the items that changed, so a text selection and an opened tool run survive a poll.
 

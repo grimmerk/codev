@@ -47,7 +47,7 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 
 **Only a lamp that is on means work.** So the busy part of the room is also the bright one.
 
-**Why the dot is not enough.** The hook writes `working` when a turn begins, and CodeV takes a `working` older than ten minutes for idle. In the list that is one grey-green dot; here a session in a long turn would be asleep, which is a claim. Where Claude Code's word is missing and the dot is such a guess, the animal reads a book and the card says for how long nothing was heard.
+**Why the dot is not enough.** The hook writes `working` when a turn begins, and CodeV takes a `working` older than ten minutes for idle where Claude Code's own word is missing. In the list that is one grey-green dot; here a session in a long turn would be asleep, which is a claim. Where Claude Code's word is missing and the dot is such a guess, the animal reads a book and the card says for how long nothing was heard.
 
 **An older answer does not count.** This holds for each pair:
 

@@ -85,6 +85,41 @@ describe('waitingOf', () => {
     expect(waitingOf(tool('Bash', { command: 'ls' }), idle)).toBeNull();
   });
 
+  // Measured on 2.1.358: killed in a turn and resumed, a session says `idle`, and
+  // its process began after the last record.
+  describe('a turn that was cut off with its process', () => {
+    const reopened = { statuses: [{ status: 'idle', updatedAt: AT + 9000, startedAt: AT + 8000 }] };
+    const questions = [{ question: 'Drop the old table?', options: [{ label: 'Yes', description: 'now' }, { label: 'No' }] }];
+
+    it('what it had asked is asked still, with its options, also when it was not opened again', () => {
+      const w = waitingOf(tool('AskUserQuestion', { questions }), reopened);
+      expect(w).toEqual({
+        kind: 'question',
+        text: 'Drop the old table?',
+        context: 'Drop the old table?\n- Yes: now\n- No: ',
+        since: AT,
+        detail: { form: 'question', cutOff: true, tool: 'AskUserQuestion', questions: [{ question: 'Drop the old table?', options: ['Yes', 'No'] }] },
+      });
+      expect(waitingOf(tool('AskUserQuestion', { questions }), { statuses: [] })).toEqual(w);
+    });
+
+    it('a command it was in, or a prompt it had not answered: it stands still', () => {
+      expect(waitingOf(tool('Bash', { command: 'yarn migrate' }), reopened)).toMatchObject({ kind: 'cut-off', text: 'Bash: yarn migrate', since: AT });
+      expect(waitingOf({ ...base, kind: 'open', unanswered: true }, reopened)).toMatchObject({ kind: 'cut-off', since: AT });
+    });
+
+    it('not while the process that made the call is there, or once it goes on', () => {
+      for (const s of [
+        { status: 'idle', updatedAt: AT + 5, startedAt: AT - 5000 }, // it waits for something in the background
+        { status: 'busy', updatedAt: AT + 9000, startedAt: AT + 8000 },
+        { status: 'idle', updatedAt: AT + 5 }, // no time to go by
+      ]) {
+        expect(waitingOf(tool('Bash', { command: 'ls' }), { statuses: [s] })).toBeNull();
+      }
+      expect(waitingOf({ ...base, kind: 'open' }, reopened)).toBeNull(); // interrupted by the user
+    });
+  });
+
   it('a permission prompt: the call it is about, since the prompt opened', () => {
     expect(
       waitingOf(

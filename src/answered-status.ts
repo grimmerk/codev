@@ -27,6 +27,13 @@
  * idle session that says `waiting` is not: there the user has just opened
  * /config or /model in the terminal (measured on 2.1.358: `waitingFor` is
  * `dialog open` for those as well, so the field cannot tell the two apart).
+ * With any other word the session itself asks: a subagent, after the turn.
+ *
+ * And it says whether a turn runs, which the hook's file does not when no hook
+ * fires: a usage limit ends a turn (the file says `working` for ever), a
+ * finished background task begins one (the file says `idle`). So this is the
+ * one place where a session's state is decided, for the window, the pill, and
+ * the list and the conversation of the remote page.
  *
  * When in doubt the request stays shown: a pill that stays too long is a
  * nuisance, a pill that leaves an open prompt unnoticed is a failure.
@@ -35,11 +42,12 @@
  * are passed in.
  */
 import type { Registration } from './cli/session-self';
+import { STALE_WORKING_SEC } from './session-dot-status';
 
 /** The registration fields read here. */
 export type AnsweredRegistration = Pick<
   Registration,
-  'sessionId' | 'status' | 'statusUpdatedAt' | 'entrypoint'
+  'sessionId' | 'status' | 'statusUpdatedAt' | 'entrypoint' | 'waitingFor'
 >;
 
 /**
@@ -81,7 +89,8 @@ interface HookEntry {
 
 /** One session's registrations as a single word on whether a prompt is open. */
 type Activity =
-  | { kind: 'waiting'; atMs: number }
+  /** `prompt`: the session asks; else it can be a dialog that the user opened. */
+  | { kind: 'waiting'; atMs: number; prompt: boolean }
   | { kind: 'moved-on'; status: 'working' | 'idle'; atMs: number }
   | null;
 
@@ -98,13 +107,45 @@ const activityOf = (regs: readonly AnsweredRegistration[]): Activity => {
     if (r.entrypoint && r.entrypoint !== 'cli') continue;
     const atMs = r.statusUpdatedAt;
     if (!atMs) continue;
-    if (r.status === 'waiting') return { kind: 'waiting', atMs };
+    if (r.status === 'waiting') return { kind: 'waiting', atMs, prompt: !!r.waitingFor && r.waitingFor !== 'dialog open' };
     // `shell`: the turn is over and a background command still runs.
     const status =
       r.status === 'busy' ? 'working' : r.status === 'idle' || r.status === 'shell' ? 'idle' : null;
     if (status && (!latest || atMs > latest.atMs)) latest = { kind: 'moved-on', status, atMs };
   }
   return latest;
+};
+
+/** What is shown in place of the hook's words; the entry's other fields stay. */
+interface Correction {
+  status: 'needs-attention' | 'working' | 'idle';
+  timestamp: number;
+  msg?: string;
+  /** Claude Code itself says that the turn runs: it is not a stale `working` (session-dot-status.ts). */
+  busy?: true;
+}
+
+/** From here on a `working` needs Claude Code's own word: a minute before the dot takes it for stale. */
+const LONG_TURN_SEC = STALE_WORKING_SEC - 60;
+
+/** A `working` or `idle` entry as the registration knows it better; null: it stands as the hook wrote it. */
+const corrected = (entry: HookEntry, said: Activity, now: number): Correction | null => {
+  if (!said) return null;
+  const at = typeof entry.timestamp === 'number' ? entry.timestamp : 0;
+  const saidAt = Math.floor(said.atMs / 1000);
+  const works = entry.status === 'working';
+  if (said.kind === 'waiting') {
+    return (works || said.prompt) && now - said.atMs >= ASK_DELAY_MS
+      ? { status: 'needs-attention', timestamp: saidAt, msg: ASKS_IN_TERMINAL }
+      : null;
+  }
+  // The hook's times are whole seconds: within the same one it may be the later word.
+  const later = said.atMs >= (at + 1) * 1000;
+  if (said.status === 'idle') return works && later ? { status: 'idle', timestamp: saidAt } : null;
+  if (!works && !later) return null;
+  const timestamp = works ? at : saidAt;
+  if (now / 1000 - timestamp > LONG_TURN_SEC) return { status: 'working', timestamp, busy: true };
+  return works ? null : { status: 'working', timestamp };
 };
 
 export interface AnsweredDeps {
@@ -118,16 +159,14 @@ export interface AnsweredDeps {
 export class AnsweredStatuses {
   /** Session id → when it was answered in the pill (ms). */
   private readonly answers = new Map<string, number>();
-  /** Working session → when its registration was last read, for which hook entry. */
-  private readonly seen = new Map<string, { at: number; entry: unknown }>();
-  /** Working session shown as waiting → since when (ms). */
-  private readonly asking = new Map<string, number>();
+  /** Working or idle session → what its registration said last, when, and for which hook entry. */
+  private readonly seen = new Map<string, { at: number; entry: unknown; said: Activity }>();
   private unsettled = false;
-  /** The last `apply`: its waiting entries as they came, and as shown. */
+  /** The last `apply`: the entries to look at again as they came, and as shown (`hook`: by the hook alone). */
   private last: Record<string, HookEntry> = {};
-  private shown = new Map<string, unknown>();
+  private shown = new Map<string, { status: unknown; hook: string }>();
   /** What was shown at the last publish: a mere read must not use up a change. */
-  private published = new Map<string, unknown>();
+  private published = new Map<string, { status: unknown; hook: string }>();
 
   constructor(private readonly deps: AnsweredDeps) {}
 
@@ -152,8 +191,8 @@ export class AnsweredStatuses {
   }
 
   private unpublished(): boolean {
-    // A working session seen for the first time is no news.
-    return [...this.shown].some(([id, status]) => (this.published.get(id) ?? 'working') !== status);
+    // A session seen for the first time is news only when it is not what the hook says.
+    return [...this.shown].some(([id, { status, hook }]) => (this.published.get(id)?.status ?? hook) !== status);
   }
 
   /**
@@ -170,27 +209,27 @@ export class AnsweredStatuses {
 
   /**
    * The hook statuses, with every answered request shown as what follows it,
-   * and a working session whose dialog no hook reported as waiting.
+   * and a working or idle session as its registration knows it better
+   * (`corrected`). An idle one is looked at only here, not again and again.
    */
   apply<T>(statuses: Record<string, T>): Record<string, T> {
     this.unsettled = false;
     const waiting = Object.keys(statuses).filter(
       (id) => (statuses[id] as HookEntry | null)?.status === 'needs-attention',
     );
-    const working = Object.keys(statuses).filter(
-      (id) => (statuses[id] as HookEntry | null)?.status === 'working',
+    const others = Object.keys(statuses).filter((id) =>
+      ['working', 'idle'].includes((statuses[id] as HookEntry | null)?.status as string),
     );
     for (const [id, at] of [...this.answers]) {
       if (!waiting.includes(id) && this.deps.now() - at > ANSWER_KEPT_MS) this.answers.delete(id);
     }
-    for (const id of this.seen.keys()) if (!working.includes(id)) this.seen.delete(id);
-    for (const id of this.asking.keys()) if (!working.includes(id)) this.asking.delete(id);
+    for (const id of this.seen.keys()) if (!others.includes(id)) this.seen.delete(id);
     this.last = {};
     this.shown = new Map();
-    if (waiting.length + working.length === 0) return statuses;
+    if (waiting.length + others.length === 0) return statuses;
 
     const bySession = new Map<string, AnsweredRegistration[]>();
-    for (const r of this.deps.registrations([...waiting, ...working])) {
+    for (const r of this.deps.registrations([...waiting, ...others])) {
       const list = bySession.get(r.sessionId);
       if (list) list.push(r);
       else bySession.set(r.sessionId, [r]);
@@ -201,41 +240,45 @@ export class AnsweredStatuses {
       const entry = statuses[id] as HookEntry;
       const next = this.answered(id, entry, activityOf(regs));
       this.last[id] = entry;
-      this.shown.set(id, next?.status ?? entry.status);
+      this.shown.set(id, { status: next?.status ?? entry.status, hook: 'working' });
       if (next) out[id] = { ...statuses[id], ...next };
       // An answer from the pill is looked at again too: it may not have landed.
       if (regs.length > 0 && (!next || this.answers.has(id))) this.unsettled = true;
     }
-    for (const id of working) {
-      const activity = activityOf(bySession.get(id) ?? []);
-      const now = this.deps.now();
-      const stamp = (statuses[id] as HookEntry).timestamp;
-      const seen = this.seen.get(id);
-      if (activity || seen?.entry !== stamp) this.seen.set(id, { at: now, entry: stamp });
-      else if (now - seen.at >= UNSEEN_MS) {
-        this.asking.delete(id);
-        // Shown as waiting until now: that has to be taken back once.
-        if (this.published.get(id) === 'needs-attention') this.shown.set(id, 'working');
-        continue;
+    for (const id of others) {
+      const entry = statuses[id] as HookEntry;
+      const hook = entry.status as string;
+      const said = this.heard(id, entry, activityOf(bySession.get(id) ?? []));
+      const next = said === 'gone' ? null : corrected(entry, said, this.deps.now());
+      const status = next ? `${next.status}${next.busy ? ', busy' : ''}` : hook;
+      // An idle one that was shown as something else has to be taken back once.
+      if (next || hook === 'working' || this.published.get(id)?.hook === hook) {
+        this.shown.set(id, { status, hook });
       }
-      // One read that found nothing changes nothing.
-      if (activity?.kind === 'waiting' && now - activity.atMs >= ASK_DELAY_MS) this.asking.set(id, activity.atMs);
-      else if (activity) this.asking.delete(id);
-      const since = this.asking.get(id);
-      const asks = since !== undefined;
-      this.last[id] = statuses[id] as HookEntry;
-      this.shown.set(id, asks ? 'needs-attention' : 'working');
-      this.unsettled = true;
-      if (asks) {
-        out[id] = {
-          ...statuses[id],
-          status: 'needs-attention',
-          timestamp: Math.floor(since / 1000),
-          msg: ASKS_IN_TERMINAL,
-        };
+      if (next) out[id] = { ...statuses[id], ...next };
+      if (said !== 'gone' && (next || hook === 'working')) {
+        this.last[id] = entry;
+        this.unsettled = true;
       }
     }
     return out;
+  }
+
+  /**
+   * What the registration says, or said a moment ago: one read that found
+   * nothing changes nothing. `gone`: nothing for UNSEEN_MS.
+   */
+  private heard(id: string, entry: HookEntry, read: Activity): Activity | 'gone' {
+    const now = this.deps.now();
+    const was = this.seen.get(id);
+    if (!read && was && was.entry === entry.timestamp) {
+      if (now - was.at < UNSEEN_MS) return was.said;
+      was.said = null;
+      return 'gone';
+    }
+    const said = read ?? was?.said ?? null;
+    this.seen.set(id, { at: now, entry: entry.timestamp, said });
+    return said;
   }
 
   /** What the entry becomes, or null while its request is (or may be) open. */

@@ -12,6 +12,14 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
+/**
+ * A session that a limit stopped stands still after it as well, until somebody
+ * writes to it: worth a word for a day from the limit's end, and for two from
+ * a stop whose end is not certain. The one rule for every list.
+ */
+export const stopIsNews = (resetAt: number | null, stoppedAt: number, now: number): boolean =>
+  resetAt === null ? now - stoppedAt <= 2 * DAY : now - resetAt <= DAY;
+
 export interface LimitReset {
   /** `weekly limit resets Dec 23 at 6am`, to be shown first. */
   phrase: string;

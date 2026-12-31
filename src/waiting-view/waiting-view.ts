@@ -5,7 +5,7 @@
 import { OLD_MS } from '../cli/now';
 import type { ListViewSession } from '../session-list-view';
 import { compileQuery, hasFullText, parseQuery } from '../session-search';
-import { limitReset } from './usage-limit';
+import { limitReset, stopIsNews } from './usage-limit';
 
 /** One item of the command's JSON (docs/session-waiting-design.md § 6): the fields used here. */
 export interface WaitingRaw {
@@ -47,7 +47,7 @@ export const askOf = (i: Pick<WaitingRaw, 'kind' | 'text' | 'detail'>): string =
 export interface WaitingFolds {
   old: boolean;
   away: boolean;
-  /** Accounts whose usage-limit items are listed one by one. */
+  /** Lines of usage limits whose items are listed one by one (`limitKey`). */
   limits: ReadonlySet<string>;
 }
 
@@ -57,37 +57,43 @@ export interface WaitingView {
   /** Folded, by why. */
   old: number;
   away: number;
-  /** One limit stops many sessions at once: one line per account. `reset`: when it ends, in Claude Code's words. */
-  limits: { account: string; count: number; open: boolean; text: string; reset: string | null }[];
+  /**
+   * One limit stops many sessions at once: one line per account, and one more
+   * for what a limit stopped that is over, since those can go on. `reset`: when
+   * it ends, in Claude Code's words. `over`: it has ended, and they stand still.
+   */
+  limits: { key: string; account: string; count: number; open: boolean; text: string; reset: string | null; over: boolean }[];
 }
 
 const timeOf = (i: WaitingItem): number => (i.since ? Date.parse(i.since) : 0);
 
-/**
- * Whether a usage limit still holds. Its reset time decides when the text
- * says it for certain, else its age: a limit that ended is only an old stop.
- */
+const resetOf = (i: WaitingItem): number | null => limitReset(i.text, i.since ? Date.parse(i.since) : null)?.at ?? null;
+
+/** Whether a usage limit still holds. Its reset time decides when the text says it for certain, else its age. */
 export const limitHolds = (i: WaitingItem, now: number): boolean => {
-  const at = limitReset(i.text, i.since ? Date.parse(i.since) : null)?.at ?? null;
+  const at = resetOf(i);
   return at === null ? now - timeOf(i) <= OLD_MS : at > now;
 };
+
+export const limitKey = (account: string, over: boolean): string => `${account}/${over ? 'over' : 'holds'}`;
 
 /** Which items get a row. Newest first; those the command is not sure of after the clear ones. */
 export const composeWaiting = (items: readonly WaitingItem[], folds: WaitingFolds, now: number): WaitingView => {
   const away = items.filter((i) => i.putAway);
   const open = items.filter((i) => !i.putAway);
-  const limited = open.filter((i) => i.kind === 'usage-limit' && limitHolds(i, now));
-  const accounts = [...new Set(limited.map((i) => i.session.account))].sort();
-  const limits = accounts.map((account) => {
-    const mine = limited.filter((i) => i.session.account === account).sort((a, b) => timeOf(b) - timeOf(a));
-    return { account, count: mine.length, open: folds.limits.has(account), text: mine[0].text, reset: limitReset(mine[0].text, timeOf(mine[0]) || null)?.phrase ?? null };
+  const limited = open.filter((i) => i.kind === 'usage-limit' && stopIsNews(resetOf(i), timeOf(i), now));
+  const keyOf = (i: WaitingItem) => limitKey(i.session.account, !limitHolds(i, now));
+  const limits = [...new Set(limited.map(keyOf))].sort().map((key) => {
+    const mine = limited.filter((i) => keyOf(i) === key).sort((a, b) => timeOf(b) - timeOf(a));
+    const { text, session } = mine[0];
+    return { key, account: session.account, count: mine.length, open: folds.limits.has(key), text, reset: limitReset(text, timeOf(mine[0]) || null)?.phrase ?? null, over: !limitHolds(mine[0], now) };
   });
   const rest = open.filter((i) => !limited.includes(i));
   // Not known since when: as old as any.
   const isOld = (i: WaitingItem) => i.kind === 'usage-limit' || now - timeOf(i) > OLD_MS;
   const shown = [
     ...rest.filter((i) => folds.old || !isOld(i)),
-    ...limited.filter((i) => folds.limits.has(i.session.account)),
+    ...limited.filter((i) => folds.limits.has(keyOf(i))),
     ...(folds.away ? away : []),
   ];
   const rank = (i: WaitingItem) => (i.putAway ? 3 : i.kind === 'usage-limit' ? 2 : i.kind === 'unsure' ? 1 : 0);
@@ -151,9 +157,12 @@ export const kindLabel = (i: WaitingItem): string => {
       return 'at a prompt';
     case 'question':
       if (i.detail?.recap) return 'asks, says its recap';
+      if (i.detail?.cutOff) return 'asked, then it was cut off';
       return typeof later === 'number' ? `asked, ${later} automatic turn${later === 1 ? '' : 's'} ago` : 'asks';
     case 'usage-limit':
       return 'usage limit';
+    case 'cut-off':
+      return 'cut off in a turn';
     case 'unsure':
       return 'maybe waits';
     default:

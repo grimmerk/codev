@@ -222,7 +222,7 @@ export const PAGE_JS = `
     var d = el('span', 'dot');
     if (row.status) d.className += ' ' + row.status;
     else if (row.live) d.className += ' live';
-    d.title = row.status ? STATUS_TEXT[row.status] : (row.live ? 'running' : 'not running');
+    d.title = row.status ? STATUS_TEXT[row.status] : (row.live ? 'running' : row.live === null ? 'not known whether it runs' : 'not running');
     return d;
   }
 
@@ -256,7 +256,8 @@ export const PAGE_JS = `
     empty.hidden = state.rows.length > 0;
     empty.textContent = state.q ? 'No session matches.' : 'No sessions.';
     var live = state.rows.filter(function (r) { return r.live; }).length;
-    $('sub').textContent = live + ' running' + (attn.length ? ' \\u00b7 ' + attn.length + ' need attention' : '');
+    var unknown = state.rows.some(function (r) { return r.live === null; });
+    $('sub').textContent = (unknown ? 'not known what runs' : live + ' running') + (attn.length ? ' \\u00b7 ' + attn.length + ' need attention' : '');
   }
 
   function setConn() {

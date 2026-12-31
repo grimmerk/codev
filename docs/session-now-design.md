@@ -10,7 +10,7 @@ What existed answered parts of it: `list --live` (which sessions run), `waiting`
 
 ## 2. Two rules
 
-**A source that failed is `null` and a warning, never an empty list.** "No open pull requests" because `gh` was not logged in is the worst answer this command could give: it is believed. Every source has a test that makes it fail, and `composeNow` never turns `null` into `[]`. The same holds for a part of a source: what `list`, `waiting` or `list --codex` only warn of is carried into `warnings`; `facts` is null when a transcript could not be read, and a session where nothing happened has facts with zeros. A part left out on purpose (`--only`, `--no-network`) is `null` too, and named in `skipped`.
+**A source that failed is `null` and a warning, never an empty list.** "No open pull requests" because `gh` was not logged in is the worst answer this command could give: it is believed. Every source has a test that makes it fail, and `composeNow` never turns `null` into `[]`. The same holds for a part of a source: what `list`, `waiting` or `list --codex` only warn of is carried into `warnings`; `facts` is null when a transcript could not be read, and a session where nothing happened has facts with zeros. So with the registrations of the running sessions: only a file or folder that is not there means "none". One that cannot be read is read once more, since Claude Code writes it anew at each change, and is then a warning in `list`, `waiting` and here. A part left out on purpose (`--only`, `--no-network`) is `null` too, and named in `skipped`.
 
 **Facts and claims stay apart.** A session's recap or last reply says what it believes. `facts` holds only what Claude Code recorded about the commands that ran; `facts.says` holds the words, and nothing is concluded from them.
 
@@ -25,6 +25,8 @@ What existed answered parts of it: `list --live` (which sessions run), `waiting`
 | Load, swap, locks | the system, and an optional `now.json` | `resources.ts` |
 
 All are asked at the same time. `now.ts` puts the answers together and is pure.
+
+A session that no longer runs is left out only when it was a script's own run (`docs/session-waiting-design.md` § 2, "Whose session it is").
 
 ### What a session did
 
@@ -84,7 +86,7 @@ Without `--since`: the last thing the user wrote, in any session, before the las
   skipped, warnings }
 ```
 
-A session is in one group: `waiting` (it asks), `stopped` (a usage limit or another error), `working`, `finished` (at rest, a turn ended since the time; for Codex, whose files are not read, a sign of life since the time), `ended` (no process any more), `idle` (nothing new). `asks` has the words of `codev session waiting`, `old` marks one of over two days ago or a limit that is over, `seen` one where the user has been: they wrote there since they came back from the break, or after everything it did, and it has asked nothing new since. `prs[].changes` is what happened since the time; `prs[].sessions` are the sessions that made or named it since then.
+A session is in one group: `waiting` (it asks), `stopped` (a usage limit, another error, or cut off in a turn), `working`, `finished` (at rest, and it did something since the time, also in a turn that was interrupted and has no recorded end; for Codex, whose files are not read, a sign of life since the time), `ended` (no process any more), `idle` (nothing was recorded since the time: that a record of an end is missing is no reason to say so). `asks` has the words of `codev session waiting`, `old` marks one of over two days ago or a limit that ended over a day ago, `seen` one where the user has been: they wrote there since they came back from the break, or after everything it did, and it has asked nothing new since. `prs[].changes` is what happened since the time; `prs[].sessions` are the sessions that made or named it since then.
 
 New fields and new kinds may come: a reader ignores what it does not know.
 

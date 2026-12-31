@@ -108,6 +108,7 @@ import { listBeforeRestart, parseStarts, type Restart } from './before-restart/b
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
 import { createRegistrationReader } from './answered-registrations';
+import { registeredProcess } from './registered-process';
 import { AnsweredStatuses } from './answered-status';
 import { mergeTermStatus } from './program-status';
 import { pidAlive, TermProgramStatus } from './term-program-status';
@@ -1787,7 +1788,7 @@ const trayToggleEvtHandler = async () => {
   void applyPillPermission();
 
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
-  initRemoteAccess();
+  initRemoteAccess({ statuses: () => withTermStatus(readStatusesObject()) });
 
   // Auto backups of the running sessions (on by default; Settings → Sessions)
   initSessionAutoBackup();
@@ -2821,7 +2822,7 @@ const answeredStatuses = new AnsweredStatuses({
   now: () => Date.now(),
   registrations: createRegistrationReader({
     accounts: getScannableAccounts,
-    isAlive: pidAlive,
+    isRunning: registeredProcess.mayRun,
     now: () => Date.now(),
   }),
   isPending: (id) => permissionBroker.list().some((p) => p.request.sessionId === id),

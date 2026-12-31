@@ -78,8 +78,8 @@ CodeV's hook off, or its file missing, a terminal or background session still ha
 line, although its dot is empty. A VS Code or Claude Desktop session needs the hook, because
 nobody has checked that they keep that field right; `codev session view` does not read the
 hook's file and says nothing for them. When nothing says, there is no line and nothing
-is guessed. The dot can disagree: it calls a turn of more than ten minutes idle. The
-panel's chip and the phone page's state follow this answer instead, the row does not.
+is guessed. The dot follows the registration as well since 2026-12-31, and the phone page
+shows what the dot shows (`docs/session-status-hooks-design.md`, "One rule for the state").
 
 **The newest step** is the last tool call or progress message; what others write into the
 turn meanwhile is skipped.

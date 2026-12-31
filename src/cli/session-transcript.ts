@@ -183,12 +183,8 @@ export const readLastMessages = (
   return messages;
 };
 
-/**
- * The folder a transcript's session started in: the `cwd` of its first record
- * that has one ('' when none does in the first `maxBytes`). For a session
- * history does not have.
- */
-export const readStartCwd = (file: string, maxBytes = 1024 * 1024): string => {
+/** `key` of a transcript's first record that has it; '' when none does in the first `maxBytes`. */
+const readFirst = (file: string, key: 'cwd' | 'entrypoint', maxBytes = 1024 * 1024): string => {
   let head: string;
   try {
     const fd = fs.openSync(file, 'r');
@@ -203,16 +199,22 @@ export const readStartCwd = (file: string, maxBytes = 1024 * 1024): string => {
     return '';
   }
   for (const line of head.split('\n')) {
-    if (!line.includes('"cwd"')) continue;
+    if (!line.includes(`"${key}"`)) continue;
     try {
-      const cwd = JSON.parse(line)?.cwd;
-      if (typeof cwd === 'string' && cwd) return cwd;
+      const value = JSON.parse(line)?.[key];
+      if (typeof value === 'string' && value) return value;
     } catch {
       // the line the read ended in
     }
   }
   return '';
 };
+
+/** The folder a transcript's session started in, for a session history does not have. */
+export const readStartCwd = (file: string): string => readFirst(file, 'cwd');
+
+/** What started a transcript's session: `cli` (a terminal), `sdk-cli` (`claude -p`), …; '' when it does not say. */
+export const readStartEntrypoint = (file: string): string => readFirst(file, 'entrypoint');
 
 /** A line's own top-level `timestamp` in epoch ms, or 0. Pure. */
 export const timestampOfLine = (line: string): number => {

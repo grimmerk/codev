@@ -20,7 +20,7 @@ beforeEach(() => {
   reads = [];
   read = createRegistrationReader({
     accounts: () => [],
-    isAlive: (pid) => alive.has(pid),
+    isRunning: (r) => alive.has(r.pid),
     now: () => now,
     scan: () => {
       scans++;
@@ -41,6 +41,13 @@ describe('createRegistrationReader', () => {
     expect(read(['b'])).toEqual([reg(2, 'b', 'busy')]);
     expect(scans).toBe(1);
     expect(reads).toEqual([2]);
+  });
+
+  it('reads only the files of the sessions asked for, also after a scan for more', () => {
+    read(['a', 'b', 'c']);
+    now += 1_000;
+    read(['b']);
+    expect([scans, reads]).toEqual([1, [2]]);
   });
 
   it('scans again for a session it has not looked up, and after RESCAN_MS', () => {
