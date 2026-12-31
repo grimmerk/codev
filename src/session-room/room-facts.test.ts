@@ -135,6 +135,10 @@ describe('poseOf: the pose is true', () => {
     expect(pose({ own: started, dotAt: NOW - 5 * MIN })).toBe('done');
     // Not one that ended before that, in the process it was resumed from; nor the time of a scan.
     expect(pose({ own: started, dotAt: NOW - 9 * MIN })).toBe('asleep');
+    // A dialog closed since then gives `idle` a new time, and is no turn either.
+    const closed = { ...started, at: NOW - MIN };
+    expect(pose({ own: closed, dotAt: NOW - 9 * MIN })).toBe('asleep');
+    expect(pose({ own: closed, dotAt: NOW - 3 * MIN })).toBe('done');
     expect(
       pose({ own: started, dotAt: NOW - 5 * MIN, dotWithoutTurn: true }),
     ).toBe('asleep');

@@ -79,13 +79,9 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   // The hook's own word (or the program's) that a turn has ended in this
   // process, and when: 0 without one. A process that crashed leaves its entry
   // to the one that resumes the session.
-  const ended =
-    f.dot === 'idle' &&
-    !f.dotGuessed &&
-    !f.dotWithoutTurn &&
-    f.dotAt >= (f.processSince ?? f.own?.startedAt ?? 0)
-      ? f.dotAt
-      : 0;
+  const saidIdle = f.dot === 'idle' && !f.dotGuessed && f.dotAt > 0;
+  const older = f.dotAt < (f.processSince ?? f.own?.startedAt ?? 0);
+  const ended = saidIdle && !f.dotWithoutTurn && !older ? f.dotAt : 0;
   const afterTurn = (end: number): PoseResult =>
     now - end < DONE_MS
       ? { pose: 'done', words: `its turn ended ${span(now - end)} ago`, since }
@@ -123,12 +119,13 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
     if (own.status === 'waiting') return { pose: 'reading', words: 'a dialog is open in its terminal', since };
     // Closing a dialog, or a background command that ends, gives `idle` a new
     // time. The hook wrote its own at the turn's end, and none since.
-    const idleSince =
-      f.dot === 'idle' && !f.dotGuessed && f.dotAt > 0
-        ? Math.min(own.at, f.dotAt)
-        : own.at;
-    // `idle` from its first seconds, and no turn has ended in it since.
-    if (own.at - own.startedAt <= STARTING_MS && !ended)
+    const idleSince = saidIdle ? Math.min(own.at, f.dotAt) : own.at;
+    // No turn has ended in it: `idle` from its first seconds, or the last end
+    // that a hook has told was in the process before it.
+    if (
+      (own.at - own.startedAt <= STARTING_MS && !ended) ||
+      (saidIdle && older)
+    )
       return {
         pose: 'asleep',
         words: `idle for ${span(now - idleSince)}`,

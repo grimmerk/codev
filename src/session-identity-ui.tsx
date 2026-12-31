@@ -691,13 +691,17 @@ export const useSessionIdentityUi = (opts: {
   });
 
   const fetchIdentity = useCallback(
-    async (target: IdentityTarget): Promise<SessionIdentity | null> => {
+    async (
+      target: IdentityTarget,
+      noCommand?: boolean,
+    ): Promise<SessionIdentity | null> => {
       try {
         const identity = await window.electronAPI.getSessionIdentity(
           target.sessionId,
           target.project,
           target.accountLabel,
           target.fallbackTitle,
+          noCommand,
         );
         if (!identity) notify('Could not read this session’s details');
         return identity;
@@ -716,7 +720,8 @@ export const useSessionIdentityUi = (opts: {
   const fetchLast = useCallback(
     async (use: 'view' | 'copy', target: IdentityTarget) => {
       const mine = ++askedRef.current[use];
-      const identity = await fetchIdentity(target);
+      // What is copied by this way is the reference: no command, so no git.
+      const identity = await fetchIdentity(target, use === 'copy');
       return mine === askedRef.current[use] ? identity : null;
     },
     [fetchIdentity],

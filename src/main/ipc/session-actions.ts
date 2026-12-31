@@ -13,6 +13,7 @@ import {
   copyResumeCommand,
   getSessionIdentity,
   launchNewClaudeSession,
+  lookUpSession,
   loadStoppedLoops,
   openSessionListMembers,
 } from '../../claude-session-utility';
@@ -180,15 +181,19 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
       project: unknown,
       accountLabel?: unknown,
       fallbackTitle?: unknown,
+      noCommand?: unknown,
     ) => {
       if (typeof sessionId !== 'string' || !sessionId) return null;
+      const asked = [
+        sessionId,
+        typeof project === 'string' ? project : '',
+        typeof accountLabel === 'string' ? accountLabel : undefined,
+        typeof fallbackTitle === 'string' ? fallbackTitle : undefined,
+      ] as const;
       try {
-        return await getSessionIdentity(
-          sessionId,
-          typeof project === 'string' ? project : '',
-          typeof accountLabel === 'string' ? accountLabel : undefined,
-          typeof fallbackTitle === 'string' ? fallbackTitle : undefined,
-        );
+        if (noCommand === true)
+          return { ...lookUpSession(...asked), resumeCommand: '' };
+        return await getSessionIdentity(...asked);
       } catch (error) {
         console.error('[get-session-identity]', error);
         return null;

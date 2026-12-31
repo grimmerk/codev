@@ -7,19 +7,18 @@
  * program is started. Git itself is asked only where the files do not tell (a
  * bare repository, another format of refs), a few at a time.
  *
- * git runs through `execFile` with the folder as one argument, never through
+ * git runs through `execFile` (`askProgram`) with the folder as one argument, never through
  * a shell: a folder name is data, and one containing `"`, `$(…)` or a
  * backtick must reach git unchanged rather than be run (#275). A folder that
  * is not a repository or is detached has no branch. A git that does not
  * answer in time changes nothing: the branch read before is still the best
  * there is, and it is asked again with the next focus.
  */
-import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { gitDirsByFiles } from '../cli/memory-dir';
-import { answerOf } from '../cli/patience';
+import { answerOf, askProgram } from '../cli/patience';
 
 /** Not longer on a busy Mac: what was read before stays on screen, and the next focus asks again. */
 const LIMIT_MS = 2000;
@@ -69,22 +68,14 @@ let running = 0;
 const waiting: (() => void)[] = [];
 
 /** What git says, or null when it gave no answer in time; it need not have ended then. */
-const runGit = (dir: string, limitMs: number): Promise<string | null> =>
-  new Promise((resolve) => {
-    // A program that waits for a dead server does not end when it is told to.
-    const givenUp = setTimeout(() => resolve(null), limitMs + 500);
-    execFile(
-      'git',
-      ['-C', dir, 'branch', '--show-current'],
-      { encoding: 'utf-8', timeout: limitMs },
-      (e, out) => {
-        clearTimeout(givenUp);
-        alive.delete(dir);
-        resolve(answerOf(e, out));
-      },
-    );
-    alive.add(dir);
-  });
+const runGit = async (dir: string, limitMs: number): Promise<string | null> => {
+  const args = ['-C', dir, 'branch', '--show-current'];
+  alive.add(dir);
+  const said = await askProgram('git', args, limitMs, {}, () =>
+    alive.delete(dir),
+  );
+  return said && answerOf(said.error, said.out);
+};
 
 /** `git -C <dir> branch --show-current`, '' when git says there is none; one at a time for a folder, a few in all. */
 export const askGitForBranch = (
@@ -138,7 +129,12 @@ export const loadProjectBranches = async (
   }
   forGit.sort((a, b) => (askedAt.get(a) ?? 0) - (askedAt.get(b) ?? 0));
   await Promise.all(
-    forGit.map(async (dir) => keep(dir, await askGitForBranch(dir))),
+    forGit.map((dir) =>
+      askGitForBranch(dir).then(
+        (branch) => keep(dir, branch),
+        () => undefined,
+      ),
+    ),
   );
   return results;
 };

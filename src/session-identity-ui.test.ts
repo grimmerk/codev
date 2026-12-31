@@ -43,14 +43,17 @@ describe('answers that come in another order than they were asked for', () => {
     more: Partial<Parameters<typeof useSessionIdentityUi>[0]> = {},
   ) => {
     const answers: Record<string, () => void> = {};
+    const asked: Record<string, unknown> = {};
     const copyText = vi.fn(async () => true);
     const events = new EventTarget();
     vi.stubGlobal('window', {
       addEventListener: events.addEventListener.bind(events),
       removeEventListener: events.removeEventListener.bind(events),
       electronAPI: {
-        getSessionIdentity: (sessionId: string) =>
+        getSessionIdentity: (sessionId: string, ...rest: unknown[]) =>
           new Promise((done) => {
+            // The fifth: without the resume command.
+            asked[sessionId] = rest[3];
             answers[sessionId] = () =>
               done(
                 identity({ sessionId, reference: `the one of ${sessionId}` }),
@@ -82,7 +85,7 @@ describe('answers that come in another order than they were asked for', () => {
       Object.defineProperty(e, 'target', { value: target });
       events.dispatchEvent(e);
     };
-    return { h, answers, copyText, menu, does };
+    return { h, answers, asked, copyText, menu, does };
   };
 
   it('the menu is that of the last right-click', async () => {
@@ -103,7 +106,7 @@ describe('answers that come in another order than they were asked for', () => {
   });
 
   it('the clipboard has the last one copied, also when a menu was opened meanwhile', async () => {
-    const { h, answers, copyText } = await setup();
+    const { h, answers, asked, copyText } = await setup();
     await h.run(() => {
       h.current.runAction('copyReference', target('a'));
       h.current.runAction('copyReference', target('b'));
@@ -114,6 +117,7 @@ describe('answers that come in another order than they were asked for', () => {
     });
     for (const id of ['c', 'b', 'a']) await h.run(() => answers[id]());
     expect(copyText.mock.calls).toEqual([['the one of b']]);
+    expect(asked).toEqual({ a: true, b: true, c: false });
   });
 
   it('a slow copy does not take the clipboard back from a later one', async () => {

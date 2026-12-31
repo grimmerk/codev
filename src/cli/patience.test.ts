@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { answerOf, patience, shellAnswer } from './patience';
+import { answerOf, askProgram, patience, shellAnswer } from './patience';
 
 describe('patience', () => {
   it('the plain limit while there are cores to spare, more under load, never without end', () => {
@@ -29,5 +29,24 @@ describe('an answer, and none', () => {
     expect(await shellAnswer('sleep 30', 100)).toBeNull();
     expect(await shellAnswer('echo 12345678', 60_000, 4)).toBeNull();
     expect(await shellAnswer('/no/such/program', 60_000)).toBeNull();
+  }, 60_000);
+});
+
+describe('askProgram', () => {
+  it('waits no longer than its limit, also for a program that does not end when it is told to', async () => {
+    const deaf = 'trap "" TERM; for i in {1..60}; do /bin/sleep 0.1; done';
+    const begun = Date.now();
+    let ended = false;
+    const said = await askProgram('/bin/bash', ['-c', deaf], 1500, {}, () => {
+      ended = true;
+    });
+    expect([said, ended]).toEqual([null, false]);
+    expect(Date.now() - begun).toBeLessThan(4500);
+    expect(await askProgram('/bin/echo', ['main'], 20_000)).toEqual({
+      error: null,
+      out: 'main\n',
+    });
+    const failed = await askProgram('/bin/bash', ['-c', 'exit 3'], 20_000);
+    expect(failed).toMatchObject({ error: { code: 3 }, out: '' });
   }, 60_000);
 });

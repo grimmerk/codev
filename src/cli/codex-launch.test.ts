@@ -187,12 +187,16 @@ describe('codexChoiceForLaunch', () => {
       // The app is busy for longer than the limit: then node ends the call
       // without an error, and without what git has said long ago.
       slow('echo "origin https://github.com/Acme/other (fetch)"');
-      const asked = ask(unseen, reg, 150);
-      const until = Date.now() + 700;
-      while (Date.now() < until);
-      expect([{ home: work }, { home: main, unsure: true }]).toContainEqual(
-        await asked,
-      );
+      for (const busy of [400, 900]) {
+        const asked = ask(unseen, reg, 150);
+        const until = Date.now() + busy;
+        while (Date.now() < until);
+        expect([{ home: work }, { home: main, unsure: true }]).toContainEqual(
+          await asked,
+        );
+        // Not as git said it before: that would be no guess.
+        fs.appendFileSync(path.join(unseen, '.git', 'config'), '\n');
+      }
       expect(warn).not.toHaveBeenCalled();
     } finally {
       clearInterval(ticking);

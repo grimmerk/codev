@@ -6,7 +6,7 @@
  * needs: the registry and the project's git remotes.
  */
 
-import { execFile, execFileSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -19,7 +19,7 @@ import {
   resolveCodexHome,
 } from './codex-accounts';
 import { commonDirByFiles, repositoryRootByFiles } from './memory-dir';
-import { patience } from './patience';
+import { askProgram, patience } from './patience';
 import { shellQuote } from './shell-quote';
 
 /**
@@ -92,19 +92,10 @@ const readGitRemotesAsync = async (
 ): Promise<RemotesRead> => {
   if (inNoRepository(dir)) return { urls: [], answered: true };
   const { args, options } = remotesCall(dir, limitMs);
-  const begun = Date.now();
-  return new Promise((resolve) => {
-    execFile('git', args, options, (error, out) => {
-      // Node can end a call at its limit without an error and without its
-      // output, when the app itself was busy for that long.
-      const cut = !out && Date.now() - begun >= limitMs;
-      resolve(
-        error || cut
-          ? { urls: [], answered: false }
-          : { urls: urlsOf(out), answered: true },
-      );
-    });
-  });
+  const said = await askProgram('git', args, limitMs, { env: options.env });
+  return !said || said.error
+    ? { urls: [], answered: false }
+    : { urls: urlsOf(said.out), answered: true };
 };
 
 const lastRemotes = new Map<string, { urls: string[]; config: string }>();
