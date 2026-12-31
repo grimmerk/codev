@@ -647,8 +647,18 @@ export const useSessionIdentityUi = (opts: {
   onToPanel?: () => void;
   /** Selected text of the conversation, for the reply of another session (send-to/). */
   onSendTo?: (text: string, source: SendToSource) => void;
+  /** The target on the row its session has in the list now, or null (switcher/shown-row.ts). */
+  onShownRow?: (target: IdentityTarget) => IdentityTarget | null;
 }) => {
-  const { notify, restoreFocus, extraItems, showSession, onToPanel, onSendTo } = opts;
+  const {
+    notify,
+    restoreFocus,
+    extraItems,
+    showSession,
+    onToPanel,
+    onSendTo,
+    onShownRow,
+  } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -758,7 +768,11 @@ export const useSessionIdentityUi = (opts: {
   const openInline = useCallback( // HOST C
     async (target: IdentityTarget) => {
       const identity = await fetchIdentity(target);
-      if (identity) setInline({ rowKey: target.rowKey, identity });
+      if (!identity) return;
+      const shown = onShownRow ? onShownRow(target) : target;
+      if (shown) setInline({ rowKey: shown.rowKey, identity });
+      // No row to stand under (an animal of the thin row, in a search that leaves it out).
+      else setOverlay({ identity, target });
     },
     [fetchIdentity],
   );
