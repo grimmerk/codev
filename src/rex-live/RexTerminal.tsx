@@ -10,7 +10,7 @@ import { CSSProperties, FC, useCallback, useEffect, useRef, useState } from 'rea
 import { createPortal } from 'react-dom';
 
 import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { fontFor, ZOOMS } from './fit';
+import { fitFont, Fitted, ZOOMS } from './fit';
 import { planKey } from './keys';
 import { followView, newViewId } from './live-client';
 import type { LiveMessage, OpenAnswer, OpenTarget, PaneSession } from './live-service';
@@ -68,6 +68,10 @@ export const RexTerminal: FC<{
   const viewRef = useRef(0);
   const guardRef = useRef(createTypingGuard(() => performance.now()));
   const zoomRef = useRef(0);
+  /** The part of a larger picture that is shown goes along with the cursor, until you move it yourself. */
+  const followRef = useRef(true);
+  const ownScrollRef = useRef(false);
+  const fittedRef = useRef<Fitted | null>(null);
   /** A picture from Rex is being drawn: what changes now is its doing. */
   const drawingRef = useRef(false);
   const [state, setState] = useState<State>({ kind: 'opening' });
@@ -76,7 +80,7 @@ export const RexTerminal: FC<{
   const [old, setOld] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [zoomed, setZoomed] = useState(false);
+  const [larger, setLarger] = useState(false);
   const [seen, setSeen] = useState(!document.hidden);
   const isRef = useRef(is);
   isRef.current = is;
@@ -93,6 +97,30 @@ export const RexTerminal: FC<{
 
   // --- the picture ---
 
+  /**
+   * A picture larger than its place (150 × 120 in a small window, or made larger with ⌘+): what is shown of it is
+   * around the cursor, where a question stands.
+   */
+  const showCursor = useCallback(() => {
+    const term = termRef.current;
+    const box = boxRef.current;
+    const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
+    if (!term || !box || !screen || !followRef.current) return;
+    const into = (at: number, size: number, margin: number, from: number, room: number, all: number) => {
+      const first = Math.min(from, at - margin);
+      return Math.max(0, Math.min(Math.max(first, at + size + margin - room), all - room));
+    };
+    const w = screen.offsetWidth / term.cols;
+    const h = screen.offsetHeight / term.rows;
+    const { cursorX, cursorY } = term.buffer.active;
+    const top = into(cursorY * h, h, 3 * h, box.scrollTop, box.clientHeight, box.scrollHeight);
+    // The beginning of a row says more than its end.
+    const left = into(cursorX * w, w, 8 * w, 0, box.clientWidth, box.scrollWidth);
+    if (Math.abs(top - box.scrollTop) < 1 && Math.abs(left - box.scrollLeft) < 1) return;
+    ownScrollRef.current = true;
+    box.scrollTo(left, top);
+  }, []);
+
   /** The text field stands at the cursor, so that an input method opens its list there. */
   const placeField = useCallback(() => {
     const term = termRef.current;
@@ -104,7 +132,8 @@ export const RexTerminal: FC<{
     field.style.top = `${term.buffer.active.cursorY * h + 2}px`;
     field.style.height = field.style.lineHeight = `${h}px`;
     field.style.fontSize = `${term.options.fontSize}px`;
-  }, []);
+    showCursor();
+  }, [showCursor]);
 
   /**
    * xterm.js keeps its scroll position in pixels of the size before (6.0.0, `Viewport._sync`): the scrollbar would be
@@ -132,21 +161,24 @@ export const RexTerminal: FC<{
     const box = boxRef.current;
     const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
     if (!term || !box || !screen || !screen.offsetWidth) return;
-    const size = fontFor({
-      width: box.clientWidth - 16,
-      height: box.clientHeight - 6,
+    // The outer size: that of the inside changes with the scrollbars.
+    const input = {
+      width: box.offsetWidth - 16,
+      height: box.offsetHeight - 6,
       cols: term.cols,
       rows: term.rows,
       cellWidth: screen.offsetWidth / term.cols,
       cellHeight: screen.offsetHeight / term.rows,
       font: term.options.fontSize,
       zoom: ZOOMS[zoomRef.current],
-    });
+    };
+    fittedRef.current = fitFont(input, fittedRef.current);
+    const size = fittedRef.current.font;
     if (size !== term.options.fontSize) {
       term.options.fontSize = size;
       redrawWhenSettled();
     }
-    if (zoomRef.current) box.scrollTop = box.scrollHeight;
+    setLarger(screen.offsetWidth + 8 > box.offsetWidth + 1 || screen.offsetHeight + 4 > box.offsetHeight + 1);
     placeField();
   }, [placeField, redrawWhenSettled]);
 
@@ -171,6 +203,8 @@ export const RexTerminal: FC<{
         fontFamily: FONT_FAMILY,
         theme: { background: SURFACE.base, foreground: '#e9e9e9', cursor: '#C0C0C0', selectionBackground: 'rgba(0, 188, 212, 0.3)' },
         disableStdin: true,
+        // Without one, a click on a link that a program printed asks in CodeV's name whether to open its address.
+        linkHandler: { activate: () => undefined },
         cursorBlink: false,
         cursorInactiveStyle: 'outline',
         scrollback: HISTORY_LINES,
@@ -269,6 +303,7 @@ export const RexTerminal: FC<{
     if (!active) return undefined;
     const view = newViewId();
     viewRef.current = view;
+    followRef.current = true;
     setState({ kind: 'opening' });
     setOld(false);
     const leave = followView(view, take);
@@ -325,6 +360,8 @@ export const RexTerminal: FC<{
   const send = useCallback(
     (input: PaneInput) => {
       const view = viewRef.current;
+      followRef.current = true;
+      showCursor();
       window.electronAPI
         .rexLiveType(view, isRef.current?.front ?? -1, input)
         .then((r) => {
@@ -334,7 +371,7 @@ export const RexTerminal: FC<{
         })
         .catch(() => undefined);
     },
-    [say, stopTyping],
+    [say, showCursor, stopTyping],
   );
 
   const startTyping = useCallback(() => {
@@ -347,7 +384,7 @@ export const RexTerminal: FC<{
 
   const zoom = (step: number) => {
     zoomRef.current = step === 0 ? 0 : Math.min(Math.max(zoomRef.current + step, 0), ZOOMS.length - 1);
-    setZoomed(zoomRef.current > 0);
+    followRef.current = true;
     fitSoon();
   };
 
@@ -381,6 +418,7 @@ export const RexTerminal: FC<{
     }
     if (!guard.allows(pick(e))) {
       e.preventDefault();
+      if (e.key === 'Enter' && !e.repeat) say('↩ was not sent: it came right after typing began. Press it again.');
       return;
     }
     if (plan.kind === 'field') return;
@@ -392,12 +430,13 @@ export const RexTerminal: FC<{
   const takeText = () => {
     const field = fieldRef.current;
     if (!field) return;
-    const text = field.value.replace(/[\x00-\x1f\x7f]/g, ''); // eslint-disable-line no-control-regex
+    const text = field.value.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ''); // eslint-disable-line no-control-regex
     field.value = '';
     field.style.opacity = '0';
     if (!text || !guardRef.current.typing()) return;
     termRef.current?.scrollToBottom();
-    send({ kind: 'text', text });
+    // Several lines at once (dictation, a snippet) are a paste: typed, each line break would be a ↩.
+    send({ kind: text.includes('\n') ? 'paste' : 'text', text });
   };
 
   const down = useRef({ x: 0, y: 0 });
@@ -458,6 +497,10 @@ export const RexTerminal: FC<{
       <div
         ref={boxRef}
         data-rex-box
+        onScroll={() => {
+          if (ownScrollRef.current) ownScrollRef.current = false;
+          else followRef.current = false;
+        }}
         onMouseDown={(e) => {
           down.current = { x: e.clientX, y: e.clientY };
         }}
@@ -469,8 +512,8 @@ export const RexTerminal: FC<{
         }}
         style={{
           height: '100%',
-          // Not made larger, all of it fits. `clip`, since with `hidden` the text field can still move it.
-          overflow: zoomed ? 'auto' : 'clip',
+          // `clip` while all of it fits, since with `hidden` the text field can still move it.
+          overflow: larger ? 'auto' : 'clip',
           position: 'relative',
           opacity: over ? 0.45 : 1,
           boxShadow: typing ? `inset 0 0 0 1px ${ACCENT.base}` : undefined,
@@ -494,7 +537,10 @@ export const RexTerminal: FC<{
             if (e.relatedTarget !== termRef.current?.textarea) stopTyping();
           }}
           onInput={(e) => {
-            if (!(e.nativeEvent as InputEvent).isComposing) takeText();
+            const { inputType, isComposing } = e.nativeEvent as InputEvent;
+            // ⌘Z and ⇧⌘Z bring back letters that were sent long ago.
+            if (inputType?.startsWith('history')) e.currentTarget.value = '';
+            else if (!isComposing) takeText();
           }}
           onCompositionStart={(e) => {
             if (guardRef.current.typing()) e.currentTarget.style.opacity = '1';

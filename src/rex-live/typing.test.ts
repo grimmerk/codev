@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { fontFor, MAX_FONT } from './fit';
+import { fitFont, Fitted, fontFor, MAX_FONT } from './fit';
 import { KeyPress, planKey } from './keys';
 import { createTypingGuard, GuardKey, SETTLE_MS, watchKey } from './typing-guard';
 
@@ -105,6 +105,33 @@ describe('the size of the letters', () => {
     const low = fit({ height: 360 });
     expect((low / 12) * 14 * 60).toBeLessThanOrEqual(360);
     expect(((low + 0.5) / 12) * 14 * 60).toBeGreaterThan(360);
+  });
+  it('comes to rest, although the cells are rounded', () => {
+    // As xterm.js draws on a screen with two pixels to the point.
+    const cell = (font: number) => ({ font, cellWidth: Math.floor(font * 0.602 * 2) / 2, cellHeight: Math.ceil(font * 1.164 * 2) / 2 });
+    const steps = (space: { width: number; height: number; cols: number; rows: number }, next: (i: Parameters<typeof fontFor>[0]) => number) => {
+      const seen = [12];
+      for (let n = 0; n < 12; n++) seen.push(next({ ...space, zoom: 1, ...cell(seen[seen.length - 1]) }));
+      return seen;
+    };
+    const rests = (seen: number[]) => new Set(seen.slice(-6)).size === 1;
+    const spaces = [600, 700, 800, 1000, 1280, 1440].flatMap((width) => [[80, 24], [100, 50], [120, 40], [140, 55], [150, 42], [150, 60], [200, 60]].map(([cols, rows]) => ({ width, height: width * 0.62, cols, rows })));
+    // The danger is there: the plain rule goes back and forth at some of them.
+    expect(spaces.filter((s) => !rests(steps(s, fontFor))).length).toBeGreaterThan(0);
+    for (const s of spaces) {
+      let last: Fitted | null = null;
+      const seen = steps(s, (i) => (last = fitFont(i, last)).font);
+      expect(rests(seen)).toBe(true);
+      // And what it rests at fits.
+      const { cellWidth, cellHeight } = cell(seen[seen.length - 1]);
+      if (seen[seen.length - 1] > 4) expect([cellWidth * s.cols <= s.width, cellHeight * s.rows <= s.height]).toEqual([true, true]);
+    }
+  });
+  it('grows again when the window, the pane or the zoom is another', () => {
+    const i = { width: 780, height: 500, cols: 100, rows: 40, cellWidth: 7, cellHeight: 14, font: 12, zoom: 1 };
+    const rest = { ...fitFont(i, null), font: 6, shrunk: true };
+    expect(fitFont(i, rest).font).toBe(6);
+    for (const change of [{ width: 1000 }, { cols: 80 }, { rows: 30 }, { zoom: 1.5 }]) expect(fitFont({ ...i, ...change }, rest).font).toBeGreaterThan(6);
   });
   it('a small pane is not blown up, unless asked for', () => {
     expect(fit({ cols: 40, rows: 10 })).toBe(MAX_FONT);

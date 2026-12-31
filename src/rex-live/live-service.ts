@@ -166,14 +166,18 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       };
       /** Rex names the program in front in the event itself: nothing is asked before typing stops. */
       const onFront = (process: any) => {
-        const pids = pidsOf(process);
-        if (is?.claude && pids.length && !pids.includes(is.claude.pid) && !gone()) nowIs({ name: is.name, claude: agentOf(process) });
+        if (!gone() && isOther(process)) nowIs({ name: is.name, claude: agentOf(process) });
         lookAgain();
+      };
+      /** The session that is shown is not in front any more, or one is that is not shown. */
+      const isOther = (process: any): boolean => {
+        const pids = pidsOf(process);
+        if (!is || !pids.length) return false;
+        return is.claude ? !pids.includes(is.claude.pid) : !!agentOf(process);
       };
       mine.askFront = async () => {
         const process = await processOf(mine.view.control, address);
-        if (!pidsOf(process).length || !is?.claude || pidsOf(process).includes(is.claude.pid)) return;
-        onFront(process);
+        if (isOther(process)) onFront(process);
       };
       const identify = async () => {
         const control = mine.view?.control;
@@ -256,7 +260,8 @@ export const createLiveService = (deps: LiveServiceDeps) => {
   /** One after the other, or the question before each key would let them overtake each other. */
   let typing: Promise<unknown> = Promise.resolve();
   const type = (id: number, front: number, input: PaneInput): Promise<InputAnswer> => {
-    const mine = typing.then(() => typeNow(id, front, input));
+    // Never rejects: the next key waits for this one, in the next view too.
+    const mine = typing.then(() => typeNow(id, front, input)).catch((e): InputAnswer => ({ ok: false, message: reason(e) }));
     typing = mine;
     return mine;
   };
