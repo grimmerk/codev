@@ -709,6 +709,19 @@ export const useSessionIdentityUi = (opts: {
     [notify],
   );
 
+  // Main asks git on the way, which takes its own time: an answer can come
+  // after that of a later question. Only the last one asked for is shown, or
+  // copied, or a menu would turn into another session's under the pointer.
+  const askedRef = useRef({ view: 0, copy: 0 });
+  const fetchLast = useCallback(
+    async (use: 'view' | 'copy', target: IdentityTarget) => {
+      const mine = ++askedRef.current[use];
+      const identity = await fetchIdentity(target);
+      return mine === askedRef.current[use] ? identity : null;
+    },
+    [fetchIdentity],
+  );
+
   const copy = useCallback(
     (label: string, value: string, note?: string) => {
       if (!value) return;
@@ -739,10 +752,10 @@ export const useSessionIdentityUi = (opts: {
 
   const openOverlay = useCallback( // HOST B
     async (target: IdentityTarget) => {
-      const identity = await fetchIdentity(target);
+      const identity = await fetchLast('view', target);
       if (identity) setOverlay({ identity, target });
     },
-    [fetchIdentity],
+    [fetchLast],
   );
 
   const closeConversation = useCallback(() => {
@@ -767,14 +780,14 @@ export const useSessionIdentityUi = (opts: {
 
   const openInline = useCallback( // HOST C
     async (target: IdentityTarget) => {
-      const identity = await fetchIdentity(target);
+      const identity = await fetchLast('view', target);
       if (!identity) return;
       const shown = onShownRow ? onShownRow(target) : target;
       if (shown) setInline({ rowKey: shown.rowKey, identity });
       // No row to stand under (an animal of the thin row, in a search that leaves it out).
       else setOverlay({ identity, target });
     },
-    [fetchIdentity],
+    [fetchLast],
   );
 
   /** Row `onContextMenu`. */
@@ -783,10 +796,10 @@ export const useSessionIdentityUi = (opts: {
       e.preventDefault();
       if (!target) return;
       const { clientX: x, clientY: y } = e;
-      const identity = await fetchIdentity(target);
+      const identity = await fetchLast('view', target);
       if (identity) setMenu({ x, y, target, identity });
     },
-    [fetchIdentity],
+    [fetchLast],
   );
 
   /**
@@ -800,7 +813,7 @@ export const useSessionIdentityUi = (opts: {
         return;
       }
       if (action === 'copyReference') {
-        fetchIdentity(target).then((identity) => {
+        fetchLast('copy', target).then((identity) => {
           if (identity) copy('Reference', identity.reference);
         });
       } else if (action === 'details') {
@@ -809,7 +822,7 @@ export const useSessionIdentityUi = (opts: {
         openConversation(target);
       }
     },
-    [copy, fetchIdentity, notify, openConversation, openOverlay],
+    [copy, fetchLast, notify, openConversation, openOverlay],
   );
 
   /** A menu, overlay or conversation is open (the palette's ⌘K stays out). */
