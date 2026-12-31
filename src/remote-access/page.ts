@@ -192,9 +192,9 @@ export const PAGE_JS = `
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
     detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0,
-    ask: null, asked: {}, said: [] };
+    ask: null, asked: {}, said: [], asks: 0, seen: 0 };
   // asked: every question this page has shown, by its id: what was chosen, whether a tap is on its way, whether it is
-  // done. ask: the one whose card is on the page. A card is built once and stays while its question is open, so a poll
+  // done (the Mac said so), whether the last poll had it (left: it had not). ask: the one whose card is on the page. A card is built once and stays while its question is open, so a poll
   // loses neither a choice nor the keyboard; what is known of a question does not go with its card.
   // said: what came of a question, by its id, shown above the card until the session is left.
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
@@ -468,14 +468,14 @@ export const PAGE_JS = `
       a.card.note.textContent = '';
       if (d.ok) return over(a, '\\u2713 ' + d.message, true);
       if (d.via === 'over') return over(a, a.unsure ? MAYBE : d.message);
-      // A first tap, or an unfinished answer, and the question has gone meanwhile.
-      if (a.left) return over(a, a.unsure ? MAYBE : GONE);
+      // The Mac still has the question, and a poll had not: ask again what is open.
+      if (a.left) { a.left = false; state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
       if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.card.ask(d.message); }
       else a.card.note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
     }).catch(function (e) {
       a.posting = false;
       if (key) a.unsure = true;
-      if (a.left) return over(a, a.unsure ? MAYBE : GONE);
+      if (a.left) return say(a, a.unsure ? MAYBE : GONE);
       a.card.withdraw();
       a.card.note.textContent = 'No answer from the Mac: ' + (e && e.message || e) + '. Look at the session before you send again.';
     }).then(function () {
@@ -488,14 +488,19 @@ export const PAGE_JS = `
   var MAYBE = 'The question is not open any more. Your answer may have arrived: look at the conversation above.';
   var GONE = 'The question was answered somewhere else, or the session went on. Nothing was sent from here.';
 
-  // A question is over. What came of it stays above the next one, and so do words that were not sent.
+  // The Mac has taken the answer, or refused it for good. Nothing else ends a question for this page.
   function over(a, text, sent) {
     a.done = true;
+    say(a, text, sent);
+  }
+
+  // What came of a question stays above the next one, and so do words that were not sent.
+  function say(a, text, sent) {
     if (state.ask === a) { state.ask = null; $('ask').hidden = true; }
     var kept = sent ? '' : a.choices.map(function (c) { return c.text.trim(); }).filter(Boolean).join('\\n\\n');
     // A good word is over with the next one; a refusal is not.
     state.said = state.said.filter(function (o) { return o.id !== a.id && !(o.sent && o.session === a.session); });
-    state.said.push({ id: a.id, session: a.session, text: text, kept: kept, sent: !!sent });
+    state.said.push({ id: a.id, session: a.session, text: text, kept: kept, sent: !!sent, unsure: a.unsure });
     drawSaid();
   }
 
@@ -506,7 +511,7 @@ export const PAGE_JS = `
       box.appendChild(el('div', 'outcome', o.text));
       if (!o.kept) return;
       var kept = el('div', 'kept'); box.appendChild(kept);
-      kept.appendChild(el('div', '', 'What you wrote was not sent:'));
+      kept.appendChild(el('div', '', o.unsure ? 'What you wrote, in case it did not arrive:' : 'What you wrote was not sent:'));
       var words = el('div', 'words', o.kept); kept.appendChild(words);
       var row = el('div', 'confirmRow'); kept.appendChild(row);
       var copy = el('button', 'keptCopy', 'Copy'); copy.type = 'button'; row.appendChild(copy);
@@ -520,19 +525,24 @@ export const PAGE_JS = `
   }
 
   function drawAsk(ask) {
+    var known = ask && state.asked[ask.id];
     // A poll that left the Mac before the answer arrived there still has the question.
-    if (ask && state.asked[ask.id] && state.asked[ask.id].done) ask = null;
-    // Every other question of this session is not open any more, also one that went while another session was on the page.
+    if (known && known.done) ask = null;
+    // One poll without it proves nothing (the Mac looked at a bad moment): a question that is back is open.
+    else if (known && known.left) {
+      known.left = false;
+      state.said = state.said.filter(function (o) { return o.id !== known.id; });
+      drawSaid();
+    }
+    // Every other question of this session is not there now, also one that went while another session was on the page.
     Object.keys(state.asked).forEach(function (id) {
       var a = state.asked[id];
-      if (a.session !== state.id || a.done || (ask && ask.id === id)) return;
+      if (a.session !== state.id || a.done || a.left || (ask && ask.id === id)) return;
       a.left = true;
       var shown = state.ask === a;
       if (shown) { state.ask = null; $('ask').hidden = true; }
       // A tap is on its way: its answer says what came of it.
-      if (a.posting) return;
-      if (shown || a.began || a.unsure) over(a, a.unsure ? MAYBE : GONE);
-      else a.done = true;
+      if (!a.posting && (shown || a.began || a.unsure)) say(a, a.unsure ? MAYBE : GONE);
     });
     if (ask && !(state.ask && state.ask.id === ask.id)) buildAsk(ask);
   }
@@ -604,10 +614,14 @@ export const PAGE_JS = `
   function loadDetail(mode) {
     var id = state.id, visit = state.visit, limit = state.limit;
     if (!id) return Promise.resolve();
+    var turn = ++state.asks;
     return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit +
       (mode === 'poll' && state.detailKey ? '&have=' + state.detailKey : '')).then(function (r) {
       // Also an answer asked for before 'Load older': it would take the older items away.
       if (visit !== state.visit || limit !== state.limit) return;
+      // Two can be on their way, and the older one can be the last to arrive: it knows less.
+      if (turn < state.seen) return;
+      state.seen = turn;
       if (r.status === 404) { state.detailKey = ''; $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
       state.error = ''; state.lastOk = Date.now();
