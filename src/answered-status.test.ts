@@ -14,6 +14,9 @@ import {
   LATE_HOOK_MS,
   UNSEEN_MS,
 } from './answered-status';
+import { createRegistrationReader } from './answered-registrations';
+import type { Registration } from './cli/session-self';
+import { createRegisteredProcess } from './registered-process';
 import { dotStatus, STALE_WORKING_SEC } from './session-dot-status';
 
 const S = 's1';
@@ -295,6 +298,23 @@ describe('a dialog that no hook reported', () => {
     regs = [reg('waiting', 5, { entrypoint: 'claude-vscode' })];
     now = ms(60);
     expect(view.apply(works)).toEqual(works);
+  });
+});
+
+describe('a session opened again after its process died at a prompt', () => {
+  it('is not waiting, although the old file says so and its number is in use again', async () => {
+    const files = [
+      { ...reg('waiting', 0.4, { waitingFor: 'permission prompt' }), pid: 1, procStart: 'before the crash', startedAt: 1 },
+      { ...reg('idle', 30), pid: 2, procStart: 'after it', startedAt: 2 },
+    ] as Registration[];
+    const own = createRegisteredProcess({ alive: () => true, check: async () => (r) => r.pid === 2 });
+    const read = createRegistrationReader({ accounts: () => [], isRunning: own.mayRun, now: () => now, scan: () => files, read: (_a, pid) => files.filter((f) => f.pid === pid) });
+    view = new AnsweredStatuses({ now: () => now, registrations: read, isPending: () => false });
+    now = ms(60);
+    const idle = { [S]: { status: 'idle', timestamp: T } };
+    view.apply(idle);
+    await new Promise((done) => setImmediate(done)); // `ps` answers
+    expect(view.apply(idle)).toEqual(idle);
   });
 });
 

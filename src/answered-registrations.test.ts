@@ -20,7 +20,7 @@ beforeEach(() => {
   reads = [];
   read = createRegistrationReader({
     accounts: () => [],
-    isAlive: (pid) => alive.has(pid),
+    isRunning: (r) => alive.has(r.pid),
     now: () => now,
     scan: () => {
       scans++;

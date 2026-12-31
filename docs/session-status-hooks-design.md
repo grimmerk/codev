@@ -211,6 +211,8 @@ The registration (`sessions/<pid>.json`) knows it. Measured on Claude Code 2.1.3
 | `idle` | `waiting` for anything but `dialog open` (a subagent's request, after the main turn has ended) | waiting |
 | anything | nothing, or a VS Code or Claude Desktop session | the file, and a `working` of over ten minutes is idle |
 
+**Only a registration's own process speaks.** A session that crashed at a prompt leaves a file that says `waiting`, and its number goes to another program, at once after a restart of the Mac. Opened again, the session has a second file that says `idle`; without this check the old one would win, and it would "need you" for ever. `src/registered-process.ts` asks `ps` once per registration whether the start times fit, and remembers that one whose process was gone once has ended. Until `ps` has answered, a file counts.
+
 An `idle` file is compared only when statuses arrive or are asked for, not once a second, so the third and fourth row can show late. With the status hook off no dots are drawn; the remote page's conversation view then goes by the registration alone (`readTurnState`).
 - **There is no Allow or Deny**, because no request reaches CodeV: click the pill to go to the session.
 

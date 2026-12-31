@@ -13,7 +13,8 @@ export const RESCAN_MS = 10_000;
 
 export interface RegistrationReaderDeps {
   accounts: () => IdentityAccount[];
-  isAlive: (pid: number) => boolean;
+  /** Is it its own process that has the number? A crashed one's file can say `waiting` for ever. */
+  isRunning: (r: Registration) => boolean;
   now: () => number;
   scan?: (accounts: IdentityAccount[]) => Registration[];
   read?: (accounts: IdentityAccount[], pid: number) => Registration[];
@@ -26,10 +27,10 @@ export const createRegistrationReader = (deps: RegistrationReaderDeps) => {
   let scannedFor = new Set<string>();
   let pidsOf = new Map<string, number[]>();
 
-  /** The registrations of these sessions whose process still exists. */
+  /** The registrations of these sessions whose process still runs. */
   return (sessionIds: string[]): Registration[] => {
     const wanted = new Set(sessionIds);
-    const running = (r: Registration) => wanted.has(r.sessionId) && deps.isAlive(r.pid);
+    const running = (r: Registration) => wanted.has(r.sessionId) && deps.isRunning(r);
     const now = deps.now();
     if (now - scannedAt < RESCAN_MS && sessionIds.every((id) => scannedFor.has(id))) {
       const pids = new Set(sessionIds.flatMap((id) => pidsOf.get(id) ?? []));
