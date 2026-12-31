@@ -24,20 +24,33 @@ import { answerOf } from '../cli/patience';
 /** Not longer on a busy Mac: what was read before stays on screen, and the next focus asks again. */
 const LIMIT_MS = 2000;
 const GITS_AT_ONCE = 4;
+/** What has waited longer for its turn is left: the window may be long hidden, and the next focus asks again. */
+const TURN_MS = 6000;
+
+/**
+ * Is the folder on this Mac's own disk, as far as its path tells? A volume can
+ * be a server that does not answer, and a link can lead to one: the whole app
+ * would wait with it. From the top, so that nothing behind a link is touched.
+ */
+const isHere = (dir: string): boolean => {
+  let at = '';
+  for (const step of dir.split('/').slice(1)) {
+    at += `/${step}`;
+    if (at === '/Volumes') return false;
+    if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
+      return false;
+  }
+  return true;
+};
 
 /**
  * The branch as `HEAD` names it, '' for none; undefined where only git can
  * tell. project-branches.test.ts holds it to git's answer.
  */
 export const branchByFiles = (dir: string): string | undefined => {
-  // A volume can be a server that does not answer, and the app would wait with it.
-  if (dir.startsWith('/Volumes/')) return undefined;
-  try {
-    if (!fs.statSync(dir).isDirectory()) return '';
-  } catch {
-    return '';
-  }
-  const git = gitDirsByFiles(dir);
+  if (!isHere(dir)) return undefined;
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return '';
+  const git = gitDirsByFiles(dir, isHere);
   if (!git) return git === null ? '' : undefined;
   const head = fs.readFileSync(path.join(git.own, 'HEAD'), 'utf-8').trim();
   if (/^[0-9a-f]{40,64}$/.test(head)) return '';
@@ -55,12 +68,15 @@ const waiting: (() => void)[] = [];
 export const askGitForBranch = (
   dir: string,
   limitMs = LIMIT_MS,
+  turnMs = TURN_MS,
 ): Promise<string> => {
+  const begun = Date.now();
   const ask = async (): Promise<string> => {
     if (running >= GITS_AT_ONCE)
       await new Promise<void>((go) => waiting.push(go));
     else running++;
     try {
+      if (Date.now() - begun > turnMs) return lastBranch.get(dir) ?? '';
       const answer = await new Promise<string | null>((resolve) => {
         execFile(
           'git',

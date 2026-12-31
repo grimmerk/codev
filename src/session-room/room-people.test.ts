@@ -39,6 +39,11 @@ describe('roomPeople', () => {
         registered: { a: reg('idle', 180) },
       }).is.pose;
     expect([at({}), at({ scanned: true })]).toEqual(['done', 'asleep']);
+    // The program in the Term tab: ready for its first prompt, or done with a turn.
+    expect([at({ state: 'idle' }), at({ state: 'done' })]).toEqual([
+      'asleep',
+      'done',
+    ]);
   });
 
   it('a second process of a session here already gets no pose from the first one', () => {

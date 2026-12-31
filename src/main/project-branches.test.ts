@@ -23,7 +23,10 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 
 beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-branches-'));
+  // The real path: macOS reaches its temp folder through a link.
+  root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'codev-branches-')),
+  );
   repo = path.join(root, NASTY);
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'feat-literal-path');
@@ -176,6 +179,47 @@ describe('loadProjectBranches', () => {
       [bare]: 'trunk',
       [shop]: 'main',
     });
+  }, 60_000);
+
+  it('looks behind no link itself: it can lead to a server that does not answer', async () => {
+    const link = path.join(root, 'link');
+    fs.symlinkSync(repo, link);
+    // A worktree here, of a repository behind a link.
+    const main = path.join(root, 'main-repo');
+    fs.mkdirSync(main);
+    git(main, 'init', '-q', '-b', 'main');
+    commit(main);
+    const tree = path.join(root, 'tree-of-linked');
+    git(main, 'worktree', 'add', '-q', '-b', 'fix/linked', tree);
+    fs.symlinkSync(main, path.join(root, 'main-link'));
+    const own = fs.readFileSync(path.join(tree, '.git'), 'utf-8');
+    expect(branchByFiles(tree)).toBe('fix/linked');
+    fs.writeFileSync(
+      path.join(tree, '.git'),
+      own.replace('/main-repo/', '/main-link/'),
+    );
+    const inside = path.join(link, 'src');
+    fs.mkdirSync(inside);
+    expect([link, inside, tree].map(branchByFiles)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(await loadProjectBranches([link, inside, tree])).toEqual({
+      [link]: 'feat-literal-path',
+      [inside]: 'feat-literal-path',
+      [tree]: 'fix/linked',
+    });
+  }, 60_000);
+
+  it('what has waited too long for its turn is not started any more', async () => {
+    const dirs = Array.from({ length: 9 }, (_, n) => `/Volumes/gone/${n}`);
+    const starts = await withGit('exec /bin/sleep 20', async () => {
+      const answers = dirs.map((dir) => askGitForBranch(dir, 300, 250));
+      expect(await Promise.all(answers)).toEqual(dirs.map(() => ''));
+    });
+    // The first four; when they were given up, the others had waited enough.
+    expect(starts).toHaveLength(4);
   }, 60_000);
 
   it('starts no git for a repository, however often the window gets the focus, and sees a switch of the branch', async () => {

@@ -722,9 +722,23 @@ export const useSessionIdentityUi = (opts: {
     [fetchIdentity],
   );
 
+  // Whoever has gone on, by a key, a press or to another window, does not
+  // want a menu that comes late: it would lie over what is there by then.
+  useEffect(() => {
+    const goneOn = (e: Event) => {
+      // On the way down `blur` is heard of every element, too.
+      if (e.type !== 'blur' || e.target === window) askedRef.current.view++;
+    };
+    const events = ['keydown', 'pointerdown', 'blur'];
+    events.forEach((e) => window.addEventListener(e, goneOn, true));
+    return () =>
+      events.forEach((e) => window.removeEventListener(e, goneOn, true));
+  }, []);
+
   const copy = useCallback(
     (label: string, value: string, note?: string) => {
       if (!value) return;
+      askedRef.current.copy++;
       window.electronAPI
         .copyText(value)
         .then((ok) =>
@@ -778,16 +792,23 @@ export const useSessionIdentityUi = (opts: {
     });
   }, []);
 
-  const openInline = useCallback( // HOST C
-    async (target: IdentityTarget) => {
-      const identity = await fetchLast('view', target);
-      if (!identity) return;
+  // HOST C: under the row that session has in the list now.
+  const showInline = useCallback(
+    (target: IdentityTarget, identity: SessionIdentity) => {
       const shown = onShownRow ? onShownRow(target) : target;
       if (shown) setInline({ rowKey: shown.rowKey, identity });
       // No row to stand under (an animal of the thin row, in a search that leaves it out).
       else setOverlay({ identity, target });
     },
-    [fetchLast],
+    [],
+  );
+
+  const openInline = useCallback( // HOST C
+    async (target: IdentityTarget) => {
+      const identity = await fetchLast('view', target);
+      if (identity) showInline(target, identity);
+    },
+    [fetchLast, showInline],
   );
 
   /** Row `onContextMenu`. */
@@ -1011,8 +1032,8 @@ export const useSessionIdentityUi = (opts: {
         label: 'Show details under the row', // HOST C
         hint: '⌘→',
         run: () => {
-          setInline({ rowKey: target.rowKey, identity });
           closeMenu();
+          showInline(target, identity);
         },
       },
       // ── Future session actions go below this line ──────────────────────

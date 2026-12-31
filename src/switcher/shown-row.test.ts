@@ -48,8 +48,13 @@ describe('the row that a menu on an animal means', () => {
   });
 
   it('is never the one of another account with the same session id', () => {
-    const rows = [row('x', { accountLabel: 'work', __pinnedRow: true })];
-    expect(onShownRow(rows, target(row('x')))).toBeNull();
+    // An ordinary row's key is the session id, so both have the same one.
+    for (const over of [{ __pinnedRow: true }, {}]) {
+      const work = row('x', { accountLabel: 'work', ...over });
+      expect(onShownRow([work], target(row('x')))).toBeNull();
+      expect(shownRowIndex([work, row('x')], target(row('x')))).toBe(1);
+      expect(shownRowIndex([row('x'), work], target(work))).toBe(1);
+    }
   });
 
   it('without a row in the list, "Reply here" opens the conversation, which has a box', () => {

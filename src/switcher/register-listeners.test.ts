@@ -306,7 +306,10 @@ describe('registerSwitcherListeners', () => {
       const after = (key: string, more = {}) => {
         removeAllRanges.mockClear();
         vi.mocked(ctx.refocusRespectingLayers).mockClear();
-        press(key, more);
+        // Heard on the window: the conversation lets no key get to the document.
+        windowEvents.dispatchEvent(
+          Object.assign(new Event('keydown'), { key, ...more }),
+        );
         return [
           removeAllRanges.mock.calls.length,
           vi.mocked(ctx.refocusRespectingLayers).mock.calls.length,

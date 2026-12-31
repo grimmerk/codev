@@ -124,9 +124,14 @@ export const commonDirByFiles = (cwd: string): string | null | undefined => {
   return dirs && dirs.common;
 };
 
-/** That one, and the worktree's `own`, where its `HEAD` is (the same but in a linked worktree); null and undefined as above. */
+/**
+ * That one, and the worktree's `own`, where its `HEAD` is (the same but in a
+ * linked worktree); null and undefined as above. A git dir somewhere else is
+ * looked into only when `mayRead` says so; else it is one for git.
+ */
 export const gitDirsByFiles = (
   cwd: string,
+  mayRead: (dir: string) => boolean = () => true,
 ): { own: string; common: string } | null | undefined => {
   for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
@@ -138,6 +143,7 @@ export const gitDirsByFiles = (
       // A linked worktree or a submodule: a file that names its git dir.
       const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
       const gitDir = named && path.resolve(dir, named[1]);
+      if (gitDir && !mayRead(gitDir)) return undefined;
       const common = gitDir && readText(path.join(gitDir, 'commondir'));
       const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
       return real &&

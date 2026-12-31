@@ -1087,7 +1087,7 @@ function SwitcherApp() {
     if (index >= 0) {
       keyboardIndexRef.current = index;
       setSelectedSessionIndex(index);
-    } else if (sessionPanel.row?.sessionId !== target.sessionId) {
+    } else if (!isRowOf(sessionPanel.row, target)) {
       // The box on screen is another session's.
       flashBanner('That session is not in the list now — clear the search or the scope to reply to it');
       return;

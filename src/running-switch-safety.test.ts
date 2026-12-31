@@ -99,6 +99,7 @@ vi.mock('./terminal-detect', async (importOriginal) => {
 import {
   detectActiveSessions,
   getSessionIdentity,
+  hiddenResumeLine,
   invalidateSessionCache,
   launchNewClaudeSession,
   openSession,
@@ -107,6 +108,7 @@ import {
   openSessionListMembers,
   RESUME_OPENING_MESSAGE,
   resumeSessionWithPrompt,
+  scanClosedVSCodeSessions,
   switchToTabOf,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
@@ -475,6 +477,46 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
+  it('Claude Desktop does not start the session that a terminal is opening', async () => {
+    const [id, other] = [stopped(), stopped()];
+    const dir = path.join(hoisted.home, '.claude', 'projects', '-w-shop');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const sessionId of [id, other]) {
+      const message = { role: 'user', content: 'hi' };
+      fs.writeFileSync(
+        path.join(dir, `${sessionId}.jsonl`),
+        `${JSON.stringify({ type: 'user', entrypoint: 'claude-desktop', cwd: hoisted.home, sessionId, message })}\n`,
+      );
+    }
+    await scanClosedVSCodeSessions(new Set(), new Map());
+    let done: (v: object) => void = () => undefined;
+    const launch = vi
+      .spyOn(rexTerminal, 'launch')
+      .mockImplementationOnce(() => new Promise((res) => (done = res)));
+    // ⌘↩, and ↩ while its tab is still coming.
+    const first = openSession(
+      id,
+      hoisted.home,
+      false,
+      undefined,
+      'rex',
+      'tab',
+      undefined,
+      'work',
+      undefined,
+      true,
+    );
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    await resume(id);
+    expect(notices).toContain(RESUME_OPENING_MESSAGE);
+    expect(opened).toEqual([]);
+    done({});
+    await first;
+    // Another one opens in Desktop as ever.
+    await resume(other);
+    expect(opened).toHaveLength(1);
+  });
+
   it('holds for the terminals driven by scripts too', { timeout: 15_000 }, async () => {
     const id = stopped();
     await Promise.all([resume(id, 'ghostty'), resume(id, 'ghostty'), resume(id, 'iterm2')]);
@@ -685,7 +727,8 @@ describe('a start whose Codex account is a guess', () => {
     ]);
     // After "Opening in …", which would take its place in the banner.
     expect(notices[notices.length - 1]).toMatch(/^Codex in this session may/);
-    await resumeSessionWithPrompt(
+    // Beside the reply box: the conversation it was typed in lies over the banner.
+    const sent = await resumeSessionWithPrompt(
       stopped(),
       project,
       'work',
@@ -693,14 +736,24 @@ describe('a start whose Codex account is a guess', () => {
       'rex',
       'tab',
     );
-    expect(said()).toBe(2);
+    expect(sent.message).toMatch(/first prompt\. Codex in this session may/);
+    expect(said()).toBe(1);
     launchNewClaudeSession(project, 'rex', 'tab', 'work');
     await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
-    expect(said()).toBe(3);
+    expect(said()).toBe(2);
     expect(await getSessionIdentity(id, project, 'work')).toMatchObject({
       codexUnsure: true,
     });
-    expect(said()).toBe(3);
+    expect(said()).toBe(2);
+  });
+
+  it('a reply that a running background session takes does not wait for git', () => {
+    // It would have been asked after the last look for an open prompt.
+    git('echo asked >> "${0%/*}/log"; exit 1');
+    const line = hiddenResumeLine(SID, project, 'work', 'go on');
+    expect(line).toContain(`--resume ${SID} 'go on'`);
+    expect(line).not.toContain('CODEX_HOME');
+    expect(fs.existsSync(path.join(hoisted.home, 'bin', 'log'))).toBe(false);
   });
 
   it('is no guess when git answers: the rule for the owner decides, and nothing is said', async () => {

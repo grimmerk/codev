@@ -115,7 +115,7 @@ describe('poseOf: the pose is true', () => {
     // Resumed five minutes ago, and nothing since: `idle` from its first seconds.
     expect(is({ own: own('idle', 5, 5.4), dotAt: 0 })).toMatchObject({ pose: 'asleep', words: 'idle for 5 min' });
     // CodeV's own scan wrote the entry: its time is that of the scan.
-    expect(is({ own: undefined, dotScanned: true })).toMatchObject({
+    expect(is({ own: undefined, dotWithoutTurn: true })).toMatchObject({
       pose: 'asleep',
       words: 'idle',
     });
@@ -135,9 +135,9 @@ describe('poseOf: the pose is true', () => {
     expect(pose({ own: started, dotAt: NOW - 5 * MIN })).toBe('done');
     // Not one that ended before that, in the process it was resumed from; nor the time of a scan.
     expect(pose({ own: started, dotAt: NOW - 9 * MIN })).toBe('asleep');
-    expect(pose({ own: started, dotAt: NOW - 5 * MIN, dotScanned: true })).toBe(
-      'asleep',
-    );
+    expect(
+      pose({ own: started, dotAt: NOW - 5 * MIN, dotWithoutTurn: true }),
+    ).toBe('asleep');
   });
 
   it('no nap between a turn and its mug, whenever the registration is read and however short the turn was', () => {

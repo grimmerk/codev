@@ -6,6 +6,8 @@
  * conversation after the return makes `q` and `t` its keys again.
  */
 const PANEL = '[data-session-panel]';
+/** On the way down. As an object: Node, where the tests run, does not take a listener away by `true`. */
+const DOWN = { capture: true };
 
 let left = false;
 
@@ -21,7 +23,8 @@ export const watchLeftBehind = (keys: {
   const onDown = (e: Event) => {
     if ((e.target as Element | null)?.closest?.(PANEL)) left = false;
   };
-  // Before the letter reaches the page: the box that has the focus then gets it.
+  // On its way down: the conversation lets no key out, and the box that has
+  // the focus when it arrives gets the letter.
   const onKey = (e: KeyboardEvent) => {
     if (!left || !/^\S$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey)
       return;
@@ -42,12 +45,12 @@ export const watchLeftBehind = (keys: {
     keys.toSearch();
   };
   window.addEventListener('blur', onBlur);
-  document.addEventListener('pointerdown', onDown, true);
-  document.addEventListener('keydown', onKey);
+  document.addEventListener('pointerdown', onDown, DOWN);
+  window.addEventListener('keydown', onKey, DOWN);
   return () => {
     window.removeEventListener('blur', onBlur);
-    document.removeEventListener('pointerdown', onDown, true);
-    document.removeEventListener('keydown', onKey);
+    document.removeEventListener('pointerdown', onDown, DOWN);
+    window.removeEventListener('keydown', onKey, DOWN);
   };
 };
 

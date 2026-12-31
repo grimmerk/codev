@@ -1725,6 +1725,15 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
   // Claude Desktop, a running VS Code session and CodeV's own Term tab show a
   // session by its id and start no second process for it.
   if (
+    !isActive &&
+    opensInDesktop(entrypoint, inTerminal) &&
+    resumeGuard.opening(sessionId)
+  ) {
+    // But Desktop starts one for a session that is being resumed in a terminal.
+    noteSwitchNotice(RESUME_OPENING_MESSAGE);
+    return undefined;
+  }
+  if (
     (isActive && (activePid || entrypoint === 'claude-vscode')) ||
     opensInDesktop(entrypoint, inTerminal) ||
     terminalApp === 'codev'
@@ -3945,18 +3954,24 @@ const openSessionInDriven = async (
  * (background-reply.ts runs it in a hidden pty). Null when the directory
  * cannot be put on a command line safely.
  */
-export const hiddenResumeLine = async (
+export const hiddenResumeLine = (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
   prompt: string,
-): Promise<string | null> => {
+): string | null => {
   if (!projectPath || !isSafeLaunchPath(projectPath) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
   // A prompt starting with `-` would be read as an option (as below).
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  // It hands the prompt to the process that runs already, with that one's Codex account.
-  const { command } = await buildResumeCommand(sessionId, label, projectPath);
+  // Git is not asked for a Codex account: the session's own process takes the
+  // prompt and has its account, and a prompt could open while git thinks.
+  const { configDirEnv, account } = resumeAccountFor(sessionId, label);
+  const command = formatResumeCommand(
+    sessionId,
+    configDirEnv,
+    memoryArgFor(account, projectPath),
+  );
   return `${cdAndResume(projectPath, command)} ${shellQuote(arg)}`;
 };
 
@@ -4004,7 +4019,12 @@ const resumeWithPromptUnguarded = async (
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  const line = `${cdAndResume(projectPath, await resumeCommandToStart(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const { command: resume, codexUnsure } = await buildResumeCommand(
+    sessionId,
+    label,
+    projectPath,
+  );
+  const line = `${cdAndResume(projectPath, resume)} ${shellQuote(arg)}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
   const cleanup = () => {
     try {
@@ -4041,7 +4061,15 @@ const resumeWithPromptUnguarded = async (
     if (!killed) cleanup();
     return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed, ...(killed ? { maybeDelivered: true as const } : {}) };
   }
-  return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
+  // In the answer, and not in the banner: the full conversation lies over that.
+  const unsure = codexUnsure
+    ? ` ${codexUnsureMessage(path.basename(projectPath))}`
+    : '';
+  return {
+    ok: true,
+    via,
+    message: `Resuming in ${terminalApp} with your message as its first prompt.${unsure}`,
+  };
 };
 
 /** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */

@@ -13,7 +13,14 @@ export const shownRowIndex = (
   rows: readonly ListViewSession[],
   target: Pick<IdentityTarget, 'rowKey' | 'sessionId' | 'accountLabel'>,
 ): number => {
-  const same = rows.findIndex((s) => sessionRowKey(s) === target.rowKey);
+  // An ordinary row's key is the session id alone, which two accounts can share.
+  const theirs = (s: ListViewSession) =>
+    !!s.accountLabel &&
+    !!target.accountLabel &&
+    s.accountLabel !== target.accountLabel;
+  const same = rows.findIndex(
+    (s) => sessionRowKey(s) === target.rowKey && !theirs(s),
+  );
   return same >= 0 ? same : rows.findIndex((s) => isRowOf(s, target));
 };
 

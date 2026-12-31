@@ -30,7 +30,8 @@ export interface PeopleFacts {
   /** The entries they come from: `timestamp` in unix seconds. */
   entries: Record<
     string,
-    { status?: string; timestamp?: number; scanned?: true } | undefined
+    | { status?: string; timestamp?: number; scanned?: true; state?: string }
+    | undefined
   >;
   /** Claude Code's own word (live-names.ts), and when it was read. */
   registered: SessionNames;
@@ -69,7 +70,8 @@ const poseOfRow = (s: ListViewSession, f: PeopleFacts, now: number): PoseResult 
       dot,
       dotAt: (entry?.timestamp ?? 0) * 1000,
       dotGuessed: dot === 'idle' && entry?.status === 'working',
-      dotScanned: entry?.scanned,
+      // A program in the Term tab says `idle` when it starts, and `done` after a turn.
+      dotWithoutTurn: entry?.scanned || entry?.state === 'idle',
       own: reg?.status ? { status: reg.status, at: reg.statusAt ?? 0, startedAt: reg.startedAt, readAt: f.registeredAt } : undefined,
       item: itemFor(f.items, s.sessionId, s.accountLabel),
       lookedAt: f.lookedAt,

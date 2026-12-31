@@ -39,10 +39,15 @@ describe('answers that come in another order than they were asked for', () => {
     project: '/w/shop',
     rowKey: sessionId,
   });
-  const setup = async () => {
+  const setup = async (
+    more: Partial<Parameters<typeof useSessionIdentityUi>[0]> = {},
+  ) => {
     const answers: Record<string, () => void> = {};
     const copyText = vi.fn(async () => true);
+    const events = new EventTarget();
     vi.stubGlobal('window', {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
       electronAPI: {
         getSessionIdentity: (sessionId: string) =>
           new Promise((done) => {
@@ -54,16 +59,30 @@ describe('answers that come in another order than they were asked for', () => {
         copyText,
       },
     });
-    const h = await renderHook(
-      () => useSessionIdentityUi({ notify: vi.fn(), restoreFocus: vi.fn() }),
-      undefined,
-    );
+    const h = await renderHook(() => {
+      const ui = useSessionIdentityUi({
+        notify: vi.fn(),
+        restoreFocus: vi.fn(),
+        ...more,
+      });
+      // The rows of the list: each has its details under it, when they are open there.
+      const under = ['a', 'pin:a'].filter((rowKey) =>
+        ui.inlineFor({ ...target('a'), rowKey }),
+      );
+      return { ...ui, under };
+    }, undefined);
     /** Whose menu is on screen, and where. */
     const menu = () => {
       const shown = (h.current.layer as any).props.children[0];
       return shown && [shown.props.x, shown.props.items[1].preview];
     };
-    return { h, answers, copyText, menu };
+    /** Something the person does, anywhere in the window. */
+    const does = (type: string, target: unknown = window) => {
+      const e = new Event(type);
+      Object.defineProperty(e, 'target', { value: target });
+      events.dispatchEvent(e);
+    };
+    return { h, answers, copyText, menu, does };
   };
 
   it('the menu is that of the last right-click', async () => {
@@ -95,5 +114,58 @@ describe('answers that come in another order than they were asked for', () => {
     });
     for (const id of ['c', 'b', 'a']) await h.run(() => answers[id]());
     expect(copyText.mock.calls).toEqual([['the one of b']]);
+  });
+
+  it('a slow copy does not take the clipboard back from a later one', async () => {
+    const { h, answers, copyText, menu } = await setup();
+    await h.run(() => h.current.runAction('copyReference', target('slow')));
+    await h.run(() => {
+      h.current.openMenu(
+        { preventDefault: vi.fn(), clientX: 1, clientY: 1 },
+        target('b'),
+      );
+    });
+    await h.run(() => answers.b());
+    expect(menu()).toEqual([1, 'b']);
+    await h.run(() =>
+      (h.current.layer as any).props.children[0].props.items[1].run(),
+    );
+    await h.run(() => answers.slow());
+    expect(copyText.mock.calls).toEqual([['b']]);
+  });
+
+  it('no menu comes late: not after a key, a press, or when the window was left', async () => {
+    const { h, answers, menu, does } = await setup();
+    const click = { preventDefault: vi.fn(), clientX: 1, clientY: 1 };
+    for (const [type, on, shown] of [
+      ['keydown', {}, false],
+      ['pointerdown', {}, false],
+      ['blur', window, false],
+      ['blur', {}, true], // the focus went from one field to another
+    ] as const) {
+      await h.run(() => {
+        h.current.openMenu(click, target('a'));
+      });
+      does(type, on);
+      await h.run(() => answers.a());
+      expect(!!menu(), type).toBe(shown);
+    }
+  });
+
+  it('"Show details under the row" of a menu goes to the row that session has now', async () => {
+    const shown = { ...target('a'), rowKey: 'pin:a' };
+    const { h, answers } = await setup({ onShownRow: () => shown });
+    await h.run(() => {
+      h.current.openMenu(
+        { preventDefault: vi.fn(), clientX: 1, clientY: 1 },
+        target('a'),
+      );
+    });
+    await h.run(() => answers.a());
+    const item = (h.current.layer as any).props.children[0].props.items.find(
+      (i: any) => i.label === 'Show details under the row',
+    );
+    await h.run(() => item.run());
+    expect(h.current.under).toEqual(['pin:a']);
   });
 });

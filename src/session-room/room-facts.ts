@@ -30,8 +30,8 @@ export interface PoseFacts {
   dotAt: number;
   /** The dot is `idle` only because nothing was heard for long; the entry says `working`. */
   dotGuessed?: boolean;
-  /** CodeV read the entry out of the transcript: its time is that of the look. */
-  dotScanned?: boolean;
+  /** The entry's `idle` is not the end of a turn: CodeV read it out of the transcript, or its program has just started. */
+  dotWithoutTurn?: boolean;
   /** Claude Code's own word, since when, and when it was read. Absent where it is not kept (VS Code, Claude Desktop). */
   own?: { status: string; at: number; startedAt: number; readAt: number };
   /** What `codev session waiting` found for this session, and when that look began. */
@@ -74,9 +74,9 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   // "Waiting for you" folds what is older; a paw that stays up for a week is not seen any more.
   const old = at > 0 && now - at > OLD_MS;
 
-  // The hook's own word that a turn has ended, and when: 0 without one.
+  // The hook's own word (or the program's) that a turn has ended, and when: 0 without one.
   const ended =
-    f.dot === 'idle' && !f.dotGuessed && !f.dotScanned ? f.dotAt : 0;
+    f.dot === 'idle' && !f.dotGuessed && !f.dotWithoutTurn ? f.dotAt : 0;
   const afterTurn = (end: number): PoseResult =>
     now - end < DONE_MS
       ? { pose: 'done', words: `its turn ended ${span(now - end)} ago`, since }
@@ -129,7 +129,7 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   }
   // The registration was read before that, or in the same second, or there is none.
   if (ended) return afterTurn(ended);
-  // Only a scan's entry: its time is not told.
+  // Only an entry that tells of no turn: its time is not told.
   if (f.dot === 'idle') return f.dotGuessed ? { pose: 'reading', words: `nothing heard from it for ${span(now - f.dotAt)}`, since } : { pose: 'asleep', words: 'idle', since };
   return { pose: 'reading', words: 'running; what it does is not known', since };
 };
