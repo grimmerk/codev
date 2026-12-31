@@ -8,7 +8,7 @@
  */
 import { ipcMain } from 'electron';
 import {
-  getSessionIdentity,
+  lookUpSession,
   locateSessionTranscript,
 } from '../../claude-session-utility';
 import {
@@ -42,11 +42,11 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
       const forPanel = view === 'panel';
       try {
         // The side panel opens a session per step down the list. It needs
-        // the file only: the identity also reads the title and the /branch
-        // parent, a scan of the whole file when it was never named.
+        // the file only: the look also reads the title, a scan of the whole
+        // file when it was never named.
         const identity = forPanel
           ? null
-          : await getSessionIdentity(
+          : lookUpSession(
               sessionId,
               typeof project === 'string' ? project : '',
               typeof accountLabel === 'string' ? accountLabel : undefined,

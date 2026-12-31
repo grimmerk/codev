@@ -17,6 +17,7 @@ import { VSWindow as VSWindowModel } from '@prisma/client';
 import type { PointerPoint } from '../hover-selection';
 import { sessionsTurnedIdle } from '../idle-refresh';
 import type { IdleSeen } from '../idle-refresh';
+import { watchLeftBehind } from '../quote-reply/left-behind';
 import type { ListViewSession } from '../session-list-view';
 import type { SessionPreviewSettings } from '../session-preview';
 import { cycleTab, startTab, toggleTab } from '../tab-order';
@@ -211,6 +212,10 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
 
   document.addEventListener('keydown', handleKeyDown);
   document.addEventListener('keyup', handleKeyUp);
+  const unwatchLeftBehind = watchLeftBehind({
+    taken: layerOwnsKeyboard,
+    toSearch: refocusRespectingLayers,
+  });
   document.addEventListener('click', (e) => {
     // Don't steal focus from Settings panel interactions (dropdowns, buttons, etc.)
     const target = e.target as HTMLElement;
@@ -503,7 +508,8 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
     setTimeout(() => {
       if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
       // A reply being written in the side panel goes on where it was, and
-      // text selected there to copy stays selected.
+      // text selected there to copy stays selected (quote-reply/left-behind.ts:
+      // a letter typed then is a search all the same).
       // An empty box keeps the focus only when it was just clicked: left
       // focused from earlier, it would take the next search, and Enter would
       // send that to a session.
@@ -605,5 +611,6 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
   return function cleanup() {
     document.removeEventListener('keydown', handleKeyDown);
     document.removeEventListener('keyup', handleKeyUp);
+    unwatchLeftBehind();
   };
 };

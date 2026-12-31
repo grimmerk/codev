@@ -81,6 +81,7 @@ vi.mock('./accounts', async (importOriginal) => {
     ...actual,
     getAccounts: () => [account()],
     getScannableAccounts: () => [account()],
+    getAccountByLabel: () => account(),
   };
 });
 
@@ -97,13 +98,17 @@ vi.mock('./terminal-detect', async (importOriginal) => {
 
 import {
   detectActiveSessions,
+  getSessionIdentity,
   invalidateSessionCache,
+  launchNewClaudeSession,
+  lookUpSession,
   openSession,
   openSessionInCmux,
   openSessionInGhostty,
   openSessionListMembers,
   RESUME_OPENING_MESSAGE,
   resumeSessionWithPrompt,
+  scanClosedVSCodeSessions,
   switchToTabOf,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
@@ -472,6 +477,46 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
+  it('Claude Desktop does not start the session that a terminal is opening', async () => {
+    const [id, other] = [stopped(), stopped()];
+    const dir = path.join(hoisted.home, '.claude', 'projects', '-w-shop');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const sessionId of [id, other]) {
+      const message = { role: 'user', content: 'hi' };
+      fs.writeFileSync(
+        path.join(dir, `${sessionId}.jsonl`),
+        `${JSON.stringify({ type: 'user', entrypoint: 'claude-desktop', cwd: hoisted.home, sessionId, message })}\n`,
+      );
+    }
+    await scanClosedVSCodeSessions(new Set(), new Map());
+    let done: (v: object) => void = () => undefined;
+    const launch = vi
+      .spyOn(rexTerminal, 'launch')
+      .mockImplementationOnce(() => new Promise((res) => (done = res)));
+    // ⌘↩, and ↩ while its tab is still coming.
+    const first = openSession(
+      id,
+      hoisted.home,
+      false,
+      undefined,
+      'rex',
+      'tab',
+      undefined,
+      'work',
+      undefined,
+      true,
+    );
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    await resume(id);
+    expect(notices).toContain(RESUME_OPENING_MESSAGE);
+    expect(opened).toEqual([]);
+    done({});
+    await first;
+    // Another one opens in Desktop as ever.
+    await resume(other);
+    expect(opened).toHaveLength(1);
+  });
+
   it('holds for the terminals driven by scripts too', { timeout: 15_000 }, async () => {
     const id = stopped();
     await Promise.all([resume(id, 'ghostty'), resume(id, 'ghostty'), resume(id, 'iterm2')]);
@@ -616,6 +661,120 @@ describe('one resume of a stopped session at a time', () => {
     expect(await resumeSessionWithPrompt(byReply, hoisted.home, 'work', 'hi', 'rex', 'tab')).toMatchObject({ ok: true });
     await resume(byReply);
     expect(launch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a start whose Codex account is a guess', () => {
+  const saved = process.env.PATH;
+  let project: string;
+  /** `git` in the project is this script. */
+  const git = (does: string) =>
+    fs.writeFileSync(
+      path.join(hoisted.home, 'bin', 'git'),
+      `#!/bin/bash\n${does}\n`,
+      { mode: 0o755 },
+    );
+  beforeEach(() => {
+    project = path.join(hoisted.home, 'shop');
+    fs.mkdirSync(path.join(project, '.git', 'objects'), { recursive: true });
+    fs.writeFileSync(
+      path.join(project, '.git', 'HEAD'),
+      'ref: refs/heads/main\n',
+    );
+    fs.writeFileSync(path.join(project, '.git', 'config'), '');
+    for (const dir of ['bin', 'codex-own', 'codex-acme', '.config/codev'])
+      fs.mkdirSync(path.join(hoisted.home, dir), { recursive: true });
+    fs.writeFileSync(
+      path.join(hoisted.home, '.config', 'codev', 'accounts.json'),
+      JSON.stringify({
+        version: 1,
+        accounts: [
+          { label: 'work', dir: hoisted.accountDir, defaultCodex: 'own' },
+        ],
+        codexAccounts: [
+          { label: 'own', home: path.join(hoisted.home, 'codex-own') },
+          { label: 'acme', home: path.join(hoisted.home, 'codex-acme') },
+        ],
+        codexOrgs: { acme: 'acme' },
+      }),
+    );
+    process.env.PATH = path.join(hoisted.home, 'bin');
+  });
+  afterEach(() => {
+    process.env.PATH = saved;
+  });
+  const said = () =>
+    notices.filter((n) => /git did not say whose repository “shop” is/.test(n))
+      .length;
+
+  it('is said in the window, however it is started; a look at the session only marks its resume command', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    git('exit 1');
+    const id = stopped();
+    await openSession(
+      id,
+      project,
+      false,
+      undefined,
+      'rex',
+      'tab',
+      undefined,
+      'work',
+    );
+    expect([said(), launch.mock.calls[0][1]]).toEqual([
+      1,
+      expect.stringContaining('codex-own'),
+    ]);
+    // After "Opening in …", which would take its place in the banner.
+    expect(notices[notices.length - 1]).toMatch(/^Codex in this session may/);
+    // Beside the reply box as well: the conversation it was typed in lies over the banner.
+    const sent = await resumeSessionWithPrompt(
+      stopped(),
+      project,
+      'work',
+      'hi',
+      'rex',
+      'tab',
+    );
+    expect(sent.message).toMatch(/first prompt\. Codex in this session may/);
+    expect(said()).toBe(2);
+    launchNewClaudeSession(project, 'rex', 'tab', 'work');
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
+    expect(said()).toBe(3);
+    expect(await getSessionIdentity(id, project, 'work')).toMatchObject({
+      codexUnsure: true,
+    });
+    expect(said()).toBe(3);
+  });
+
+  it('a look at a session, for its title or its transcript, starts no git', () => {
+    git('echo asked >> "${0%/*}/log"; exit 1');
+    expect(lookUpSession(SID, project, 'work').sessionId).toBe(SID);
+    expect(fs.existsSync(path.join(hoisted.home, 'bin', 'log'))).toBe(false);
+  });
+
+  it('is no guess when git answers: the rule for the owner decides, and nothing is said', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    git('echo "origin git@example.com:acme/shop.git (fetch)"');
+    const id = stopped();
+    await openSession(
+      id,
+      project,
+      false,
+      undefined,
+      'rex',
+      'tab',
+      undefined,
+      'work',
+    );
+    launchNewClaudeSession(project, 'rex', 'tab', 'work');
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+    for (const [, command] of launch.mock.calls)
+      expect(command).toContain('codex-acme');
+    expect(await getSessionIdentity(id, project, 'work')).not.toHaveProperty(
+      'codexUnsure',
+    );
+    expect(said()).toBe(0);
   });
 });
 

@@ -4,7 +4,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes, readGitRemotes } from './codex-launch';
+import {
+  askCodexHomeForLaunch,
+  codexChoiceForLaunch,
+  codexEnvPrefix,
+  gitRemotes,
+  readGitRemotes,
+} from './codex-launch';
 
 const tempDirs: string[] = [];
 const tmp = (): string => {
@@ -131,6 +137,73 @@ describe('codexChoiceForLaunch', () => {
     // The registry object itself keeps what it stored.
     expect(reg.codexAccounts[1].home).toBe(path.join(base, 'work-link'));
   });
+
+  it('the app gets the same answer without waiting, and hears when it is a guess', async () => {
+    const { base, reg } = setup();
+    const [main, work] = [
+      path.join(base, 'main'),
+      path.join(base, 'work-real'),
+    ];
+    const ask = (dir: string, r: object = reg, limitMs = 30_000) =>
+      askCodexHomeForLaunch('me', dir, r, limitMs);
+    const theirs = repo([['origin', 'https://github.com/Acme/service']]);
+    const own = repo([['origin', 'https://github.com/someone/notes']]);
+    expect([await ask(theirs), await ask(own), await ask(tmp())]).toEqual([
+      { home: work },
+      { home: main },
+      { home: main },
+    ]);
+    expect(await ask(theirs, { ...reg, codexAccounts: [] })).toEqual({});
+
+    const unseen = repo([['origin', 'https://github.com/Acme/other']]);
+    const bin = tmp();
+    const slow = (does: string) =>
+      fs.writeFileSync(path.join(bin, 'git'), `#!/bin/bash\n${does}\n`, {
+        mode: 0o755,
+      });
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    let ticks = 0;
+    const ticking = setInterval(() => ticks++, 10);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      slow('exec /bin/sleep 20');
+      ticks = 0;
+      expect(await ask(unseen, reg, 400)).toEqual({ home: main, unsure: true });
+      // The app went on meanwhile. Held for the whole time it would have ticked not once.
+      expect(ticks).toBeGreaterThan(5);
+      // What git said before still counts, and no rule asks for another account here.
+      expect(await ask(theirs, reg, 200)).toEqual({ home: work });
+      expect(await ask(unseen, { ...reg, codexOrgs: {} }, 200)).toEqual({
+        home: main,
+      });
+      expect(
+        await ask(unseen, { ...reg, codexOrgs: { acme: 'main' } }, 200),
+      ).toEqual({ home: main });
+      expect(await ask(tmp(), reg, 200)).toEqual({ home: main });
+      // Broken as a whole: missing developer tools.
+      slow('exit 1');
+      expect(await ask(unseen)).toEqual({ home: main, unsure: true });
+      // The app is busy for longer than the limit: then node ends the call
+      // without an error, and without what git has said long ago.
+      slow('echo "origin https://github.com/Acme/other (fetch)"');
+      for (const busy of [400, 900]) {
+        const asked = ask(unseen, reg, 150);
+        const until = Date.now() + busy;
+        while (Date.now() < until);
+        expect([{ home: work }, { home: main, unsure: true }]).toContainEqual(
+          await asked,
+        );
+        // Not as git said it before: that would be no guess.
+        fs.appendFileSync(path.join(unseen, '.git', 'config'), '\n');
+      }
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      clearInterval(ticking);
+      warn.mockRestore();
+      process.env.PATH = saved;
+    }
+  }, 60_000);
 
   it('uses the default in a folder that is not a repository', () => {
     const { reg } = setup();

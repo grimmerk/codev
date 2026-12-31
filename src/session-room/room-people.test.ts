@@ -30,6 +30,33 @@ describe('roomPeople', () => {
     expect(one(row('a'), { statuses: { a: 'idle' }, entries, registered: { a: { name: '', startedAt: 1 } } }).is.pose).toBe('reading');
   });
 
+  it('the end of a turn that a hook wrote gives the mug, an entry of a scan does not', () => {
+    // The registration was read in the same second: it still says how it was hours ago.
+    const at = (entry: object) =>
+      one(row('a'), {
+        statuses: { a: 'idle' },
+        entries: { a: { status: 'idle', timestamp: sec(0), ...entry } },
+        registered: { a: reg('idle', 180) },
+      }).is.pose;
+    expect([at({}), at({ scanned: true })]).toEqual(['done', 'asleep']);
+    // VS Code: its registration says no status, but when the process started.
+    // One that crashed has left its entry to the one that resumes the session.
+    const vscode = (startedSecondsAgo: number) =>
+      one(row('a'), {
+        statuses: { a: 'idle' },
+        entries: { a: { status: 'idle', timestamp: sec(5) } },
+        registered: {
+          a: { name: '', startedAt: NOW - startedSecondsAgo * 1000 },
+        },
+      }).is.pose;
+    expect([vscode(3600), vscode(60)]).toEqual(['done', 'asleep']);
+    // The program in the Term tab: ready for its first prompt, or done with a turn.
+    expect([at({ state: 'idle' }), at({ state: 'done' })]).toEqual([
+      'asleep',
+      'done',
+    ]);
+  });
+
   it('a second process of a session here already gets no pose from the first one', () => {
     const second = row('a', { __live: live(77), __liveExtra: true });
     const f = { statuses: { a: 'working' }, entries: { a: { status: 'working', timestamp: sec(1) } } };

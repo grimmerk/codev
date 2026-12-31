@@ -250,6 +250,14 @@ export const IDE_NOT_KNOWN_MESSAGE =
   'CodeV could not find out which app this session runs in, so nothing was opened: in the wrong one it would start a second time. The machine may be busy, or the session has just ended. Try again in a moment.';
 
 /**
+ * The banner when a session starts, and git did not say whose repository
+ * its folder is: a rule that ties an owner to a Codex account could not be
+ * looked up (docs/codex-accounts-design.md §5).
+ */
+export const codexUnsureMessage = (folder: string): string =>
+  `Codex in this session may use the wrong account: git did not say whose repository “${folder}” is, so your rule for its owner was not applied. Close the session and open it again before you use Codex there.`;
+
+/**
  * Any other one-line notice from the switch path, already worded (a
  * background session's, background-session.ts). Never throws.
  */

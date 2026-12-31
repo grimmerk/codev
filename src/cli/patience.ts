@@ -4,6 +4,7 @@
  * needs 20 ms) stops healthy programs when 200 others want the ten cores, and
  * what they would have said is then missing.
  */
+import { execFile, type ExecFileOptions } from 'child_process';
 import * as os from 'os';
 
 import { execLine } from './shell-line';
@@ -31,6 +32,35 @@ export const answerOf = (error: unknown, stdout: unknown): string | null => {
   const { killed, signal, code } = error as { killed?: unknown; signal?: unknown; code?: unknown };
   return !killed && !signal && typeof code === 'number' ? '' : null;
 };
+
+/**
+ * What `file` printed, with its error, or null when it gave no answer within
+ * `limitMs`. Then nobody waits for its end either: a program that waits for a
+ * dead server does not end when it is told to. `ended` is called when it does.
+ */
+export const askProgram = (
+  file: string,
+  args: string[],
+  limitMs: number,
+  options: Pick<ExecFileOptions, 'env'> = {},
+  ended?: () => void,
+): Promise<{ error: unknown; out: string } | null> =>
+  new Promise((resolve) => {
+    const begun = Date.now();
+    const givenUp = setTimeout(() => resolve(null), limitMs + 500);
+    execFile(
+      file,
+      args,
+      { ...options, encoding: 'utf-8', timeout: limitMs },
+      (error, out) => {
+        clearTimeout(givenUp);
+        ended?.();
+        // Node can end a call at its limit without an error and without its
+        // output, when CodeV itself was busy for that long.
+        resolve(!out && Date.now() - begun >= limitMs ? null : { error, out });
+      },
+    );
+  });
 
 /**
  * A shell line's answer, waited for with patience. From 126 on it is the shell

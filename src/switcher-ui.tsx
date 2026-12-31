@@ -135,6 +135,11 @@ import { SaveListDialog } from './switcher/SaveListDialog';
 import { PinGroupDialog } from './switcher/PinGroupDialog';
 import { SearchHelp } from './switcher/SearchHelp';
 import { SessionRow } from './switcher/SessionRow';
+import {
+  onShownRow,
+  replyWhereShown,
+  shownRowIndex,
+} from './switcher/shown-row';
 import type { SessionRowContext } from './switcher/session-row-context';
 import { SwitcherHeader } from './switcher/SwitcherHeader';
 import {
@@ -560,6 +565,10 @@ function SwitcherApp() {
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const sendToRef = useRef<(text: string, source: SendToSource) => void>(() => undefined);
+  // The row of a session in the list as it is now, for a menu that was opened on something else.
+  const onShownRowRef = useRef<
+    (target: IdentityTarget) => IdentityTarget | null
+  >(() => null);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
@@ -571,6 +580,7 @@ function SwitcherApp() {
       ...pauseMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
+    onShownRow: (target) => onShownRowRef.current(target),
     onToPanel: () => conversationToPanelRef.current(),
     onSendTo: (text, source) => sendToRef.current(text, source),
   });
@@ -1029,6 +1039,22 @@ function SwitcherApp() {
     searchText: sessionSearchValue,
     stepOnRef: steppedOnRef,
   });
+  onShownRowRef.current = (target) => onShownRow(displayedSessions, target);
+  /** The session of a target, as a row, also when the list has none for it. */
+  const rowFor = (t: {
+    sessionId: string;
+    project: string;
+    accountLabel?: string;
+    title?: string;
+  }): ListViewSession =>
+    allSessions.find((s) => isRowOf(s, t)) ??
+    ({
+      sessionId: t.sessionId,
+      project: t.project,
+      projectName: t.project.split('/').pop() ?? '',
+      accountLabel: t.accountLabel,
+      firstUserMessage: t.title ?? '',
+    } as ListViewSession);
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
   const sessionPanel = useSessionPanel<ListViewSession>({
@@ -1041,15 +1067,7 @@ function SwitcherApp() {
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
-    rowFor: (t) =>
-      allSessions.find((s) => isRowOf(s, t)) ??
-      ({
-        sessionId: t.sessionId,
-        project: t.project,
-        projectName: t.project.split('/').pop() ?? '',
-        accountLabel: t.accountLabel,
-        firstUserMessage: t.title ?? '',
-      } as ListViewSession),
+    rowFor,
     reveal: revealRow,
     notify: flashBanner,
   });
@@ -1058,19 +1076,25 @@ function SwitcherApp() {
   // `r` and "Reply here": the panel's reply box when it is there, so one
   // session never has two boxes for the same draft.
   const replyHere = (target: IdentityTarget) => {
+    const notHere = () =>
+      flashBanner(
+        'That session is not in the list now — clear the search or the scope to reply to it',
+      );
     if (!sessionPanel.visible) {
-      setQuickReply(target);
+      replyWhereShown(displayedSessions, allSessions, target, {
+        underRow: setQuickReply,
+        conversation: (t) => identityUi.runAction('conversation', t),
+        notHere,
+      });
       return;
     }
-    // Its row may have changed its key, or left the list while the menu was open.
-    const byKey = displayedSessions.findIndex((s) => sessionRowKey(s) === target.rowKey);
-    const index = byKey >= 0 ? byKey : displayedSessions.findIndex((s) => s.sessionId === target.sessionId && !s.__liveOrphan);
+    const index = shownRowIndex(displayedSessions, target);
     if (index >= 0) {
       keyboardIndexRef.current = index;
       setSelectedSessionIndex(index);
-    } else if (sessionPanel.row?.sessionId !== target.sessionId) {
+    } else if (!isRowOf(sessionPanel.row, target)) {
       // The box on screen is another session's.
-      flashBanner('That session is not in the list now — clear the search or the scope to reply to it');
+      notHere();
       return;
     }
     sessionPanel.requestReply();
@@ -1576,7 +1600,11 @@ function SwitcherApp() {
       quickReplyMenuItemsRef,
       replyHere,
       // The row may be a pin or a list member that `allSessions` does not hold.
-      replyToSeveral: (t) => startMultiReply(displayedSessions.find((s) => sessionRowKey(s) === t.rowKey) ?? displayedSessions.find((s) => s.sessionId === t.sessionId)),
+      replyToSeveral: (t) =>
+        startMultiReply(
+          displayedSessions[shownRowIndex(displayedSessions, t)] ??
+            rowFor({ ...t, title: t.fallbackTitle }),
+        ),
       backgroundMenuItemsRef,
       showSessionRef,
       displayedSessions,

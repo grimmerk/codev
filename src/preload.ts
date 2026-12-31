@@ -264,6 +264,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     project: string,
     accountLabel?: string,
     fallbackTitle?: string,
+    noCommand?: boolean,
   ) =>
     ipcRenderer.invoke(
       'get-session-identity',
@@ -271,6 +272,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       project,
       accountLabel,
       fallbackTitle,
+      noCommand,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
   transcriptOpen: (sessionId: string, project: string, accountLabel?: string, view?: 'panel') =>

@@ -114,8 +114,70 @@ describe('poseOf: the pose is true', () => {
     expect(pose({ own: own('idle', DONE_MS / MIN), dotAt: 0 })).toBe('asleep');
     // Resumed five minutes ago, and nothing since: `idle` from its first seconds.
     expect(is({ own: own('idle', 5, 5.4), dotAt: 0 })).toMatchObject({ pose: 'asleep', words: 'idle for 5 min' });
-    // The entry's time can be that of a scan.
-    expect(is({ own: undefined })).toMatchObject({ pose: 'asleep', words: 'idle' });
+    // CodeV's own scan wrote the entry: its time is that of the scan.
+    expect(is({ own: undefined, dotWithoutTurn: true })).toMatchObject({
+      pose: 'asleep',
+      words: 'idle',
+    });
+    // The hook wrote it, in VS Code too, which keeps no registration that says more.
+    expect(is({ own: undefined })).toMatchObject({
+      pose: 'done',
+      words: 'its turn ended 5 min ago',
+    });
+    expect(is({ own: undefined, dotAt: NOW - 40 * MIN })).toMatchObject({
+      pose: 'asleep',
+      words: 'idle for 40 min',
+    });
+  });
+
+  it('a turn that ends soon after the start of its process ends in a mug as well', () => {
+    const started = { ...own('idle', 5), startedAt: NOW - 5 * MIN - 40_000 };
+    expect(pose({ own: started, dotAt: NOW - 5 * MIN })).toBe('done');
+    // Not one that ended before that, in the process it was resumed from; nor the time of a scan.
+    expect(pose({ own: started, dotAt: NOW - 9 * MIN })).toBe('asleep');
+    // A dialog closed since then gives `idle` a new time, and is no turn either.
+    const closed = { ...started, at: NOW - MIN };
+    expect(pose({ own: closed, dotAt: NOW - 9 * MIN })).toBe('asleep');
+    expect(pose({ own: closed, dotAt: NOW - 3 * MIN })).toBe('done');
+    expect(
+      pose({ own: started, dotAt: NOW - 5 * MIN, dotWithoutTurn: true }),
+    ).toBe('asleep');
+  });
+
+  it('no nap between a turn and its mug, whenever the registration is read and however short the turn was', () => {
+    const naps: string[] = [];
+    for (const turn of [500, 2000, 4000, 60_000])
+      for (const late of [-400, 0, 300, 900]) // Claude Code writes its word before the hook's, or after it
+        for (let phase = 0; phase < 3000; phase += 100) {
+          const [begun, end] = [NOW - turn, NOW];
+          for (let t = end; t < end + 7000; t += 100) {
+            // Read every three seconds; what is on screen is the last one.
+            const readAt = t - ((t + phase) % 3000);
+            const [status, at] =
+              readAt >= end + late
+                ? ['idle', end + late]
+                : readAt >= begun
+                  ? ['busy', begun]
+                  : ['idle', NOW - 180 * MIN];
+            const said = poseOf(
+              facts({
+                dotAt: Math.floor(end / 1000) * 1000,
+                own: {
+                  status,
+                  at: at as number,
+                  startedAt: NOW - 1440 * MIN,
+                  readAt,
+                } as PoseFacts['own'],
+              }),
+              t,
+            );
+            if (!['typing', 'done'].includes(said.pose))
+              naps.push(
+                `turn ${turn}, late ${late}, phase ${phase}, +${t - end}: ${said.pose}`,
+              );
+          }
+        }
+    expect(naps).toEqual([]);
   });
 });
 

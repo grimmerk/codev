@@ -30,8 +30,12 @@ export interface PoseFacts {
   dotAt: number;
   /** The dot is `idle` only because nothing was heard for long; the entry says `working`. */
   dotGuessed?: boolean;
+  /** The entry's `idle` is not the end of a turn: CodeV read it out of the transcript, or its program has just started. */
+  dotWithoutTurn?: boolean;
   /** Claude Code's own word, since when, and when it was read. Absent where it is not kept (VS Code, Claude Desktop). */
   own?: { status: string; at: number; startedAt: number; readAt: number };
+  /** When its process started, where that is known. */
+  processSince?: number;
   /** What `codev session waiting` found for this session, and when that look began. */
   item?: WaitingItem;
   lookedAt: number;
@@ -72,6 +76,17 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   // "Waiting for you" folds what is older; a paw that stays up for a week is not seen any more.
   const old = at > 0 && now - at > OLD_MS;
 
+  // The hook's own word (or the program's) that a turn has ended in this
+  // process, and when: 0 without one. A process that crashed leaves its entry
+  // to the one that resumes the session.
+  const saidIdle = f.dot === 'idle' && !f.dotGuessed && f.dotAt > 0;
+  const older = f.dotAt < (f.processSince ?? f.own?.startedAt ?? 0);
+  const ended = saidIdle && !f.dotWithoutTurn && !older ? f.dotAt : 0;
+  const afterTurn = (end: number): PoseResult =>
+    now - end < DONE_MS
+      ? { pose: 'done', words: `its turn ended ${span(now - end)} ago`, since }
+      : { pose: 'asleep', words: `idle for ${span(now - end)}`, since };
+
   if (own?.status === 'busy') return { pose: 'typing', words: f.terminalGone ? 'working; its terminal is closed' : 'working', since };
   if (f.terminalGone) return { pose: 'reading', words: 'its terminal is closed; the process still runs', since };
   if (f.dot === 'needs-attention') {
@@ -104,14 +119,23 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
     if (own.status === 'waiting') return { pose: 'reading', words: 'a dialog is open in its terminal', since };
     // Closing a dialog, or a background command that ends, gives `idle` a new
     // time. The hook wrote its own at the turn's end, and none since.
-    const ended = f.dot === 'idle' && !f.dotGuessed && f.dotAt > 0 ? Math.min(own.at, f.dotAt) : own.at;
-    const idle = now - ended;
-    if (own.at - own.startedAt <= STARTING_MS) return { pose: 'asleep', words: `idle for ${span(idle)}`, since };
-    return idle < DONE_MS ? { pose: 'done', words: `its turn ended ${span(idle)} ago`, since } : { pose: 'asleep', words: `idle for ${span(idle)}`, since };
+    const idleSince = saidIdle ? Math.min(own.at, f.dotAt) : own.at;
+    // No turn has ended in it: `idle` from its first seconds, or the last end
+    // that a hook has told was in the process before it.
+    if (
+      (own.at - own.startedAt <= STARTING_MS && !ended) ||
+      (saidIdle && older)
+    )
+      return {
+        pose: 'asleep',
+        words: `idle for ${span(now - idleSince)}`,
+        since,
+      };
+    return afterTurn(idleSince);
   }
-  // The hook has just said that the turn is over, and the registration was read before that.
-  if (f.own?.status === 'busy' && f.dot === 'idle' && !f.dotGuessed) return { pose: 'done', words: `its turn ended ${span(now - f.dotAt)} ago`, since };
-  // Only the entry: its time can be that of CodeV's own scan, so it is not told.
+  // The registration was read before that, or in the same second, or there is none.
+  if (ended) return afterTurn(ended);
+  // Only an entry that tells of no turn: its time is not told.
   if (f.dot === 'idle') return f.dotGuessed ? { pose: 'reading', words: `nothing heard from it for ${span(now - f.dotAt)}`, since } : { pose: 'asleep', words: 'idle', since };
   return { pose: 'reading', words: 'running; what it does is not known', since };
 };

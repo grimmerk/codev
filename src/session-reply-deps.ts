@@ -131,9 +131,10 @@ export const createReplyDeps = (opts: {
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
   ownTranscript: async (req) => hasOwnTranscript(getScannableAccounts(), req),
-  sendToBackground: async ({ sessionId, proc, text }) => {
+  backgroundLine: ({ sessionId, proc, text }) =>
+    hiddenResumeLine(sessionId, proc.cwd ?? '', proc.accountLabel, text),
+  sendToBackground: async ({ sessionId, proc, text, line }) => {
     const cwd = proc.cwd ?? '';
-    const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);
     if (!line || !fs.existsSync(cwd)) {
       return { kind: 'spawn-failed', message: "the session's directory cannot be used" };
     }

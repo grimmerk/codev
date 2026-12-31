@@ -51,7 +51,7 @@ import {
   setCodevTerminalCallback,
   setLaunchInCodevTerminalCallback,
   getSessionsByIds,
-  getSessionIdentity,
+  lookUpSession,
   invalidateArchiveIndex,
   findAccountByLabel,
   flushEnrichmentCache,
@@ -2407,9 +2407,10 @@ const trayToggleEvtHandler = async () => {
           (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
         runScript: (source) => execFileText('osascript', ['-e', source], 5000),
         liveSessions: async () => (await collectLiveSessions()).live,
-        titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+        titleOf: async (s) =>
+          lookUpSession(s.sessionId, s.cwd || '', s.accountLabel).title,
         referenceOf: async (s) =>
-          (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+          lookUpSession(s.sessionId, s.cwd || '', s.accountLabel).reference,
         frontmostPid: async () =>
           Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
           null,
@@ -3429,7 +3430,8 @@ const sessionLoadIpc = registerSessionLoadIpc({
     return !!window && window.isVisible() && !window.isMinimized();
   },
   usersChanged: () => getSwitcherWindow()?.webContents.send('memory-users-changed'),
-  titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
+  titleOf: async (sessionId, cwd, accountLabel) =>
+    lookUpSession(sessionId, cwd, accountLabel).title,
 });
 
 import { registerSessionMarksIpc } from './main/ipc/session-marks';

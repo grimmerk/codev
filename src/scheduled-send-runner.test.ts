@@ -88,6 +88,31 @@ describe('backgroundRoute', () => {
     expect(calls).toEqual([]);
   });
 
+  it('makes the command, which can take seconds, before its last look at the session', async () => {
+    let status = 'idle';
+    const sent: unknown[] = [];
+    const deps = {
+      liveProcesses: async () => [
+        proc({ background: true } as Partial<LiveSession>),
+      ],
+      statusOf: async () => ({ status }),
+      backgroundLine: async () => {
+        status = 'needs-attention'; // a prompt opens while git thinks
+        return 'claude --resume x';
+      },
+      sendToBackground: async (req: { line?: string | null }) => {
+        sent.push(req.line);
+        return { kind: 'sent' as const, afterMs: 1 };
+      },
+    };
+    expect(await backgroundRoute(deps)(SID, 'x')).toBeNull();
+    expect(sent).toEqual([]);
+    status = 'idle';
+    deps.backgroundLine = async () => 'claude --resume x';
+    expect(await backgroundRoute(deps)(SID, 'x')).toMatchObject({ ok: true });
+    expect(sent).toEqual(['claude --resume x']);
+  });
+
   it('a hidden resume that could not start → null; one not confirmed → failed (never a second route)', async () => {
     const bg = [proc({ background: true } as Partial<LiveSession>)];
     expect(

@@ -117,6 +117,7 @@ import {
   switchOrderFor,
 } from './terminal-switch';
 import {
+  codexUnsureMessage,
   countAppProcesses,
   noteSwitchKilled,
   scriptTimeoutS,
@@ -152,7 +153,7 @@ import { drivenTerminal } from './terminals';
 import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
-import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
+import { askCodexHomeForLaunch, codexEnvPrefix } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
 import { execLine } from './cli/shell-line';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
@@ -1371,7 +1372,7 @@ export const isSafeLaunchPath = (p: unknown): p is string =>
  * CLAUDE_CONFIG_DIR for a non-default account, the variable unset for the
  * anchor (`formatResumeCommand` spells both).
  */
-const buildResumeCommand = (
+const buildResumeCommand = async (
   sessionId: string,
   accountLabel: string | undefined,
   // Required, not optional: the memory redirect below is per project, and a
@@ -1381,22 +1382,46 @@ const buildResumeCommand = (
   // Timing log only: this is where a resume's account is decided, so this
   // is where the log learns it (it can differ from the label passed in).
   timing?: SwitchTiming,
-): string => {
+): Promise<{ command: string; codexUnsure: boolean }> => {
   const { configDirEnv: configDir, account } = resumeAccountFor(
     sessionId,
     accountLabel,
   );
   timing?.set({ account: account?.label ?? null });
-  // The command itself is spelled in ONE place, shared with the CLI.
-  return formatResumeCommand(
-    sessionId,
-    configDir,
-    memoryArgFor(account, projectPath),
-    // The Codex account is chosen again at resume, by the same rule as a
-    // launch: an explicit `--codex` given at the original launch is not
-    // remembered (docs/codex-accounts-design.md §5).
-    codexHomeForLaunch(account?.label, projectPath),
+  // The Codex account is chosen again at resume, by the same rule as a
+  // launch: an explicit `--codex` given at the original launch is not
+  // remembered (docs/codex-accounts-design.md §5).
+  const codex = await askCodexHomeForLaunch(account?.label, projectPath);
+  return {
+    // The command itself is spelled in ONE place, shared with the CLI.
+    command: formatResumeCommand(
+      sessionId,
+      configDir,
+      memoryArgFor(account, projectPath),
+      codex.home,
+    ),
+    codexUnsure: !!codex.unsure,
+  };
+};
+
+/** When that was last said: git can be broken as a whole, and "Reopen N" starts many. */
+let codexUnsureSaidAt = -Infinity;
+const sayCodexUnsure = (projectPath: string): void => {
+  const late = Date.now() - codexUnsureSaidAt > 60_000;
+  codexUnsureSaidAt = Date.now();
+  noteSwitchNotice(
+    codexUnsureMessage(path.basename(projectPath)),
+    late ? { late } : undefined,
   );
+};
+
+/** The command for a start CodeV makes now. When its Codex account is a guess, the person is told. */
+const resumeCommandToStart = async (
+  ...args: Parameters<typeof buildResumeCommand>
+): Promise<string> => {
+  const { command, codexUnsure } = await buildResumeCommand(...args);
+  if (codexUnsure) sayCodexUnsure(args[2]);
+  return command;
 };
 
 /**
@@ -1699,6 +1724,15 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
   const entrypoint = cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
   // Claude Desktop, a running VS Code session and CodeV's own Term tab show a
   // session by its id and start no second process for it.
+  if (
+    !isActive &&
+    opensInDesktop(entrypoint, inTerminal) &&
+    resumeGuard.opening(sessionId)
+  ) {
+    // But Desktop starts one for a session that is being resumed in a terminal.
+    noteSwitchNotice(RESUME_OPENING_MESSAGE);
+    return undefined;
+  }
   if (
     (isActive && (activePid || entrypoint === 'claude-vscode')) ||
     opensInDesktop(entrypoint, inTerminal) ||
@@ -2285,10 +2319,22 @@ export const launchNewClaudeSession = (
     }
     return;
   }
+  const launch = (claudeCmd: string) =>
+    // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
+    // scripts from it (iTerm2/Terminal.app use fullCommand), so the account
+    // env prefix must be present in both.
+    runCommandInTerminal(
+      `cd "${projectPath}" && ${claudeCmd}`,
+      claudeCmd,
+      projectPath,
+      terminalApp,
+      terminalMode,
+    ).catch((err) =>
+      console.error('[launchNewClaudeSession] launch failed:', err),
+    );
   // No accountLabel: bare `claude` → the accounts.sh dispatcher → the user's
   // global default (2e). With an explicit account (2c-lite picker): bypass the
   // dispatcher via explicit env, like buildResumeCommand.
-  let claudeCmd = 'claude';
   if (accountLabel) {
     const account = getAccountByLabel(accountLabel);
     if (account?.label !== accountLabel) {
@@ -2310,17 +2356,20 @@ export const launchNewClaudeSession = (
     // This launch bypasses the dispatcher, so it also applies the dispatcher's
     // Codex rule itself (docs/codex-accounts-design.md §5). Without an
     // account, bare `claude` reaches the dispatcher, which applies it there.
-    const codex = codexEnvPrefix(codexHomeForLaunch(accountLabel, projectPath));
-    claudeCmd = account.configDirEnv
-      ? `${codex}CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
-      : `${codex}env -u CLAUDE_CONFIG_DIR claude${memory}`;
+    askCodexHomeForLaunch(accountLabel, projectPath).then(
+      ({ home, unsure }) => {
+        if (unsure) sayCodexUnsure(projectPath);
+        const codex = codexEnvPrefix(home);
+        return launch(
+          account.configDirEnv
+            ? `${codex}CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
+            : `${codex}env -u CLAUDE_CONFIG_DIR claude${memory}`,
+        );
+      },
+    );
+    return;
   }
-  // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
-  // scripts from it (iTerm2/Terminal.app use fullCommand), so the account
-  // env prefix must be present in both.
-  runCommandInTerminal(`cd "${projectPath}" && ${claudeCmd}`, claudeCmd, projectPath, terminalApp, terminalMode).catch(
-    (err) => console.error('[launchNewClaudeSession] launch failed:', err),
-  );
+  launch('claude');
 };
 
 /**
@@ -2608,7 +2657,12 @@ export const openSessionInITerm2 = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await resumeCommandToStart(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'iterm2', terminalMode, timing);
   }
 };
@@ -3266,6 +3320,41 @@ export const archivedRestoreError = (
   return result.message;
 };
 
+const resolveIdentity = (
+  sessionId: string,
+  project: string,
+  accountLabel: string | undefined,
+  fallbackTitle: string | undefined,
+  resumeCommand: string,
+): SessionIdentity =>
+  resolveSessionIdentity({
+    sessionId,
+    project,
+    account: resumeAccountFor(sessionId, accountLabel).account,
+    accountLabel,
+    accountDirs: transcriptSearchDirs(sessionId, accountLabel),
+    transcriptIndex: sharedTranscriptIndex(),
+    // Read back from the end of the file, so this stays in the low
+    // milliseconds for any session that was ever renamed.
+    title: readTranscriptTitle,
+    fallbackTitle,
+    resumeCommand,
+    anchorDir: getAnchorDir(),
+  });
+
+/**
+ * A session's title, account, reference and transcript, for whoever needs no
+ * resume command: that one takes a git with a rule for repository owners
+ * (`askCodexHomeForLaunch`), which would be waited for in vain here.
+ */
+export const lookUpSession = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+  fallbackTitle?: string,
+): Omit<SessionIdentity, 'resumeCommand'> =>
+  resolveIdentity(sessionId, project, accountLabel, fallbackTitle, '');
+
 /**
  * Everything that names one session — title, id, account, project path,
  * transcript path, resume command — for the Sessions tab's copy menu and
@@ -3277,23 +3366,26 @@ export const getSessionIdentity = async (
   accountLabel?: string,
   fallbackTitle?: string,
 ): Promise<SessionIdentity> => {
-  const { account } = resumeAccountFor(sessionId, accountLabel);
-  const identity = resolveSessionIdentity({
+  const resume = await buildResumeCommand(sessionId, accountLabel, project);
+  const identity = resolveIdentity(
     sessionId,
     project,
-    account,
     accountLabel,
-    accountDirs: transcriptSearchDirs(sessionId, accountLabel),
-    transcriptIndex: sharedTranscriptIndex(),
-    // Read back from the end of the file, so this stays in the low
-    // milliseconds for any session that was ever renamed.
-    title: readTranscriptTitle,
     fallbackTitle,
-    resumeCommand: buildResumeCommand(sessionId, accountLabel, project),
-    anchorDir: getAnchorDir(),
-  });
-  const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
-  return branchedFrom ? { ...identity, branchedFrom } : identity;
+    resume.command,
+  );
+  const branchedFrom = branchedFromOf(
+    sessionId,
+    project,
+    identity.transcriptPath,
+    accountLabel,
+  );
+  return {
+    ...identity,
+    ...(branchedFrom && { branchedFrom }),
+    ...(resume.codexUnsure &&
+      identity.resumeCommand && { codexUnsure: true as const }),
+  };
 };
 
 /**
@@ -3684,7 +3776,12 @@ export const openSessionInGhostty = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await resumeCommandToStart(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'ghostty', terminalMode, timing);
   }
 };
@@ -3730,7 +3827,12 @@ export const openSessionInTerminalApp = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await resumeCommandToStart(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'terminal', terminalMode, timing);
   }
 };
@@ -3825,7 +3927,12 @@ export const openSessionInCmux = async (
       else if (error) noteSwitchNotice(CMUX_NOT_SHOWN_MESSAGE);
     })().finally(() => timing?.exited());
   } else {
-    const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    const resumeCmd = await resumeCommandToStart(
+      sessionId,
+      accountLabel,
+      projectPath,
+      timing,
+    );
     // The cmux launch is several CLI calls behind one promise; time it whole.
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', branch: 'new-workspace' });
@@ -3851,7 +3958,9 @@ const openSessionInDriven = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const resumeCmd = isActive ? '' : buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+  const resumeCmd = isActive
+    ? ''
+    : await resumeCommandToStart(sessionId, accountLabel, projectPath, timing);
   timing?.mark('script');
   timing?.set({ tool: 'driven-cli', branch: isActive ? null : 'new-tab' });
   timing?.spawned();
@@ -3875,19 +3984,23 @@ const openSessionInDriven = async (
  * The command line that hands `prompt` to a running background session as
  * its next turn: `cd <project> && <account's claude --resume <id>> '<prompt>'`
  * (background-reply.ts runs it in a hidden pty). Null when the directory
- * cannot be put on a command line safely.
+ * cannot be put on a command line safely. It can take seconds (git), so it
+ * is asked for before the last look at the session, not after it.
  */
-export const hiddenResumeLine = (
+export const hiddenResumeLine = async (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
   prompt: string,
-): string | null => {
+): Promise<string | null> => {
   if (!projectPath || !isSafeLaunchPath(projectPath) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
   // A prompt starting with `-` would be read as an option (as below).
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  return `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  // The session's own process takes the prompt and has its Codex account; the
+  // one here counts only if that process ends in this very moment.
+  const { command } = await buildResumeCommand(sessionId, label, projectPath);
+  return `${cdAndResume(projectPath, command)} ${shellQuote(arg)}`;
 };
 
 /**
@@ -3934,7 +4047,12 @@ const resumeWithPromptUnguarded = async (
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  const line = `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const { command: resume, codexUnsure } = await buildResumeCommand(
+    sessionId,
+    label,
+    projectPath,
+  );
+  const line = `${cdAndResume(projectPath, resume)} ${shellQuote(arg)}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
   const cleanup = () => {
     try {
@@ -3971,7 +4089,17 @@ const resumeWithPromptUnguarded = async (
     if (!killed) cleanup();
     return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed, ...(killed ? { maybeDelivered: true as const } : {}) };
   }
-  return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
+  // In the answer too: the full conversation lies over the banner. And in the
+  // banner: nobody reads the answer of a loop, or in a view that was closed.
+  if (codexUnsure) sayCodexUnsure(projectPath);
+  const unsure = codexUnsure
+    ? ` ${codexUnsureMessage(path.basename(projectPath))}`
+    : '';
+  return {
+    ok: true,
+    via,
+    message: `Resuming in ${terminalApp} with your message as its first prompt.${unsure}`,
+  };
 };
 
 /** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */
@@ -3996,14 +4124,14 @@ export const resumeSessionWithPrompt = async (
 /**
  * Copy resume command to clipboard (fallback for unsupported terminals)
  */
-export const copyResumeCommand = (
+export const copyResumeCommand = async (
   sessionId: string,
   projectPath: string,
   accountLabel?: string,
-): string => {
+): Promise<string> => {
   const command = cdAndResume(
     projectPath,
-    buildResumeCommand(sessionId, accountLabel, projectPath),
+    await resumeCommandToStart(sessionId, accountLabel, projectPath),
   );
   const { execFileSync } = require('child_process');
   execFileSync('pbcopy', { input: command });

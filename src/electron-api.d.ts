@@ -537,6 +537,8 @@ interface IElectronAPI {
     project: string,
     accountLabel?: string,
     fallbackTitle?: string,
+    /** Leaves `resumeCommand` empty: it can take a git (seconds on a busy Mac). */
+    noCommand?: boolean,
   ) => Promise<import('./cli/session-identity-fields').SessionIdentity | null>;
   copyText: (text: string) => Promise<boolean>;
   /**

@@ -798,7 +798,16 @@ export const readVSCodeIndex = (): Map<string, string> => {
 export interface StatusEntry {
   status: SessionStatus;
   timestamp: number; // unix seconds from status file
+  /** CodeV read it out of the transcript, no hook told it: the time is that of the look, not of a turn's end. */
+  scanned?: true;
 }
+
+/** A status file's content. The hook names the session's folder; what a scan wrote (`writeStatusFile`) has none. */
+const entryOf = (content: any): StatusEntry => ({
+  status: content.status as SessionStatus,
+  timestamp: content.timestamp || 0,
+  ...(content.cwd === '' && { scanned: true as const }),
+});
 
 /**
  * Read all status files from codev-status directory
@@ -807,8 +816,11 @@ export interface StatusEntry {
 export const readStatus = (sessionId: string): StatusEntry | null => {
   if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return null;
   try {
-    const content = JSON.parse(fs.readFileSync(path.join(STATUS_DIR, `${sessionId}.json`), 'utf-8'));
-    return { status: content.status as SessionStatus, timestamp: content.timestamp || 0 };
+    return entryOf(
+      JSON.parse(
+        fs.readFileSync(path.join(STATUS_DIR, `${sessionId}.json`), 'utf-8'),
+      ),
+    );
   } catch {
     return null;
   }
@@ -823,10 +835,7 @@ export const readAllStatuses = (): Map<string, StatusEntry> => {
       const sessionId = file.replace('.json', '');
       try {
         const content = JSON.parse(fs.readFileSync(path.join(STATUS_DIR, file), 'utf-8'));
-        statuses.set(sessionId, {
-          status: content.status as SessionStatus,
-          timestamp: content.timestamp || 0,
-        });
+        statuses.set(sessionId, entryOf(content));
       } catch {}
     }
   } catch {}
@@ -1039,7 +1048,10 @@ export const settleScannedStatuses = (
   const onDisk = readAllStatuses();
   const timestamp = Math.floor(Date.now() / 1000);
   return new Map(
-    Array.from(scanned, ([id, status]) => [id, onDisk.get(id) ?? { status, timestamp }]),
+    Array.from(scanned, ([id, status]) => [
+      id,
+      onDisk.get(id) ?? { status, timestamp, scanned: true as const },
+    ]),
   );
 };
 

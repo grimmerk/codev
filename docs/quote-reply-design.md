@@ -40,6 +40,7 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 - While text is selected the view does not follow new messages: it would move away under the pointer. It goes on with the next message after that.
 - A reply that is sent meanwhile leaves the selection, the place and the focus alone. A quote added while a reply is on its way stands under it in the box and is the next reply: when the first has arrived, only the new part is left (`textAfterSent`).
 - When the window is opened with its shortcut or icon, text left selected in the side panel is let go. What is typed next is a search, and one that begins with `q` would quote the old selection and end up in a session.
+- When you leave the window and come back to it another way (`⌘-Tab`, a click), text selected in the side panel stays selected, so that it can still be copied. The button goes, and a letter typed then begins a search all the same (`left-behind.ts`). After a press in the conversation `q` and `t` are its keys again. In the full view (`⌘O`) nothing changes: no search is typed there.
 - Not while a menu, a dialog or the palette is open over the conversation.
 
 ## Whose words they are
@@ -115,6 +116,7 @@ It never sends. The reply goes out with `↩` as before, through the one reply p
 | --- | --- |
 | `src/quote-reply/quote-draft.ts` | The form of a quote and of the list; pure |
 | `src/quote-reply/selection.ts` | Selected text as a quote |
+| `src/quote-reply/left-behind.ts` | Text still selected from before the window was left |
 | `src/quote-reply/reply-box.ts` | One undoable edit of the box |
 | `src/quote-reply/QuoteLayer.tsx` | The button and the key |
 | `src/cli/open-questions.ts` | What was asked, one entry per question; pure |

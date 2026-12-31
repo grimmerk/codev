@@ -120,18 +120,37 @@ export const repositoryRootByFiles = (cwd: string): string | null | undefined =>
 
 /** The git dir that all worktrees of that repository share, where its `config` is; null and undefined as above. */
 export const commonDirByFiles = (cwd: string): string | null | undefined => {
+  const dirs = gitDirsByFiles(cwd);
+  return dirs && dirs.common;
+};
+
+/**
+ * That one, and the worktree's `own`, where its `HEAD` is (the same but in a
+ * linked worktree); null and undefined as above. A git dir somewhere else is
+ * looked into only when `mayRead` says so; else it is one for git.
+ */
+export const gitDirsByFiles = (
+  cwd: string,
+  mayRead: (dir: string) => boolean = () => true,
+): { own: string; common: string } | null | undefined => {
   for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
     const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
     const isGitDir = (d: string) => fs.existsSync(path.join(d, 'objects')) && readText(path.join(d, 'HEAD')) !== null;
-    if (entry?.isDirectory()) return isGitDir(dotGit) ? dotGit : undefined;
+    if (entry?.isDirectory())
+      return isGitDir(dotGit) ? { own: dotGit, common: dotGit } : undefined;
     if (entry) {
       // A linked worktree or a submodule: a file that names its git dir.
       const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
       const gitDir = named && path.resolve(dir, named[1]);
+      if (gitDir && !mayRead(gitDir)) return undefined;
       const common = gitDir && readText(path.join(gitDir, 'commondir'));
       const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
-      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? real : undefined;
+      return real &&
+        readText(path.join(gitDir, 'HEAD')) !== null &&
+        isGitDir(real)
+        ? { own: gitDir, common: real }
+        : undefined;
     }
     if (isGitDir(dir)) return undefined;
     if (dir === path.dirname(dir)) return null;

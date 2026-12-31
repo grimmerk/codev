@@ -133,6 +133,10 @@ type DetailRow = {
   sessionId?: string;
 };
 
+/** Beside a resume command, and in the banner after it was copied. */
+const CODEX_UNSURE_NOTE =
+  'git did not say whose repository this is: check which Codex account it uses';
+
 export const detailRows = (identity: SessionIdentity): DetailRow[] => {
   const rows: DetailRow[] = IDENTITY_FIELDS.map(({ key, label }) => ({
     key,
@@ -144,8 +148,10 @@ export const detailRows = (identity: SessionIdentity): DetailRow[] => {
         : key === 'title' && identity.titleKind === 'unknown'
           ? 'captured earlier — may be auto-generated'
           : key === 'transcriptPath' && identity.transcriptOutsideProjectSlug
-          ? "not under this project's own directory"
-          : undefined,
+            ? "not under this project's own directory"
+            : key === 'resumeCommand' && identity.codexUnsure
+              ? CODEX_UNSURE_NOTE
+              : undefined,
   }));
   // Account sits after the id: it is shown and copyable, but is not one of
   // the menu's copy actions.
@@ -641,8 +647,18 @@ export const useSessionIdentityUi = (opts: {
   onToPanel?: () => void;
   /** Selected text of the conversation, for the reply of another session (send-to/). */
   onSendTo?: (text: string, source: SendToSource) => void;
+  /** The target on the row its session has in the list now, or null (switcher/shown-row.ts). */
+  onShownRow?: (target: IdentityTarget) => IdentityTarget | null;
 }) => {
-  const { notify, restoreFocus, extraItems, showSession, onToPanel, onSendTo } = opts;
+  const {
+    notify,
+    restoreFocus,
+    extraItems,
+    showSession,
+    onToPanel,
+    onSendTo,
+    onShownRow,
+  } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -675,13 +691,17 @@ export const useSessionIdentityUi = (opts: {
   });
 
   const fetchIdentity = useCallback(
-    async (target: IdentityTarget): Promise<SessionIdentity | null> => {
+    async (
+      target: IdentityTarget,
+      noCommand?: boolean,
+    ): Promise<SessionIdentity | null> => {
       try {
         const identity = await window.electronAPI.getSessionIdentity(
           target.sessionId,
           target.project,
           target.accountLabel,
           target.fallbackTitle,
+          noCommand,
         );
         if (!identity) notify('Could not read this session’s details');
         return identity;
@@ -693,14 +713,50 @@ export const useSessionIdentityUi = (opts: {
     [notify],
   );
 
+  // Main asks git on the way, which takes its own time: an answer can come
+  // after that of a later question. Only the last one asked for is shown, or
+  // copied, or a menu would turn into another session's under the pointer.
+  const askedRef = useRef({ view: 0, copy: 0 });
+  const fetchLast = useCallback(
+    async (use: 'view' | 'copy', target: IdentityTarget) => {
+      const mine = ++askedRef.current[use];
+      // What is copied by this way is the reference: no command, so no git.
+      const identity = await fetchIdentity(target, use === 'copy');
+      return mine === askedRef.current[use] ? identity : null;
+    },
+    [fetchIdentity],
+  );
+
+  // Whoever has gone on, by a key, a press or to another window, does not
+  // want a menu that comes late: it would lie over what is there by then.
+  useEffect(() => {
+    const goneOn = (e: Event) => {
+      // On the way down `blur` is heard of every element, too.
+      if (e.type === 'blur' && e.target !== window) return;
+      // A key still held from the one that asked, or a modifier alone.
+      const { repeat, key } = e as KeyboardEvent;
+      if (repeat || /^(Meta|Control|Alt|Shift)$/.test(key)) return;
+      askedRef.current.view++;
+    };
+    const events = ['keydown', 'pointerdown', 'blur'];
+    events.forEach((e) => window.addEventListener(e, goneOn, true));
+    return () =>
+      events.forEach((e) => window.removeEventListener(e, goneOn, true));
+  }, []);
+
   const copy = useCallback(
-    (label: string, value: string) => {
+    (label: string, value: string, note?: string) => {
       if (!value) return;
+      askedRef.current.copy++;
       window.electronAPI
         .copyText(value)
         .then((ok) =>
           // A multi-line copy (⌘I marks / ⌘A) shows its lines joined on one line.
-          notify(ok ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value.replace(/\n/g, ' · '), 90)}` : `Could not copy the ${label.toLowerCase()}`),
+          notify(
+            ok
+              ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value.replace(/\n/g, ' · '), 90)}${note ? ` — ${note}` : ''}`
+              : `Could not copy the ${label.toLowerCase()}`,
+          ),
         )
         .catch(() => notify(`Could not copy the ${label.toLowerCase()}`));
     },
@@ -719,10 +775,10 @@ export const useSessionIdentityUi = (opts: {
 
   const openOverlay = useCallback( // HOST B
     async (target: IdentityTarget) => {
-      const identity = await fetchIdentity(target);
+      const identity = await fetchLast('view', target);
       if (identity) setOverlay({ identity, target });
     },
-    [fetchIdentity],
+    [fetchLast],
   );
 
   const closeConversation = useCallback(() => {
@@ -745,12 +801,23 @@ export const useSessionIdentityUi = (opts: {
     });
   }, []);
 
+  // HOST C: under the row that session has in the list now.
+  const showInline = useCallback(
+    (target: IdentityTarget, identity: SessionIdentity) => {
+      const shown = onShownRow ? onShownRow(target) : target;
+      if (shown) setInline({ rowKey: shown.rowKey, identity });
+      // No row to stand under (an animal of the thin row, in a search that leaves it out).
+      else setOverlay({ identity, target });
+    },
+    [],
+  );
+
   const openInline = useCallback( // HOST C
     async (target: IdentityTarget) => {
-      const identity = await fetchIdentity(target);
-      if (identity) setInline({ rowKey: target.rowKey, identity });
+      const identity = await fetchLast('view', target);
+      if (identity) showInline(target, identity);
     },
-    [fetchIdentity],
+    [fetchLast, showInline],
   );
 
   /** Row `onContextMenu`. */
@@ -759,10 +826,10 @@ export const useSessionIdentityUi = (opts: {
       e.preventDefault();
       if (!target) return;
       const { clientX: x, clientY: y } = e;
-      const identity = await fetchIdentity(target);
+      const identity = await fetchLast('view', target);
       if (identity) setMenu({ x, y, target, identity });
     },
-    [fetchIdentity],
+    [fetchLast],
   );
 
   /**
@@ -776,7 +843,7 @@ export const useSessionIdentityUi = (opts: {
         return;
       }
       if (action === 'copyReference') {
-        fetchIdentity(target).then((identity) => {
+        fetchLast('copy', target).then((identity) => {
           if (identity) copy('Reference', identity.reference);
         });
       } else if (action === 'details') {
@@ -785,7 +852,7 @@ export const useSessionIdentityUi = (opts: {
         openConversation(target);
       }
     },
-    [copy, fetchIdentity, notify, openConversation, openOverlay],
+    [copy, fetchLast, notify, openConversation, openOverlay],
   );
 
   /** A menu, overlay or conversation is open (the palette's ⌘K stays out). */
@@ -941,7 +1008,13 @@ export const useSessionIdentityUi = (opts: {
         ...(key === 'reference' ? { key: '⇧⌘C' } : {}),
         disabled: !value,
         run: () => {
-          copy(label, value);
+          copy(
+            label,
+            value,
+            key === 'resumeCommand' && identity.codexUnsure
+              ? CODEX_UNSURE_NOTE
+              : undefined,
+          );
           closeMenu();
         },
       };
@@ -968,8 +1041,8 @@ export const useSessionIdentityUi = (opts: {
         label: 'Show details under the row', // HOST C
         hint: '⌘→',
         run: () => {
-          setInline({ rowKey: target.rowKey, identity });
           closeMenu();
+          showInline(target, identity);
         },
       },
       // ── Future session actions go below this line ──────────────────────

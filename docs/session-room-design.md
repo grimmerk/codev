@@ -39,7 +39,7 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 | --- | --- | --- |
 | Typing, lamp on | runs a turn | 2, else the dot |
 | At your desk, paw up, the question in a bubble | is at a permission prompt or a question, asks something in plain text, or was stopped by an error | the dot, or 3 |
-| A mug and a finished sheet | ended a turn less than 30 minutes ago | 2 |
+| A mug and a finished sheet | ended a turn less than 30 minutes ago | 2, or the dot when a hook wrote it |
 | Asleep | is idle for longer, or it is not known since when | 2, else the dot |
 | In front of the closed hatch; the sign says until when | is stopped by a usage limit that still holds | 3 |
 | Reads a book | not known, or "maybe waits". No claim | |
@@ -55,7 +55,7 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 - A registration read before the dot changed is not used until the next read, so that a prompt raises the paw at once.
 - Without a registration, an item younger than a dot that says `working` counts: a turn that ends at a usage limit fires no hook.
 
-**When a turn ended.** Closing a dialog gives `idle` a new time in the registration. The hook wrote its own at the end of the turn, so the older of the two counts. A resumed session says `idle` from its first seconds; the mug needs an `idle` that began more than a minute after the process. Right after a turn the hook has spoken and the registration was read before that: the mug comes at once.
+**When a turn ended.** Closing a dialog gives `idle` a new time in the registration. The hook wrote its own at the end of the turn, so the older of the two counts. A resumed session says `idle` from its first seconds; the mug needs an `idle` that began more than a minute after the process, or a turn whose end the hook has told since the process started. Right after a turn the hook has spoken, and the registration was read before that or in the same second: then the hook's word alone is enough, whatever that read said, and the mug comes at once. Two kinds of `idle` are not the end of a turn and give no mug: an entry that CodeV wrote itself after a look into the transcript (`scanned`), and what a program in the Term tab says when it starts (after a turn it says `done`).
 
 **What nobody answered for two days** keeps no paw up ("Waiting for you" folds it as well). The animal sleeps, and its card still has the question.
 
@@ -136,6 +136,4 @@ All in `src/session-room/`.
 
 - Nobody walks: an animal is at its new place at once. A walk would need a faster clock.
 - Folding: a room has no "older than two days" as "Waiting for you" has.
-- A turn that ends within a minute after its process was started shows no mug.
-- A turn shorter than three seconds is asleep for a moment before the mug: it lies between two reads of the registrations.
 - While you search, a background session that waits without a process stays dark, also when it matches.

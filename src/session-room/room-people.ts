@@ -28,7 +28,11 @@ export interface PeopleFacts {
   /** The dots, by session id. */
   statuses: Record<string, string>;
   /** The entries they come from: `timestamp` in unix seconds. */
-  entries: Record<string, { status?: string; timestamp?: number } | undefined>;
+  entries: Record<
+    string,
+    | { status?: string; timestamp?: number; scanned?: true; state?: string }
+    | undefined
+  >;
   /** Claude Code's own word (live-names.ts), and when it was read. */
   registered: SessionNames;
   registeredAt: number;
@@ -66,6 +70,9 @@ const poseOfRow = (s: ListViewSession, f: PeopleFacts, now: number): PoseResult 
       dot,
       dotAt: (entry?.timestamp ?? 0) * 1000,
       dotGuessed: dot === 'idle' && entry?.status === 'working',
+      // A program in the Term tab says `idle` when it starts, and `done` after a turn.
+      dotWithoutTurn: entry?.scanned || entry?.state === 'idle',
+      processSince: reg?.startedAt,
       own: reg?.status ? { status: reg.status, at: reg.statusAt ?? 0, startedAt: reg.startedAt, readAt: f.registeredAt } : undefined,
       item: itemFor(f.items, s.sessionId, s.accountLabel),
       lookedAt: f.lookedAt,
