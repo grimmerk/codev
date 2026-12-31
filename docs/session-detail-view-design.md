@@ -99,9 +99,10 @@ whose commands wrote down when they began:
 | The `call-started` line, which the last line reads | 0.1 to 0.2 s before the command began | 1.5 s |
 
 So new tool calls do appear by themselves, but Claude Code writes the call itself up to three
-seconds late. For about half of the calls, Bash among them, it first writes a short
-`call-started` line at once, with the tool, its input and the time. The last line uses it,
-and needs no faster poll. Where there is none, the call itself counts, with its own time.
+seconds late. For about 60% of the calls (535 of 869 in twelve recent transcripts), Bash among them,
+it first writes a short `call-started` line at once, with the tool, its input and the time.
+The last line uses it, and needs no faster poll. Where there is none, the call itself counts,
+with its own time.
 
 **What it costs.** Nothing is asked more often than before, and nothing is read when the file
 has not grown: 0.03 ms per look (median). The first look at a file: 0.64 ms (it was 0.47), at
