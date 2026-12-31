@@ -203,6 +203,8 @@ export const RexTerminal: FC<{
         fontFamily: FONT_FAMILY,
         theme: { background: SURFACE.base, foreground: '#e9e9e9', cursor: '#C0C0C0', selectionBackground: 'rgba(0, 188, 212, 0.3)' },
         disableStdin: true,
+        // Without one, a click on a link that a program printed asks in CodeV's name whether to open its address.
+        linkHandler: { activate: () => undefined },
         cursorBlink: false,
         cursorInactiveStyle: 'outline',
         scrollback: HISTORY_LINES,
