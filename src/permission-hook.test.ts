@@ -31,7 +31,7 @@ import {
   permissionSocketPath,
   removePermissionHookAt,
 } from './permission-hook';
-import { PermissionServer, type PermissionServerDeps, prepareSocketDir } from './permission-server';
+import { PermissionServer, type PermissionServerDeps, pidsThatAsked, prepareSocketDir } from './permission-server';
 
 let tmp: string;
 let script: string;
@@ -113,6 +113,24 @@ const startServer = async (over: number | Pick<PermissionServerDeps, 'pidsOf' | 
   const nextPending = () => new Promise<PendingView[]>((r) => waiters.push(r));
   return { sock, broker, server, views, nextPending };
 };
+
+describe('pidsThatAsked', () => {
+  const regs = [
+    { pid: 1, sessionId: 's', accountDir: '/h/.claude' },
+    { pid: 2, sessionId: 's', accountDir: '/h/.claude-side' },
+    { pid: 3, sessionId: 'other', accountDir: '/h/.claude' },
+  ];
+  const real = (p: string) => p.replace('/h/link', '/h/.claude-side');
+
+  it('only the processes of the account whose transcript the request names', () => {
+    expect(pidsThatAsked(regs, 's', '/h/.claude/projects/p/s.jsonl', real)).toEqual([1]);
+    expect(pidsThatAsked(regs, 's', '/h/.claude-side/projects/p/s.jsonl', real)).toEqual([2]);
+    expect(pidsThatAsked(regs, 's', '/h/link/projects/p/s.jsonl', real)).toEqual([2]);
+    // No account fits: nobody is taken for the one that asked, and so nobody for ended.
+    expect(pidsThatAsked(regs, 's', '/elsewhere/s.jsonl', real)).toEqual([]);
+    expect(pidsThatAsked(regs, 's', '', real)).toEqual([1, 2]);
+  });
+});
 
 describe('the hook against a real socket', () => {
   const QUESTION = {

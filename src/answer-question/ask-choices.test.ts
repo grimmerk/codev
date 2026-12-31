@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type Choice, noChoice, type Question } from '../pill-question';
-import { askDrafts, digitOf, isAnswerKey, isComplete, isSameAsk, nextQuestion, pickByNumber, usedChoices, wasOvertaken } from './ask-choices';
+import { createAskDrafts, digitOf, isAnswerKey, isComplete, isSameAsk, nextQuestion, pickByNumber, usedChoices, wasOvertaken } from './ask-choices';
 
 const q = (over: Partial<Question> = {}): Question => ({
   question: 'Which color?', header: '', multiSelect: false, hasPreviews: false,
@@ -51,11 +51,27 @@ describe('what is sent', () => {
   });
 
   it('keeps choices that were not sent, for the newest questions', () => {
-    for (let i = 0; i < 25; i++) askDrafts.set(`r${i}`, [{ picked: [i], text: '' }]);
+    const askDrafts = createAskDrafts();
+    for (let i = 0; i < 25; i++) askDrafts.set(`r${i}`, 's', [{ picked: [i], text: '' }]);
     expect(askDrafts.get('r0')).toBeUndefined();
     expect(askDrafts.get('r24')).toEqual([{ picked: [24], text: '' }]);
     askDrafts.drop('r24');
     expect(askDrafts.get('r24')).toBeUndefined();
+  });
+
+  it('gives back the words for a question that ended: not those of the open one, of another session, or on their way', () => {
+    const drafts = createAskDrafts();
+    drafts.set('open', 's', [{ picked: [], text: 'still writing' }]);
+    drafts.set('chosen', 's', [{ picked: [1], text: ' ' }]);
+    drafts.set('other', 'x', [{ picked: [], text: 'elsewhere' }]);
+    drafts.set('ended', 's', [{ picked: [0], text: 'first ' }, { picked: [], text: 'second' }]);
+    expect(drafts.left('s', 'open')).toEqual([{ id: 'ended', text: 'first\n\nsecond' }]);
+    drafts.sending('ended', true);
+    expect(drafts.left('s', 'open')).toEqual([]);
+    drafts.sending('ended', false); // refused
+    expect(drafts.left('s', undefined).map((l) => l.id)).toEqual(['open', 'ended']);
+    drafts.drop('ended');
+    expect(drafts.left('s', 'open')).toEqual([]);
   });
 });
 

@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { SessionAsk } from '../session-asks';
 
-/** `over`: the question that was shown is not open any more. */
-export type ShownAsk = Pick<SessionAsk, 'ask' | 'why'> & { over?: { id: string; text: string } };
+/** `known`: main has answered; before that nothing says that no question is open. `over`: the question that was shown is not open any more. */
+export type ShownAsk = Pick<SessionAsk, 'ask' | 'why'> & { known: boolean; over?: { id: string; text: string } };
 
-const NOTHING: ShownAsk = { ask: null, why: '' };
+const NOTHING: ShownAsk = { ask: null, why: '', known: false };
 
 export const useSessionAsk = (
   sessionId: string,
@@ -34,7 +34,7 @@ export const useSessionAsk = (
           if (!here || !got || mine !== asked.current) return;
           const id = shown.current;
           shown.current = got.ask?.id;
-          const next: ShownAsk = { ask: got.ask, why: got.why, ...(got.over && id ? { over: { id, text: got.over } } : {}) };
+          const next: ShownAsk = { ask: got.ask, why: got.why, known: true, ...(got.over && id ? { over: { id, text: got.over } } : {}) };
           setNow((was) => (JSON.stringify(was) === JSON.stringify(next) ? was : next));
         },
         () => undefined, // the next change asks again

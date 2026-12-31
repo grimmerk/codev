@@ -255,20 +255,22 @@ describe('useSessionPanel', () => {
     expect(m.h.current.visible).toBe(true);
   });
 
-  it('hands ↓ to the list from an empty reply box, and leaves a draft alone', async () => {
+  it('hands ↓ to the list from an empty reply box and from the messages, not from a draft or an open question', async () => {
     const m = await mount({ rows: rows('a'), index: 0 });
-    const down = (value: string) => ({
+    const down = (value: string | undefined, mark: string, inside: string[] = []) => ({
       key: 'ArrowDown', metaKey: false, shiftKey: false, ctrlKey: false, altKey: false,
-      target: { value, closest: () => ({}) }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      target: { value, matches: (s: string) => s === mark, closest: (s: string) => (['[data-session-panel]', ...inside].includes(s) ? {} : null) }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
     });
-    const empty = down('');
-    const draft = down('half a reply');
+    const empty = down('', '[data-reply-box]');
+    const draft = down('half a reply', '[data-reply-box]');
+    const messages = down(undefined, '[data-messages]');
+    const ownText = down('', '[data-ask-own]', ['[data-ask-card]', '[data-ask-own]']);
+    const option = down(undefined, '[data-ask-option]', ['[data-ask-card]']);
     await m.h.run(() => {
-      fire('keydown', empty);
-      fire('keydown', draft);
+      for (const e of [empty, draft, messages, ownText, option]) fire('keydown', e);
     });
-    expect(empty.preventDefault).toHaveBeenCalled();
-    expect(draft.preventDefault).not.toHaveBeenCalled();
+    for (const e of [empty, messages]) expect(e.preventDefault).toHaveBeenCalled();
+    for (const e of [draft, ownText, option]) expect(e.preventDefault).not.toHaveBeenCalled();
   });
 
   it('gives way in a narrow window, and comes back', async () => {

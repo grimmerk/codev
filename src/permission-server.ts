@@ -61,6 +61,32 @@ export const isSameFile = (a: string, b: string): boolean => {
 };
 
 /**
+ * The processes that can have asked: those of the account whose transcript the
+ * request names. Another account can run a session with the same id, and its
+ * process says nothing about this one. By the path as the asking process wrote
+ * it, else by the real one; none when no account fits, and then nobody is
+ * taken for ended.
+ */
+export const pidsThatAsked = (
+  registrations: readonly { pid: number; sessionId: string; accountDir: string }[],
+  sessionId: string,
+  transcript: string,
+  realpath: (p: string) => string = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return p;
+    }
+  },
+): number[] => {
+  const mine = registrations.filter((r) => r.sessionId === sessionId);
+  if (!transcript) return mine.map((r) => r.pid);
+  const under = (dir: string, file: string) => file.startsWith(path.join(dir, 'projects') + path.sep);
+  const named = mine.filter((r) => under(r.accountDir, transcript));
+  return (named.length ? named : mine.filter((r) => under(realpath(r.accountDir), realpath(transcript)))).map((r) => r.pid);
+};
+
+/**
  * Make `dir` (0700) and check it is a real directory owned by this user, so
  * no other user can have placed or opened it. Throws when it is not.
  */
@@ -78,8 +104,8 @@ export interface PermissionServerDeps {
   socketPath: string;
   broker: PermissionBroker;
   log?: (msg: string) => void;
-  /** The running processes of a session; none when it cannot be told. */
-  pidsOf?: (sessionId: string) => number[];
+  /** The running processes that can have asked; none when it cannot be told. */
+  pidsOf?: (sessionId: string, transcript: string) => number[];
   isAlive?: (pid: number) => boolean;
 }
 
@@ -215,7 +241,7 @@ export class PermissionServer {
         this.deps.broker.onTranscript(opened.id, '', whole);
         if (!finished) this.transcriptOffsets.set(opened.id, { path: req.transcriptPath, offset });
       }
-      if (!finished) this.askers.set(opened.id, this.deps.pidsOf?.(req.sessionId) ?? []);
+      if (!finished) this.askers.set(opened.id, this.deps.pidsOf?.(req.sessionId, req.transcriptPath) ?? []);
     });
     const gone = () => {
       this.sockets.delete(sock);

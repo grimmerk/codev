@@ -13,6 +13,7 @@ import { isImeKey } from '../reply-sender';
 import type { AnswerResult, OpenAsk } from '../session-asks';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { askDrafts, digitOf, DOUBLE_PRESS_MS, isComplete, nextQuestion, pickByNumber, SETTLE_MS, usedChoices } from './ask-choices';
+import { type Spot, spotAfter } from './keyboard';
 
 /** For the keys of the view around it. */
 export interface AskCardHandle {
@@ -48,15 +49,16 @@ const TimeLeft: FC<{ expiresMs: number }> = ({ expiresMs }) => {
 /** Mount it with the request's id as its key: a choice belongs to one question. */
 export const AskCard: FC<{
   ask: OpenAsk;
+  sessionId: string;
   handleRef: MutableRefObject<AskCardHandle | null>;
   send: (choices: Choice[]) => Promise<AnswerResult>;
   onDone: (result: AnswerResult) => void;
   /** The card is being used. */
   onEngaged: () => void;
-  /** The card goes, and the keyboard was on it. */
-  onFocusLost: () => void;
+  /** The card is about to leave the page: the last moment to see who has the keyboard. */
+  onGoing: () => void;
   onOpenTerminal: () => void;
-}> = ({ ask, handleRef, send, onDone, onEngaged, onFocusLost, onOpenTerminal }) => {
+}> = ({ ask, sessionId, handleRef, send, onDone, onEngaged, onGoing, onOpenTerminal }) => {
   const { questions } = ask;
   const [choices, setChoices] = useState<Choice[]>(() => askDrafts.get(ask.id) ?? questions.map(noChoice));
   const [sending, setSending] = useState(false);
@@ -66,17 +68,25 @@ export const AskCard: FC<{
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
   // Before the card leaves the page: after that the focus is nowhere, and no key reaches the view.
-  useLayoutEffect(() => () => { if (cardRef.current?.contains(document.activeElement)) onFocusLost(); }, []);
+  useLayoutEffect(() => () => onGoing(), []);
   const isSettled = () => Date.now() - shownAt.current > SETTLE_MS;
 
   const change = (next: Choice[]) => {
-    askDrafts.set(ask.id, next);
+    askDrafts.set(ask.id, sessionId, next);
     setChoices(next);
     setProblem('');
   };
   const optionAt = (n: number, i: number) => cardRef.current?.querySelector<HTMLElement>(`[data-ask-option="${n}:${i}"]`);
   /** The option of a question that Tab stops at: the chosen one, else the first. */
-  const stopOf = (n: number): number => choices[n]?.picked[0] ?? 0;
+  const stopOf = (n: number, of = choices): number => of[n]?.picked[0] ?? 0;
+  const goTo = (spot: Spot | null): void => {
+    if (spot) (spot.at === 'own' ? cardRef.current?.querySelector<HTMLElement>(`[data-ask-own="${spot.question}"]`) : optionAt(spot.question, spot.at))?.focus();
+  };
+  const move = (from: Spot, key: Parameters<typeof spotAfter>[3], of = choices): boolean => {
+    const to = spotAfter(questions.map((q) => q.options.length), questions.map((_, n) => stopOf(n, of)), from, key);
+    goTo(to);
+    return to !== null;
+  };
 
   /** The number that took the keyboard to the next question, and when. */
   const movedOn = useRef({ by: -1, at: 0 });
@@ -91,7 +101,7 @@ export const AskCard: FC<{
     const to = questions[n].multiSelect ? n : nextQuestion(questions, next);
     const goOn = to !== n && to > n;
     if (goOn) movedOn.current = { by: i, at: Date.now() };
-    optionAt(goOn ? to : n, goOn ? next[to].picked[0] ?? 0 : i)?.focus();
+    if (!move({ question: n, at: i }, { goTo: goOn ? to : n }, next)) goTo({ question: n, at: i });
   };
   const click = (n: number, i: number) => {
     if (sending || !isSettled()) return;
@@ -106,13 +116,16 @@ export const AskCard: FC<{
     if (!complete) return setProblem(questions.length > 1 ? 'Every question needs an answer.' : 'Choose an option, or write an answer.');
     onItsWay.current = true;
     setSending(true);
+    askDrafts.sending(ask.id, true);
     const result = await send(usedChoices(questions, choices)).catch(
       (): AnswerResult => ({ ok: false, open: true, message: 'No answer from CodeV. Look at the session before you send again.' }),
     );
     onItsWay.current = false;
+    askDrafts.sending(ask.id, false);
     if (alive.current) setSending(false);
     if (result.ok === false && result.open && alive.current) return setProblem(result.message);
-    if (result.ok || !(result as { open?: boolean }).open) askDrafts.drop(ask.id);
+    // Refused for good: what was written stays, to be copied.
+    if (result.ok) askDrafts.drop(ask.id);
     return onDone(result);
   };
 
@@ -125,7 +138,7 @@ export const AskCard: FC<{
       },
       focus: () => {
         const n = nextQuestion(questions, choices);
-        optionAt(n, stopOf(n))?.focus();
+        goTo({ question: n, at: stopOf(n) });
       },
     };
     handleRef.current = mine;
@@ -134,20 +147,15 @@ export const AskCard: FC<{
     };
   });
 
-  /** ↑ ↓ inside one question: its options, then the own text. */
-  const step = (n: number, from: number, by: 1 | -1) => {
-    const to = from + by;
-    if (to < 0) return;
-    if (to >= questions[n].options.length) cardRef.current?.querySelector<HTMLElement>(`[data-ask-own="${n}"]`)?.focus();
-    else optionAt(n, to)?.focus();
-  };
   const onOptionKey = (e: KeyboardEvent, n: number, i: number) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const digit = digitOf(e);
-    if (e.key === 'ArrowDown') step(n, i, 1);
-    else if (e.key === 'ArrowUp') step(n, i, -1);
+    if (e.key === 'ArrowDown') move({ question: n, at: i }, 'down');
+    else if (e.key === 'ArrowUp') move({ question: n, at: i }, 'up');
     else if (digit !== null) void (e.repeat || byNumber(n, digit));
-    else if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) click(n, i);
+    else if (e.key === ' ') void (e.repeat || click(n, i));
+    // Never a choice: after a number it is pressed to go on, and would change the answer or take it back.
+    else if (e.key === 'Enter') setProblem(complete ? '⌘↩ sends the answer.' : 'A number or Space chooses, ⌘↩ sends.');
     else return;
     e.preventDefault();
   };
@@ -221,12 +229,13 @@ export const AskCard: FC<{
               onChange={(e) => change(choices.map((was, m) => (m === n ? typeText(q, was, e.target.value) : was)))}
               onKeyDown={(e) => {
                 if (isImeKey(e.nativeEvent)) return;
-                // Back to the options, and not out of the view with half an answer.
-                if (e.key === 'Escape' || (e.key === 'ArrowUp' && e.currentTarget.selectionEnd === 0)) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  optionAt(n, e.key === 'Escape' ? stopOf(n) : q.options.length - 1)?.focus();
-                }
+                // Back to the options, and not out of the view with half an answer. The arrows only from the text's ends.
+                const { selectionStart, selectionEnd, value } = e.currentTarget;
+                const by = e.key === 'Escape' ? 'escape' : e.key === 'ArrowUp' && selectionEnd === 0 ? 'up' : e.key === 'ArrowDown' && selectionStart === value.length ? 'down' : null;
+                if (!by || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+                e.preventDefault();
+                e.stopPropagation();
+                move({ question: n, at: 'own' }, by);
               }}
               style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: '5px', padding: '4px 8px', resize: 'none', background: SURFACE.field, border: `1px solid ${own ? ACCENT.base : LINE.default}`, borderRadius: RADIUS.control, color: TEXT.primary, fontSize: FONT.md, fontFamily: 'inherit', outline: 'none' }}
             />
@@ -236,7 +245,7 @@ export const AskCard: FC<{
       })}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px' }}>
         <span role="status" style={{ flex: 1, minWidth: 0, fontSize: FONT.sm, color: problem ? STATE.warn.text : HINT_TEXT_COLOR }}>
-          {problem || '1–9 chooses (⌘1–⌘9 from the reply box) · ↑↓ and Tab move · ⌘↩ sends'}
+          {problem || '1–9 or Space chooses (⌘1–⌘9 from the reply box) · ↑↓ and Tab move · ⌘↩ sends'}
         </span>
         <button type="button" onFocus={ring(true)} onBlur={ring(false)} onClick={onOpenTerminal} title="Go to the session; the question stays open there" style={{ ...buttonStyle('quiet'), outline: 'none' }}>
           To its terminal

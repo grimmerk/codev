@@ -68,7 +68,7 @@ import {
   permissionSocketPath,
   removePermissionHook,
 } from './permission-hook';
-import { isSameFile, PermissionServer } from './permission-server';
+import { isSameFile, PermissionServer, pidsThatAsked } from './permission-server';
 import { createSessionAsks } from './session-asks';
 import {
   mutateSessionMarks,
@@ -2919,10 +2919,8 @@ const permissionServer = new PermissionServer({
   socketPath: permissionSocketPath(INSTANCE_NAME),
   broker: permissionBroker,
   log: (m) => console.error(m),
-  pidsOf: (sessionId) =>
-    readSessionRegistrations()
-      .filter((r) => r.sessionId === sessionId && pidAlive(r.pid))
-      .map((r) => r.pid),
+  pidsOf: (sessionId, transcript) =>
+    pidsThatAsked(readSessionRegistrations().filter((r) => pidAlive(r.pid)), sessionId, transcript),
   isAlive: pidAlive,
 });
 

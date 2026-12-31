@@ -56,19 +56,48 @@ export const digitOf = (e: { key: string; code?: string }): number | null => {
  */
 export const isAnswerKey = (isOpen: boolean, wentAt: number, now: number): boolean => isOpen || now - wentAt < 1000;
 
-/** What was chosen and not sent, by request: the view can be closed and opened again. */
-export const askDrafts = (() => {
-  const drafts = new Map<string, Choice[]>();
+interface Draft {
+  sessionId: string;
+  choices: Choice[];
+  /** The answer is on its way. */
+  isSending?: true;
+}
+
+/** Words that were written for a question which is not open any more. */
+export interface LeftWords {
+  id: string;
+  text: string;
+}
+
+/**
+ * What was chosen or written and not sent, by request: the view can be closed
+ * and opened again, and a question can end in the middle of a sentence.
+ */
+export const createAskDrafts = (keep = 20) => {
+  const drafts = new Map<string, Draft>();
   return {
-    get: (id: string): Choice[] | undefined => drafts.get(id),
-    set: (id: string, choices: Choice[]): void => {
+    get: (id: string): Choice[] | undefined => drafts.get(id)?.choices,
+    set: (id: string, sessionId: string, choices: Choice[]): void => {
       drafts.delete(id);
-      drafts.set(id, choices);
-      if (drafts.size > 20) drafts.delete(drafts.keys().next().value as string);
+      drafts.set(id, { sessionId, choices });
+      if (drafts.size > keep) drafts.delete(drafts.keys().next().value as string);
+    },
+    sending: (id: string, on: boolean): void => {
+      const draft = drafts.get(id);
+      if (!draft) return;
+      if (on) draft.isSending = true;
+      else delete draft.isSending;
     },
     drop: (id: string): void => void drafts.delete(id),
+    /** The own words for questions of this session other than the open one. What was only chosen is not worth keeping. */
+    left: (sessionId: string, openId: string | undefined): LeftWords[] =>
+      [...drafts]
+        .filter(([id, d]) => d.sessionId === sessionId && id !== openId && !d.isSending)
+        .map(([id, d]) => ({ id, text: d.choices.map((c) => c.text.trim()).filter(Boolean).join('\n\n') }))
+        .filter((l) => l.text),
   };
-})();
+};
+export const askDrafts = createAskDrafts();
 
 /** "Red · Apple, Pear": the answers in one line. */
 export const answersLine = (answers: Record<string, string>): string =>
