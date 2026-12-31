@@ -11,7 +11,7 @@ import { LOOK_AGAIN_MS, LOOK_SOON_MS, MemoryApi, MemoryState, useMemory, UsersAn
 const GB = 1024 * 1024;
 const at = (share: number, level = 2): MemoryNow => ({ swapUsedMb: 32 * 1024 * share, level, physicalMb: 32 * 1024 });
 const record = (over: Partial<PausedLook> = {}): PausedLook => ({
-  sessionId: 'id-1', sessionNow: 'id-1', stopping: 0, sessionPid: 100, sessionStart: 's', pausedAt: 0,
+  sessionId: 'id-1', sessionNow: 'id-1', stopping: 0, queueWaits: null, sessionPid: 100, sessionStart: 's', pausedAt: 0,
   processes: [5, 6].map((pid) => ({ pid, start: '', name: 'vitest', at: 0 })), ...over,
 });
 const user: MemoryUser = { kind: 'session', sessionId: 'id-1', pid: 100, rssKb: 19 * GB, processes: 63, programs: [], pausable: { programs: 40, rssKb: 18 * GB } };
@@ -184,6 +184,13 @@ describe('the lines', () => {
     expect(none({ paused: [record()] })).toBe(false);
     expect(none(one({ pausable: { programs: 0, rssKb: 0 } }))).toBe(false);
     expect(none(one({ kind: 'app', name: 'A Browser', sessionId: undefined, pid: undefined, pausable: undefined }))).toBe(false);
+  });
+
+  it('what runs in a shared service: where, and that it cannot be paused, in the line and in its tooltip', () => {
+    const inTmux: MemoryUser = { kind: 'app', name: 'vitest', within: 'tmux', rssKb: 19 * GB, processes: 41, programs: [] };
+    const node = TightLine({ state: state({ users: { ok: true, memoryIs: 'footprint', incomplete: false, users: [inTmux] } }), titleOf, onShow: vi.fn() });
+    expect(textOf(node)).toContain('In tmux: vitestuses 19 GB· cannot be paused from here');
+    expect(elementsOf(node as never).map((e) => e.props['data-tip']).join('\n')).toContain('A session can have started it, or you: in tmux nothing tells them apart');
   });
 
   it('what is paused is there with its time, and one click continues it', () => {

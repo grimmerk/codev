@@ -26,7 +26,7 @@ const UID = 501;
 
 type Row = [pid: number, ppid: number, comm: string, mb?: number, cpu?: number];
 /** Two listings one second apart, so 1000 ms of CPU are one core. */
-const factsOf = (rows: Row[], sessions: Record<number, string>, named: Record<number, string> = {}, oneShots: number[] = []) => {
+const factsOf = (rows: Row[], sessions: Record<number, string>, named: Record<number, string> = {}, oneShots: number[] = [], services: number[] = []) => {
   const table = (part: number) =>
     new Map<number, LoadProcess>(
       rows.map(([pid, ppid, comm, mb = 1, cpu = 0]) => [pid, { pid, ppid, comm, rssKb: mb * 1024, cpuMs: part * cpu * 10, start: START }]),
@@ -37,8 +37,9 @@ const factsOf = (rows: Row[], sessions: Record<number, string>, named: Record<nu
   return {
     before: { at: 0, table: table(0) },
     now,
-    owners: ownersOf(now.table, roots, (pid) => named[pid] ?? null, shots),
+    owners: ownersOf(now.table, roots, (pid) => named[pid] ?? null, shots, (pid) => (services.includes(pid) ? 'a service' : null)),
     registered: new Set([...roots, ...shots].map((r) => r.pid)),
+    services: new Map(services.map((pid) => [pid, START])),
     scriptOf: (): string | null => null,
   };
 };
@@ -47,8 +48,8 @@ const pids = (plan: { processes: { pid: number }[] }) => plan.processes.map((p) 
 const listed = (rows: [pid: number, ppid: number, comm: string, over?: Partial<PauseProcess>][]): PauseTable =>
   new Map(rows.map(([pid, ppid, comm, over]) => [pid, { pid, ppid, comm, uid: UID, state: 'S', start: START, ...over }]));
 const planned = (...list: number[]) => new Map(list.map((pid) => [pid, START]));
-const stops = (table: PauseTable, plan: Map<number, string>, registered: number[] = [100]) =>
-  toStop(table, plan, new Set(registered), SELF, UID).map((p) => p.pid);
+const stops = (table: PauseTable, plan: Map<number, string>, registered: number[] = [100], services = new Map<number, string>()) =>
+  toStop(table, plan, new Set(registered), SELF, UID, services).map((p) => p.pid);
 
 describe('parseFootprints', () => {
   it('reads pid and size in every unit, with top’s marks', () => {
@@ -103,6 +104,20 @@ describe('planPause', () => {
     expect(pids(planPause(factsOf(rows, { 100: S1 }, named), 100, SELF))).toEqual([401, 402, 403, 404]);
   });
 
+  it('a service that others connect to goes on with all it runs, wherever it stands and whoever it names', () => {
+    // Started by the session: first still below it, then on its own with the session in its environment.
+    for (const parent of [110, 1]) {
+      const rows: Row[] = [[100, 50, 'claude'], [110, 100, '/bin/zsh', 400], [300, parent, '/opt/bin/codex', 60], [310, 300, 'node', 900], [320, 310, 'vitest', 900]];
+      const facts = factsOf(rows, { 100: S1 }, { 300: S1, 310: S1, 320: S1 }, [], [300]);
+      expect(pids(planPause(facts, 100, SELF)), `parent ${parent}`).toEqual([110]);
+    }
+  });
+
+  it('a session inside such a service can be paused as anywhere else', () => {
+    const rows: Row[] = [[300, 1, 'tmux'], [310, 300, 'zsh'], [100, 310, 'claude'], [120, 100, 'vitest', 900], [330, 300, 'node', 900]];
+    expect(pids(planPause(factsOf(rows, { 100: S1 }, { 300: S1, 330: S1 }), 100, SELF))).toEqual([120]);
+  });
+
   it('not the program that asks, nor what it runs in', () => {
     const facts = factsOf([[100, 50, 'claude'], [110, 100, '/bin/zsh', 400], [120, 110, 'tsc', 500], [SELF, 110, 'node', 400], [9001, SELF, 'ps', 400]], { 100: S1 });
     expect(pids(planPause(facts, 100, SELF))).toEqual([120]);
@@ -112,12 +127,12 @@ describe('planPause', () => {
 describe('neverStopped', () => {
   it('a session that runs in CodeV’s own Term tab: its programs can be paused, CodeV’s children not', () => {
     const table = listed([[SELF, 1, 'CodeV'], [9100, SELF, 'CodeV Helper'], [110, SELF, '/bin/zsh'], [100, 110, 'claude'], [120, 100, 'vitest']]);
-    expect([...neverStopped(table, new Set([100]), SELF)].sort((a, b) => a - b)).toEqual([100, 110, SELF, 9100]);
+    expect([...neverStopped(table, new Set([100]), SELF, new Map())].sort((a, b) => a - b)).toEqual([100, 110, SELF, 9100]);
   });
 
-  it('a terminal multiplexer goes on, what runs in it does not have to', () => {
-    const table = listed([[300, 1, 'tmux'], [310, 300, 'zsh'], [320, 310, 'vitest']]);
-    expect([...neverStopped(table, new Set(), SELF)]).toEqual([300]);
+  it('a terminal multiplexer goes on with its windows: they can be the person’s own', () => {
+    const table = listed([[300, 1, 'tmux'], [310, 300, 'zsh'], [320, 310, 'vitest'], [330, 1, 'vitest']]);
+    expect([...neverStopped(table, new Set(), SELF, new Map())]).toEqual([300, 310, 320]);
   });
 });
 
@@ -142,6 +157,12 @@ describe('toStop', () => {
     for (const comm of ['claude', 'claude bg-pty-host', '/Users/dev/.local/bin/claude', '/Users/dev/.local/share/claude/versions/2.1.347']) {
       expect(stops(listed([[110, 100, 'zsh'], [120, 110, 'vitest'], [200, 110, comm], [210, 200, 'node']]), planned(110, 120)), comm).toEqual([120]);
     }
+  });
+
+  it('a service below a planned one goes on, with what it runs; the same number as another process does not', () => {
+    const table = listed([[110, 100, 'zsh'], [300, 110, '/opt/bin/codex'], [310, 300, 'node'], [320, 110, 'tsc']]);
+    expect(stops(table, planned(110, 320), [100], new Map([[300, START]]))).toEqual([110, 320]);
+    expect(stops(table, planned(110, 320), [100], new Map([[300, 'Tue Nov 3 09:00:00 2026']]))).toEqual([110, 300, 320, 310]);
   });
 
   it('a session that began below them after the plan: it, its programs and what it runs in go on', () => {
@@ -200,6 +221,13 @@ describe('what is remembered', () => {
     expect(one).toMatchObject({ sessionId: S2, pausedAt: 0 });
     expect(one.processes.map((p) => p.pid)).toEqual([110, 120, 130]);
     expect(withPaused([record()], { ...add, sessionStart: 'later' })).toHaveLength(2);
+  });
+
+  it('reads a file with and without what a program ran in', () => {
+    const file = (above?: unknown) => ({ version: 1, paused: [{ sessionId: S1, sessionPid: 100, sessionStart: START, pausedAt: 5, processes: [{ pid: 110, start: START, name: 'vitest', at: 5, above }] }] });
+    expect(parsePaused(file([100, 50]))?.[0].processes[0].above).toEqual([100, 50]);
+    expect(parsePaused(file())).toHaveLength(1);
+    expect(parsePaused(file('100'))).toBeNull();
   });
 
   it('refuses a file it does not understand whole', () => {

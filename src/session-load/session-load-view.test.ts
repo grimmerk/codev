@@ -4,7 +4,7 @@ import type { LoadReport, SessionTreeLoad } from '../cli/session-load';
 import { elementsOf, textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
 import { LoadHeader } from './LoadHeader';
-import { LoadAnswer, mainProgram, nextReadIn, orderRows, READ_EVERY_MS, rowTip, worthTelling } from './load-view';
+import { LoadAnswer, mainProgram, nextReadIn, orderRows, READ_EVERY_MS, restTip, rowTip, worthTelling } from './load-view';
 import { RowLoad } from './RowLoad';
 import { LOAD_ORDER_KEY, SessionLoadState, useSessionLoad } from './use-session-load';
 
@@ -60,6 +60,19 @@ describe('words and order', () => {
     const rows = [{ id: 'a', pid: 1 }, { id: 'none' }, { id: 'b', pid: 2 }, { id: 'new', pid: 9 }] as { id: string; pid?: number }[];
     expect(orderRows(rows, [2, 1], (r) => r.pid).map((r) => r.id)).toEqual(['b', 'a', 'none', 'new']);
     expect(orderRows(rows, null, (r) => r.pid)).toBe(rows);
+  });
+
+  it('the tooltip of the rest does not say that no session started what runs in a shared service', () => {
+    const vitest = { name: 'vitest', processes: 41, cpu: 300, rssKb: 900 * MB };
+    const tip = (programs: object[]) => restTip(report({ rest: { cpu: 300, rssKb: 900 * MB, processes: 41, programs: programs as never } }));
+    expect(tip([{ ...vitest, within: 'tmux' }])).toBe(
+      [
+        'Processes of no session, as far as can be told',
+        'A session can have started what runs in tmux: nothing tells it from what others run there, so it cannot be paused from here',
+        'vitest ×41 in tmux: 300%, 900 MB',
+      ].join('\n'),
+    );
+    expect(tip([vitest])).toBe('Processes of no session, as far as can be told\nvitest ×41: 300%, 900 MB');
   });
 
   it('small helpers of closed sessions are not worth a line', () => {

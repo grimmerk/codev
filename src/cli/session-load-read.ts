@@ -29,6 +29,7 @@ import {
   SessionRoot,
   weightyPids,
 } from './session-load';
+import { mayBeService, serviceByCommand, serviceByName } from './shared-services';
 
 /** A Mac under load answers late: 15 s, as for the live view's listing. */
 const PS_TIMEOUT_MS = 15_000;
@@ -94,6 +95,12 @@ export interface LoadFacts {
   owners: Map<number, Owner>;
   /** Those with a Claude Code registration of their own, one-shot runs too. */
   registered: Set<number>;
+  /**
+   * Shared services (shared-services.ts) and when they began. In a reading with
+   * footprints also those that can be one and did not say: not to know is no
+   * reason to stop it.
+   */
+  services: Map<number, string>;
   scriptOf: (pid: number) => string | null | undefined;
 }
 
@@ -110,6 +117,8 @@ export const createLoadReader = (deps: LoadDeps) => {
   let last: LoadSample | null = null;
   const named = new Map<string, string | null>();
   const scripts = new Map<string, string | null>();
+  /** Of those that can be a shared service: which one it is, null for none. */
+  const serves = new Map<string, string | null>();
 
   let busyMs = 0;
   const timed = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -148,7 +157,7 @@ export const createLoadReader = (deps: LoadDeps) => {
 
   const forget = (table: LoadTable) => {
     const alive = new Set([...table.values()].map(programKey));
-    for (const m of [named, scripts]) for (const k of m.keys()) if (!alive.has(k)) m.delete(k);
+    for (const m of [named, scripts, serves]) for (const k of m.keys()) if (!alive.has(k)) m.delete(k);
   };
 
   /** The same listing with footprints; null when `top` did not answer. */
@@ -190,15 +199,18 @@ export const createLoadReader = (deps: LoadDeps) => {
     const weighty = weightyPids(before, now);
     const toName = pidsToAsk(now.table, roots).filter((pid) => weighty.has(pid) && !named.has(keyOf(pid)));
     const toRead = pidsToName(before, now).filter((pid) => !scripts.has(keyOf(pid)));
+    // For a pause the light ones too: one can be part of something heavy.
+    const toTell = [...now.table.values()].filter((p) => mayBeService(p) && (footprint || weighty.has(p.pid)) && !serves.has(programKey(p)));
     const [environments, commands] = await timed(() =>
       Promise.all([
         ask(['eww', '-o', 'pid=,command='], toName),
-        ask(['-ww', '-o', 'pid=,command='], [...new Set([...toName, ...toRead])]),
+        ask(['-ww', '-o', 'pid=,command='], [...new Set([...toName, ...toRead, ...toTell.map((p) => p.pid)])]),
       ]),
     );
     if (commands) for (const pid of toRead) if (commands.has(pid)) scripts.set(keyOf(pid), scriptName(commands.get(pid) as string));
+    for (const p of toTell) if (commands?.has(p.pid)) serves.set(programKey(p), serviceByCommand(p, commands.get(p.pid) as string));
     // One that has ended meanwhile answers nothing, and leaves nothing open.
-    let incomplete = toName.length > 0 && (!environments || !commands);
+    let incomplete = (toName.length > 0 && !environments) || (toName.length + toTell.length > 0 && !commands);
     for (const pid of toName) {
       const command = commands?.get(pid);
       const withEnvironment = environments?.get(pid);
@@ -209,12 +221,24 @@ export const createLoadReader = (deps: LoadDeps) => {
     }
     const sessionOfPid = (pid: number) => named.get(keyOf(pid)) ?? null;
     const scriptOf = (pid: number) => scripts.get(keyOf(pid));
+    const serviceOf = (pid: number) => serves.get(keyOf(pid)) ?? null;
+    const registered = new Set([...roots, ...oneShots].map((r) => r.pid));
+    const services = [...now.table.values()].filter(
+      (p) => !registered.has(p.pid) && (serviceByName(p) || serviceOf(p.pid) || (footprint && mayBeService(p) && !serves.has(programKey(p)))),
+    );
     return {
-      ...composeLoad(before, now, roots, { sessionOfPid, oneShots, scriptOf, incomplete }, footprint ? 'memory' : 'cpu'),
+      ...composeLoad(before, now, roots, { sessionOfPid, oneShots, serviceOf, scriptOf, incomplete }, footprint ? 'memory' : 'cpu'),
       registrations,
       busyMs,
       memoryIs: measured ? 'footprint' : 'resident',
-      facts: { before, now, owners: ownersOf(now.table, roots, sessionOfPid, oneShots), registered: new Set([...roots, ...oneShots].map((r) => r.pid)), scriptOf },
+      facts: {
+        before,
+        now,
+        owners: ownersOf(now.table, roots, sessionOfPid, oneShots, serviceOf),
+        registered,
+        services: new Map(services.map((p) => [p.pid, p.start])),
+        scriptOf,
+      },
     };
   };
 };

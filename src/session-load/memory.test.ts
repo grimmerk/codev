@@ -114,6 +114,16 @@ describe('texts', () => {
     expect(warningText(1, at(0.41), memoryUsers({ sessions: [], leftBehind: [], rest }), titleOf, 'footprint').body).toMatch(/^Not a session: Some Browser uses 6 GB/);
   });
 
+  it('of what runs in a shared service it says where, and that it cannot be paused; not that it is no session’s', () => {
+    const programs = [{ name: 'vitest', within: 'tmux', processes: 41, cpu: 0, rssKb: 19 * GB }];
+    const users = memoryUsers({ sessions: [small], leftBehind: [], rest: { ...tree(20), programs } });
+    for (const incomplete of [false, true]) {
+      const { body } = warningText(1, at(0.41), users, titleOf, 'footprint', incomplete);
+      expect(body).toMatch(/^In tmux: vitest uses 19 GB in 41 programs, and cannot be paused from here\. /);
+      expect(body).not.toContain('Not a session');
+    }
+  });
+
   it('does not call an app "not a session" when that could not be found out', () => {
     const users = memoryUsers({ sessions: [], leftBehind: [], rest });
     const { body } = warningText(1, at(0.41), users, titleOf, 'footprint', true);
@@ -123,10 +133,21 @@ describe('texts', () => {
 
   it('what is paused, and what will stop only later', () => {
     const processes = [5, 6, 7].map((pid) => ({ pid, start: '', name: 'tsc', at: 0 }));
-    const look = (stopping: number): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping });
+    const look = (stopping: number): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping, queueWaits: null });
     expect(pausedLine(look(0), titleOf)).toEqual({ since: 'Paused for', what: '3 programs of “api tests”' });
     expect(pausedLine(look(1), titleOf).what).toBe('2 programs of “api tests”; 1 program will stop as soon as the system lets it');
     expect(pausedLine(look(3), titleOf)).toEqual({ since: null, what: '“api tests”: 3 programs will stop as soon as the system lets them' });
+  });
+
+  it('what is paused while it has the turn in the queue says who waits for it', () => {
+    const processes = [{ pid: 5, start: '', name: 'tsc', at: 0 }];
+    const look = (queueWaits: number | null): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping: 0, queueWaits });
+    expect([null, 0, 1, 3].map((n) => pausedLine(look(n), titleOf).what)).toEqual([
+      '1 program of “api tests”',
+      '1 program of “api tests”; it keeps its turn in codev queue, where every other job has to wait meanwhile',
+      '1 program of “api tests”; it keeps its turn in codev queue, where 1 job waits meanwhile',
+      '1 program of “api tests”; it keeps its turn in codev queue, where 3 jobs wait meanwhile',
+    ]);
   });
 
   it('a reminder says what is paused and since when', () => {

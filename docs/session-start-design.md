@@ -29,7 +29,7 @@ What Claude Code already does is used, not rebuilt: `--bg`, `--name`, its `.work
 4. `git worktree add --no-track`: a plain `git push` must not aim at the default branch. It is made with a lock whose reason only this call knows, taken off at once. When git fails half way (a hook), that lock is the proof that the folder may be taken back: another call or a person can have made one with the same name since step 1.
 5. Copy what `.worktreeinclude` names, by Claude Code's rule: patterns as in `.gitignore`, and only files that git ignores. A `.env` that nobody named is not copied but mentioned.
 6. The dependencies (§ 4).
-7. `claude --bg` in the worktree.
+7. `claude --bg` in the worktree. Neither it nor the install gets `ELECTRON_RUN_AS_NODE`, which only makes the app's binary run this command (`src/cli/child-env.ts`): an Electron app started in the session would run as plain Node.
 8. Wait until the session has registered itself (`sessions/<pid>.json`). `claude --bg` reports success for a session that never comes up: measured in a home without a login, it printed `backgrounded`, ended with 0, and `claude agents` said `working` for as long as it was watched.
 
 When a step up to 7 fails, the worktree, its branch and the name are given back: no session has worked there. After step 7 nothing is taken back any more, and neither is it when `claude --bg` did not answer within two minutes: it may have started the session all the same.
@@ -82,7 +82,7 @@ It first says what is left, as kinds with a text:
 
 Files marked `--skip-worktree` or `--assume-unchanged` count as uncommitted: git itself no longer says when they were changed.
 
-With nothing left: `claude stop`, a look whether any program still runs in the folder (`lsof`; a command that a session began in the background outlives it), a second look at the files (the session could write until then), `git worktree remove` without `--force`, and `claude rm` for the sessions that worked in it. `claude rm` deletes a session's own worktree by looser rules, so it never runs for a session that is, or was, anywhere else. Otherwise nothing is touched and the answer has a **token**. It stands for exactly the state that was described, sizes and times of the files included. `--yes <token>` goes on, and refuses when anything has changed since. A plain `--force` would be a yes to something nobody has looked at.
+With nothing left: `claude stop`, a look whether any program still runs in the folder or was started from a file in it (`lsof`; a command that a session began in the background outlives it, and an app that was opened from a build folder has `/` as its own folder), a second look at the files (the session could write until then), `git worktree remove` without `--force`, and `claude rm` for the sessions that worked in it. `claude rm` deletes a session's own worktree by looser rules, so it never runs for a session that is, or was, anywhere else. Otherwise nothing is touched and the answer has a **token**. It stands for exactly the state that was described, sizes and times of the files included. `--yes <token>` goes on, and refuses when anything has changed since. A plain `--force` would be a yes to something nobody has looked at.
 
 - An untracked `node_modules` that is only a link to another folder is no work: the link is taken away first, since git would refuse because of it.
 - **Branches are never deleted.** A commit on a branch is not lost with its worktree, and deciding whether a branch is done is another question.
@@ -106,7 +106,8 @@ With nothing left: `claude stop`, a look whether any program still runs in the f
 ## 8. Limits
 
 - The dependencies are those of Node projects. For other languages the session starts without; their caches are shared between checkouts anyway.
-- Without `lsof` a program that still runs in the worktree is not seen; a warning says so.
+- Without `lsof` a program that still runs in the worktree is not seen; a warning says so. When `lsof` is there and does not finish in 30 s, nothing is removed: half its list would read as "nothing runs".
+- A program that only has a file of the worktree open (an editor, a `tail -f`) is not seen.
 - A repository inside `node_modules`, or deep in a build folder, is not looked for.
 - Between the second look and the removal lies a moment: a file git ignores that is written in it goes too.
 - Submodules are not filled, and a worktree with anything in one is not removed.

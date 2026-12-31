@@ -4,13 +4,13 @@
  */
 import { useEffect, useRef, useState } from 'react';
 
-import { INCOMPLETE, PausedLook, PausedRecord, programs, stoppingText } from '../cli/session-pause';
+import { INCOMPLETE, PausedLook, PausedRecord, programs, queueWaitsText, stoppingText } from '../cli/session-pause';
 import { isTight, MemoryNow, MemoryUser } from './memory';
 
 export type UsersAnswer = { ok: true; users: MemoryUser[]; memoryIs: 'footprint' | 'resident'; incomplete: boolean } | { ok: false; message: string };
 /** `unseen`: the window is hidden, so nothing was asked. */
 export type PausedAnswer = { ok: true; paused: PausedLook[] } | { ok: false; message: string; unseen?: true };
-export type ActionAnswer = { ok: true; programs: number; names: string; stopping?: number; incomplete?: boolean } | { ok: false; message: string };
+export type ActionAnswer = { ok: true; programs: number; names: string; stopping?: number; queueWaits?: number | null; incomplete?: boolean } | { ok: false; message: string };
 
 export interface MemoryApi {
   users: () => Promise<UsersAnswer>;
@@ -129,7 +129,7 @@ export const useMemory = (
             ...(a.stopping ? [`${a.programs ? '' : `${title}: `}${stoppingText(a.stopping)}`] : []),
           ];
           if (!parts.length) return `Nothing of ${title} is worth pausing: no part of it uses 300 MB or a whole core`;
-          return [...parts, ...(a.incomplete ? [`perhaps not all of them, since ${INCOMPLETE}`] : [])].join('; ');
+          return [...parts, ...(typeof a.queueWaits === 'number' ? [queueWaitsText(a.queueWaits)] : []), ...(a.incomplete ? [`perhaps not all of them, since ${INCOMPLETE}`] : [])].join('; ');
         },
         'Not paused',
       ),

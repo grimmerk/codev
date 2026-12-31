@@ -19,6 +19,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { findAsk } from './asks-user';
+import { childEnv } from './child-env';
 import { IdentityAccount } from './session-identity';
 import { EarlierText, TurnEnd } from './turn-end';
 
@@ -369,7 +370,7 @@ export const readBackgroundAgents = async (
   const result: AgentsResult = { agents: [], failed: [] };
   const ask = (account: IdentityAccount): Promise<void> =>
     new Promise((resolve) => {
-      const env: NodeJS.ProcessEnv = { ...process.env };
+      const env = childEnv();
       delete env.CLAUDE_CONFIG_DIR;
       if (account.configDirEnv) env.CLAUDE_CONFIG_DIR = account.configDirEnv;
       env.PATH = [

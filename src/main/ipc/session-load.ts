@@ -121,9 +121,9 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
       const session = reading.sessions.find((s) => s.pid === pid && s.sessionId === sessionId);
       const start = session && reading.facts.now.table.get(session.pid)?.start;
       if (!session || !start) return { ok: false, message: 'that session does not run now' };
-      const { stopped, stopping, plan } = await pauser.pause(reading.facts, { pid: session.pid, start, sessionId: session.sessionId });
+      const { stopped, stopping, queueWaits, plan } = await pauser.pause(reading.facts, { pid: session.pid, start, sessionId: session.sessionId });
       if (!plan.processes.length && reading.incomplete) return { ok: false, message: `${INCOMPLETE}. Try again in a moment` };
-      return { ok: true, programs: stopped.length, names: countNames(stopped.map((p) => p.name)), stopping: stopping.length, incomplete: reading.incomplete };
+      return { ok: true, programs: stopped.length, names: countNames(stopped.map((p) => p.name)), stopping: stopping.length, queueWaits, incomplete: reading.incomplete };
     } catch (e) {
       return { ok: false, message: messageOf(e) };
     }

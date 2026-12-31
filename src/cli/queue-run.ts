@@ -12,6 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { isatty } from 'tty';
 
+import { childEnv } from './child-env';
 import { isLocked, unlock } from './kernel-lock';
 import {
   bellFile,
@@ -33,8 +34,11 @@ import {
   ring,
   slotsInUse,
   takePlace,
+  Ticket,
 } from './queue';
+import { continueWith, PauseOfJob, pauseOf, readPaused } from './queue-paused';
 import { nextReadingIn, readMac, ROOM } from './queue-room';
+import type { PausedRecord } from './session-pause';
 import { formatDuration } from './turn-lines';
 
 /** Set for the command: the job it runs in. A `codev queue run` inside it goes on at once, or it would wait for itself. */
@@ -91,19 +95,33 @@ const say = (o: RunOptions, line: string): void => {
 const who = (t: { name: string; program: string }): string =>
   `${t.name} (${t.program})`;
 
+const pausedText = (t: Ticket, p: PauseOfJob, now: number): string => {
+  const since = formatDuration(now - p.since);
+  return p.part
+    ? `programs that ${who(t)} started have been paused for ${since}, and it keeps its turn (to continue them: ${continueWith(p)})`
+    : `${who(t)} has been paused for ${since} and keeps its turn (to continue it: ${continueWith(p)})`;
+};
+
 /** The first line a waiter prints: who runs, and how many go first. Pure. */
 export const waitingLine = (
   s: QueueState,
   { before, hold, noRoom }: Omit<Outlook, 'free'>,
   now: number,
+  paused: readonly PausedRecord[] = [],
 ): string => {
   const why: string[] = [];
   if (hold)
     why.push(
       `${hold.name} asked for a pause, at most ${formatDuration(hold.until - now)} more${hold.reason ? `: ${hold.reason}` : ''}`,
     );
-  for (const r of s.running)
-    why.push(`${who(r)} has run for ${formatDuration(now - r.runsSince)}`);
+  for (const r of s.running) {
+    const p = pauseOf(r, paused);
+    why.push(
+      p
+        ? pausedText(r, p, now)
+        : `${who(r)} has run for ${formatDuration(now - r.runsSince)}`,
+    );
+  }
   if (s.unknown)
     why.push(`${s.unknown} more ${s.unknown === 1 ? 'runs' : 'run'}`);
   const ahead = before.length;
@@ -210,6 +228,8 @@ const waitForTurn = async (
   let tries = 0;
   let told = false;
   let toldNoFile = false;
+  /** Pauses that were said, of the jobs that run. */
+  const toldPauses = new Set<string>();
   let failingSince: number | undefined;
   let readAgainAt = 0;
   const leftToWait = () =>
@@ -253,6 +273,16 @@ const waitForTurn = async (
     return { now, state, seen, readIn };
   };
 
+  /** Those that began after the first line: each is said once. */
+  const newPauses = ({ running }: QueueState, paused: PausedRecord[]) =>
+    running.flatMap((r) => {
+      const p = pauseOf(r, paused);
+      const key = `${r.id} ${p?.since}`;
+      if (!p || toldPauses.has(key)) return [];
+      toldPauses.add(key);
+      return [pausedText(r, p, Date.now())];
+    });
+
   /** One look, and the sleep after it. True: the place is ours. */
   const look = async (): Promise<boolean> => {
     getInLine();
@@ -289,7 +319,9 @@ const waitForTurn = async (
     if (leftToWait() <= 0) return false;
     if (!told && (!free || ahead > 0)) {
       told = true;
-      say(o, waitingLine(state, seen, now));
+      const paused = readPaused();
+      say(o, waitingLine(state, seen, now, paused));
+      newPauses(state, paused);
     }
     if (free) {
       // Ours, but somebody was looking at the same moment: again, further and further apart.
@@ -311,7 +343,8 @@ const waitForTurn = async (
       mono() < again &&
       still.length &&
       still.every((there) => there())
-    )
+    ) {
+      newPauses(state, readPaused()).forEach((text) => say(o, text));
       woken = await nap(
         Math.max(
           1,
@@ -322,6 +355,7 @@ const waitForTurn = async (
           ),
         ),
       );
+    }
     return false;
   };
 
@@ -419,10 +453,8 @@ const onPath = (program: string): boolean =>
     }
   });
 
-/** The environment for the command: ours, without what only the app's binary needed to run this file. */
 const commandEnv = (inside: string | undefined): NodeJS.ProcessEnv => {
-  const env = { ...process.env };
-  if (process.versions.electron) delete env.ELECTRON_RUN_AS_NODE;
+  const env = childEnv();
   if (inside) env[INSIDE_ENV] = inside;
   return env;
 };

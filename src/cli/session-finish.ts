@@ -585,19 +585,28 @@ const ABOUT_SESSIONS = new Set<Reason['kind']>([
 const CARRIERS = /^(node|env|npx|yarn|time|login|tmux.*|screen)$/;
 const SHELLS = /^-?(ba|z|da|fi|k|tc|c)?sh$/;
 
+/** A path as lsof writes it: without a UTF-8 locale each byte of a character that is not ASCII is `\xe4`. */
+const lsofPath = (text: string): string =>
+  text.replace(/(?:\\x[0-9a-f]{2})+/g, (bytes) => Buffer.from(bytes.replace(/\\x/g, ''), 'hex').toString('utf-8')).normalize('NFC');
+
 /**
- * Programs whose folder is in the worktree, asked after the sessions are
- * stopped: a command that a session began in the background outlives it, and
- * so does a development server. A shell alone does nothing; what it runs is
- * listed too.
+ * Programs whose folder is in the worktree, or that were started from a file
+ * in it (an app in a build folder has `/` as its folder). Asked after the
+ * sessions are stopped: a command that a session began in the background
+ * outlives it, and so does a development server. A shell alone does nothing;
+ * what it runs is listed too. `cut`: lsof was stopped before its end, so what
+ * it did not name can run all the same.
  */
-const programsIn = async (place: string, deps: FinishDeps): Promise<{ programs: string[]; error?: string }> => {
-  const r = await deps.run('lsof', ['-a', '-u', String(process.getuid?.() ?? ''), '-d', 'cwd', '-FpRcn'], {
+const programsIn = async (at: string, deps: FinishDeps): Promise<{ programs: string[]; error?: string; cut?: true }> => {
+  const r = await deps.run('lsof', ['-a', '-u', String(process.getuid?.() ?? ''), '-d', 'cwd,txt', '-FpRcn'], {
     env: { ...deps.env, PATH: [deps.env.PATH, '/usr/sbin', '/usr/bin'].filter(Boolean).join(path.delimiter) },
     timeoutMs: 30_000,
   });
+  const why = r.stderr.trim().split('\n')[0] || 'lsof said nothing';
+  if (r.timedOut || (r.code === -1 && r.stdout)) return { programs: [], error: why, cut: true };
   // lsof ends with 1 when it could not see everything; what it says is right.
-  if (!r.stdout) return { programs: [], error: r.stderr.trim().split('\n')[0] || 'lsof said nothing' };
+  if (!r.stdout) return { programs: [], error: why };
+  const place = at.normalize('NFC');
   const parent = new Map<string, string>();
   const inIt: { pid: string; name: string }[] = [];
   let pid = '';
@@ -606,7 +615,7 @@ const programsIn = async (place: string, deps: FinishDeps): Promise<{ programs: 
     if (l[0] === 'p') pid = l.slice(1);
     else if (l[0] === 'R') parent.set(pid, l.slice(1));
     else if (l[0] === 'c') name = l.slice(1);
-    else if (l[0] === 'n' && isInside(l.slice(1), place) && !SHELLS.test(name)) inIt.push({ pid, name });
+    else if (l[0] === 'n' && inIt[inIt.length - 1]?.pid !== pid && isInside(lsofPath(l.slice(1)), place) && !SHELLS.test(name)) inIt.push({ pid, name });
   }
   const line = (of: string): string[] => {
     const out: string[] = [];
@@ -708,12 +717,25 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
   }
 
   if (first.worktree && first.repo) {
-    let still = await programsIn(real(first.worktree.path), deps);
+    // `native`: as the disk writes it, also when it was typed in another case.
+    const place = fs.realpathSync.native(first.worktree.path);
+    let still = await programsIn(place, deps);
     // A stopped session takes its registration back first, and ends some seconds
     // later; then its last hooks run.
     for (let i = 0; still.programs.length && i < 20; i++) {
       await deps.sleep(1000);
-      still = await programsIn(real(first.worktree.path), deps);
+      still = await programsIn(place, deps);
+    }
+    if (still.cut) {
+      return {
+        code: 1,
+        answer: {
+          ...base,
+          done: false,
+          note: `nothing was removed: whether a program still runs in it was not to be found out (${still.error}). Try again in a moment`,
+          warnings,
+        },
+      };
     }
     if (still.error) warnings.push(`could not look for programs that still run in it: ${still.error}`);
     if (still.programs.length) {

@@ -367,8 +367,10 @@ Load (load): takes about two seconds: CPU is what the processes used between
   so pages that processes share count more than once. A process whose parent has
   ended counts for a session only if its environment names it. leftBehind =
   processes, with their pids, that a session started which does not run now;
-  rest = everything else on this Mac. What began and ended between the two looks
-  is not seen, so read the figures as "at least". Nothing is stopped or changed.
+  rest = everything else on this Mac; within names a service that several use
+  (tmux, Codex's background service), where a session can have started it. What
+  began and ended between the two looks is not seen, so read the figures as "at
+  least". Nothing is stopped or changed.
 
 Pausing (pause, unpause): for a Mac that runs out of memory. pause stops
   (SIGSTOP) what the session started and weighs something: each part of its tree
