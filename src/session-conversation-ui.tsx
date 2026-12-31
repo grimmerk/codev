@@ -541,7 +541,6 @@ export const SessionConversation: FC<{
   const [memoryLoading, setMemoryLoading] = useState(false);
   const memoryAskedAt = useRef(0);
 
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const findRef = useRef<HTMLInputElement | null>(null);
@@ -846,7 +845,8 @@ export const SessionConversation: FC<{
   const askWas = useRef({ here: false, wentAt: 0 });
   if (askWas.current.here !== !!ask) askWas.current = { here: !!ask, wentAt: ask ? 0 : Date.now() };
   useEffect(() => {
-    if (ask) setAskSaid(null);
+    // A refusal stays above the next question: that one can be there before anybody has read it.
+    if (ask) setAskSaid((was) => (was?.ok ? null : was));
   }, [ask?.id]);
   useEffect(() => {
     if (over && over.id !== answerTried.current) setAskSaid({ text: over.text, ok: false });
@@ -899,13 +899,15 @@ export const SessionConversation: FC<{
     // A second ⌘↩ meant for the answer must not send the draft in the box.
     keysGivenAt.current = Date.now();
   };
-  /** The question went with the keyboard on it. Not to the reply box: what is typed now was meant for the answer. */
-  const cardLeftAt = useRef(0);
+  /**
+   * The question went with the keyboard on it. What is typed now was meant for
+   * that answer, so it goes neither to the reply box nor to the next question:
+   * a question that comes by itself never takes the keyboard. On the list the
+   * keys scroll, and the view still hears Esc and ⌘1 to ⌘9.
+   */
   const catchFocus = () => {
-    cardLeftAt.current = Date.now();
-    if (inPanel && !isDeciding) return onClose();
-    const root = rootRef.current;
-    (isDeciding ? root?.closest<HTMLElement>('[data-decide]') : root)?.focus({ preventScroll: true });
+    if (inPanel && !isDeciding) onClose();
+    else listRef.current?.focus({ preventScroll: true });
   };
   const openTerminal = () => {
     void window.electronAPI.openAskingSession(target.sessionId).then((opened) => {
@@ -934,9 +936,6 @@ export const SessionConversation: FC<{
     // After the load's own scroll to the end (a 0 ms timeout).
     const timer = setTimeout(() => {
       goToAsk();
-      // The question before it had the keyboard: this one goes on with it.
-      const tookOver = !inPanel && document.activeElement === rootRef.current && Date.now() - cardLeftAt.current < 1500;
-      if (tookOver) askRef.current?.focus();
       // The view was opened for it, and nothing is being written: the numbers choose at once.
       const at = document.activeElement;
       const isFree =
@@ -1323,9 +1322,6 @@ export const SessionConversation: FC<{
   return (
     <div
       {...rootProps}
-      ref={rootRef}
-      // Not in the panel: there the keys belong to the list, and this element keeps them to itself.
-      tabIndex={inPanel ? undefined : -1}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
@@ -1371,7 +1367,6 @@ export const SessionConversation: FC<{
       }}
       style={{
         ...(inPanel ? { flex: 1, minHeight: 0 } : { position: 'fixed', inset: 0, zIndex: 1000 }),
-        outline: 'none',
         background: SURFACE.base,
         display: 'flex',
         flexDirection: 'column',
@@ -1483,7 +1478,9 @@ export const SessionConversation: FC<{
             if (el.scrollTop < 60 && el.scrollTop !== landedAt.current) loadEarlier();
             if (inPanel && el.scrollHeight - el.scrollTop - el.clientHeight < 40) setNewBelow(0);
           }}
-          style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px' }}
+          // Not in the panel: there the keys belong to the sessions, and this view would keep them to itself.
+          tabIndex={inPanel && !isDeciding ? undefined : -1}
+          style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px', outline: 'none' }}
         >
           {loadState === 'loading' && <div style={centerNote}>Reading the transcript…</div>}
           {loadState === 'missing' && <div style={centerNote}>No transcript was found for this session.</div>}

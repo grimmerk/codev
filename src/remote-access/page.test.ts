@@ -632,6 +632,21 @@ describe('remote page: an open question is answered there, with a second tap', (
     expect(p.$('askSaid').textContent).toContain('Your answer may have arrived');
   });
 
+  it('the answer of the Mac was lost, and Send is tapped again: it still does not claim that nothing was sent', async () => {
+    let lost = true;
+    const p = await open((body) => {
+      if (!body.confirm) return lost ? CONFIRM : { status: 409, data: { ok: false, via: 'over', message: 'Nothing was sent. It was answered from CodeV.' } };
+      lost = false;
+      throw new Error('network');
+    });
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    await p.send();
+    expect(p.$('askSaid').textContent).toContain('Your answer may have arrived');
+    expect(p.$('askSaid').textContent).not.toContain('Nothing was sent');
+  });
+
   it('another choice, or Cancel, takes the confirmation back', async () => {
     const p = await open(() => CONFIRM);
     await p.opt(1);

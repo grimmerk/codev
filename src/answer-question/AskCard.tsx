@@ -78,18 +78,19 @@ export const AskCard: FC<{
   /** The option of a question that Tab stops at: the chosen one, else the first. */
   const stopOf = (n: number): number => choices[n]?.picked[0] ?? 0;
 
-  /** When a number took the keyboard to the next question. */
-  const movedOnAt = useRef(0);
+  /** The number that took the keyboard to the next question, and when. */
+  const movedOn = useRef({ by: -1, at: 0 });
   const byNumber = (n: number, i: number) => {
-    // The second press of a double press is not the next question's answer.
-    if (sending || !isSettled() || Date.now() - movedOnAt.current < DOUBLE_PRESS_MS) return;
+    if (sending || !isSettled()) return;
+    // The second press of a double press is not the next question's answer; another number is.
+    if (movedOn.current.by === i && Date.now() - movedOn.current.at < DOUBLE_PRESS_MS) return;
     const next = pickByNumber(questions, choices, n, i);
     if (!next) return;
     change(next);
     // One choice is made: on to the next question that has none.
     const to = questions[n].multiSelect ? n : nextQuestion(questions, next);
     const goOn = to !== n && to > n;
-    if (goOn) movedOnAt.current = Date.now();
+    if (goOn) movedOn.current = { by: i, at: Date.now() };
     optionAt(goOn ? to : n, goOn ? next[to].picked[0] ?? 0 : i)?.focus();
   };
   const click = (n: number, i: number) => {
@@ -212,7 +213,8 @@ export const AskCard: FC<{
               value={c.text}
               rows={Math.min(5, Math.max(1, c.text.split('\n').length))}
               maxLength={MAX_ANSWER_TEXT}
-              disabled={sending}
+              // Not disabled: that would drop the keyboard while the answer is on its way.
+              readOnly={sending}
               placeholder={q.multiSelect ? 'Other: add your own text' : 'Other: write your own answer'}
               onFocus={ring(true)}
               onBlur={ring(false)}
@@ -245,7 +247,8 @@ export const AskCard: FC<{
           onFocus={ring(true)}
           onBlur={ring(false)}
           onClick={() => void go()}
-          disabled={sending || !complete}
+          disabled={!complete}
+          aria-disabled={sending || !complete}
           title="Send your answer to the session (⌘↩)"
           style={{ ...buttonStyle('primary'), padding: '4px 14px', outline: 'none', opacity: sending || !complete ? 0.45 : 1 }}
         >

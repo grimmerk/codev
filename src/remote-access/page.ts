@@ -445,7 +445,7 @@ export const PAGE_JS = `
         note.textContent = '';
         if (d.ok || d.via === 'over') {
           state.done[a.id] = true;
-          if (state.ask === a) dropAsk((d.ok ? '\\u2713 ' : '') + d.message);
+          if (state.ask === a) dropAsk(d.ok ? '\\u2713 ' + d.message : a.unsure ? MAYBE : d.message);
           setTimeout(function () { loadDetail('poll'); }, 1000);
         } else if (d.via === 'confirm-answer') {
           // The button stands where Send was: the second tap of a double tap must not be its answer.
@@ -468,6 +468,8 @@ export const PAGE_JS = `
     state.ask = a;
   }
 
+  // After an answer whose confirmation got lost: nobody here knows.
+  var MAYBE = 'The question is not open any more. Your answer may have arrived: look at the conversation above.';
   // The question is not open any more: say what came of it, until the next one.
   function dropAsk(said) {
     delete state.chosen[state.ask.id];
@@ -483,7 +485,7 @@ export const PAGE_JS = `
     if (ask) buildAsk(ask);
     // A tap is on its way: its answer says what came of it.
     else if (state.ask && !state.ask.posting) dropAsk(state.ask.unsure
-      ? 'The question is not open any more. Your answer may have arrived: look at the conversation above.'
+      ? MAYBE
       : 'The question was answered somewhere else, or the session went on. Nothing was sent from here.');
   }
 

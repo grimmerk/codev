@@ -160,13 +160,13 @@ export const SessionPanel: FC<{
         onClick={(e) => {
           e.nativeEvent.stopPropagation();
           const t = e.target as HTMLElement;
-          // Nor out of an open question: its keys go on where the click was.
-          if (t.closest('textarea, input, [data-ask-card]') || window.getSelection()?.toString()) return;
+          if (t.closest('textarea, input') || window.getSelection()?.toString()) return;
           // A button here must not leave ↑↓ dead — unless it moved the
           // focus itself (into the reply box).
           setTimeout(() => {
             const a = document.activeElement as HTMLElement | null;
-            if (!a?.closest('textarea, input, [role="dialog"]')) props.focusList();
+            // Nor out of an open question: an option that was clicked has the keys.
+            if (!a?.closest('textarea, input, [role="dialog"], [data-ask-card]')) props.focusList();
           }, 0);
         }}
         style={{ width: `${width}px`, flexShrink: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: SURFACE.base, color: TEXT.primary }}
