@@ -417,6 +417,46 @@ describe('remote page: a draft belongs to the session it was typed in', () => {
     expect(p.$('replyText').value).toBe('');
   });
 
+  it('a refusal that comes after leaving its session is said, there and when it is opened again', async () => {
+    let done: () => void;
+    const p = loadPage(() => BUSY, {}, { post: new Promise((r) => (done = r)) });
+    await p.settle();
+    p.type('answer for the first');
+    await p.submit();
+    p.go(SID2);
+    await p.settle();
+    p.type('for the second');
+    done!();
+    await p.settle();
+    await p.settle();
+    // Not in the box of the session on screen, nor as its confirmation.
+    expect(p.$('missed').hidden).toBe(false);
+    expect(p.$('missed').all).toMatch(/“t” — Not sent: The session is working/);
+    expect([p.$('replyNote').textContent, p.$('replyConfirm').hidden, p.$('replyText').value]).toEqual(['', true, 'for the second']);
+    p.go(SID);
+    await p.settle();
+    expect(p.$('missed').hidden).toBe(true);
+    expect(p.$('replyNote').textContent).toMatch(/^Not sent: The session is working/);
+    expect(p.$('replyText').value).toBe('answer for the first');
+  });
+
+  it('one that breaks after leaving its session is not said to be another’s', async () => {
+    let fail: (e: Error) => void;
+    const p = loadPage(() => SENT, {}, { post: new Promise((_, no) => (fail = no)) });
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    p.go();
+    await p.settle();
+    fail!(new TypeError('Load failed'));
+    await p.settle();
+    await p.settle();
+    expect(p.$('missed').all).toMatch(/Not certain: the connection broke/);
+    p.go(SID2);
+    await p.settle();
+    expect([p.$('replyNote').textContent, p.$('missed').hidden]).toEqual(['', false]);
+  });
+
   it('nothing can be sent before the opened session has loaded', async () => {
     let release: () => void = () => undefined;
     const second = new Promise<void>((r) => (release = r));
