@@ -18,7 +18,7 @@ const NONCE = 77n;
 const snapshot = Buffer.from([...Buffer.from('GHOSTSNP\x01\x00', 'latin1'), 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /** Two panes, `api tests` and `docs`, on a socket: enough of a Rex server for the service. */
-const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void>; looksMs?: number[]; silent?: (method: string) => boolean; refuse?: (method: string) => boolean } = {}) => {
+const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void>; looksMs?: number[]; silent?: (method: string) => boolean; refuse?: (method: string) => boolean; sendFails?: () => boolean } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rexl-'));
   // A space, as in the real path under "Application Support".
   fs.mkdirSync(path.join(dir, 'a b'));
@@ -131,7 +131,10 @@ const setup = async (opts: Parameters<typeof fakeRex>[0] = {}) => {
     endpoint: async () => rex.endpoint,
     paneOf: async (pid) => (pid === 501 ? at(1) : { message: 'Rex did not confirm which pane the session is in.' }),
     readClaudes: () => async (pids) => pids.map((p) => claude[p]).find(Boolean) ?? null,
-    send: (view, messages) => (sent[view] ??= []).push(...messages),
+    send: (view, messages) => {
+      if (opts.sendFails?.()) throw new Error('the page is gone');
+      (sent[view] ??= []).push(...messages);
+    },
     timeoutMs: 80,
     looksMs: opts.looksMs ?? [5, 60],
   });
@@ -271,6 +274,17 @@ describe('the live view of a Rex pane', () => {
     expect(await service.type(1, 0, { kind: 'text', text: 'ls' })).toEqual({ ok: false, message: expect.stringContaining('another program') });
     expect(typed(rex.calls)).toEqual([]);
     expect(sent[1].filter((m) => m.kind === 'is')).toMatchObject([{ session: { title: 'Claude Code' }, front: 1 }]);
+  });
+
+  it('a key that went wrong here does not take the later ones with it', async () => {
+    let [hangs, fails] = [false, false];
+    const { service, at } = await setup({ silent: () => hangs, sendFails: () => fails });
+    await service.open(1, { address: at(1) });
+    [hangs, fails] = [true, true];
+    expect(await service.type(1, 0, { kind: 'text', text: 'a' })).toEqual({ ok: false, message: 'the page is gone' });
+    [hangs, fails] = [false, false];
+    await service.open(2, { address: at(2) });
+    expect(await service.type(2, 0, { kind: 'text', text: 'b' })).toEqual({ ok: true });
   });
 
   it('keys keep their order', async () => {

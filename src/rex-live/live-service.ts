@@ -260,7 +260,8 @@ export const createLiveService = (deps: LiveServiceDeps) => {
   /** One after the other, or the question before each key would let them overtake each other. */
   let typing: Promise<unknown> = Promise.resolve();
   const type = (id: number, front: number, input: PaneInput): Promise<InputAnswer> => {
-    const mine = typing.then(() => typeNow(id, front, input));
+    // Never rejects: the next key waits for this one, in the next view too.
+    const mine = typing.then(() => typeNow(id, front, input)).catch((e): InputAnswer => ({ ok: false, message: reason(e) }));
     typing = mine;
     return mine;
   };
