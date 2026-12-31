@@ -195,10 +195,11 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
 // ---------------------------------------------------------------------------
 
 /**
- * Mining runs IN PROCESS over whole lines, not through grep. Measured on the
- * largest transcript on the reference machine (65MB): a fixed-string grep
- * takes 0.03s, but `grep -oE` with this alternation takes 4.0s — 130× —
- * which is not something to pay on every scan of a live session. Reading
+ * Mining runs IN PROCESS over whole lines, not through grep: `grep -oE` with
+ * this alternation takes 4.0s on a 65MB transcript, which is not something to
+ * pay on every scan of a live session. (Nor is a plain `grep` cheap: macOS's
+ * own needs 1.3s of processor time for 100MB. The `grep` in a Claude Code
+ * shell is another program, 30× as fast: do not measure with it.) Reading
  * lines here lets the miner skip the 70% of bytes that are not assistant
  * records at all, and — because a transcript is append-only — resume from
  * the byte it stopped at last time (`prRefsScannedBytes`), so the steady
