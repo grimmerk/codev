@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type Choice, noChoice, type Question } from '../pill-question';
-import { askDrafts, digitOf, isComplete, isSameAsk, nextQuestion, pickByNumber, usedChoices, wasOvertaken } from './ask-choices';
+import { askDrafts, digitOf, isAnswerKey, isComplete, isSameAsk, nextQuestion, pickByNumber, usedChoices, wasOvertaken } from './ask-choices';
 
 const q = (over: Partial<Question> = {}): Question => ({
   question: 'Which color?', header: '', multiSelect: false, hasPreviews: false,
@@ -64,6 +64,13 @@ it('finds the open question in the transcript, also when it was cut there', () =
   expect(isSameAsk([{ question: `${long.slice(0, 4000)}\n… (5000 more characters)` }], { questions: [q({ question: long })] })).toBe(true);
   expect(isSameAsk([{ question: 'Which colour?' }], { questions: [q()] })).toBe(false);
   expect(isSameAsk([{ question: 'Which color?' }], { questions: [q(), several] })).toBe(false);
+});
+
+it('⌘↩ is for the question while it is open and for a moment after, else for the reply', () => {
+  expect(isAnswerKey(true, 0, 5000)).toBe(true);
+  expect(isAnswerKey(false, 4500, 5000)).toBe(true);
+  expect(isAnswerKey(false, 3000, 5000)).toBe(false);
+  expect(isAnswerKey(false, 0, 1_800_000_000_000)).toBe(false);
 });
 
 it('sees that the terminal was faster', () => {

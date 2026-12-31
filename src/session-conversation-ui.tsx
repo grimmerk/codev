@@ -26,7 +26,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { AskCard, AskCardHandle } from './answer-question/AskCard';
-import { answersLine, digitOf, isSameAsk, wasOvertaken } from './answer-question/ask-choices';
+import { answersLine, digitOf, isAnswerKey, isSameAsk, wasOvertaken } from './answer-question/ask-choices';
 import { useSessionAsk } from './answer-question/use-session-ask';
 import { WaitingLine } from './answer-question/WaitingLine';
 import type { EngineNews } from './cli/reply-engine';
@@ -900,7 +900,9 @@ export const SessionConversation: FC<{
     keysGivenAt.current = Date.now();
   };
   /** The question went with the keyboard on it. Not to the reply box: what is typed now was meant for the answer. */
+  const cardLeftAt = useRef(0);
   const catchFocus = () => {
+    cardLeftAt.current = Date.now();
     if (inPanel && !isDeciding) return onClose();
     const root = rootRef.current;
     (isDeciding ? root?.closest<HTMLElement>('[data-decide]') : root)?.focus({ preventScroll: true });
@@ -932,6 +934,9 @@ export const SessionConversation: FC<{
     // After the load's own scroll to the end (a 0 ms timeout).
     const timer = setTimeout(() => {
       goToAsk();
+      // The question before it had the keyboard: this one goes on with it.
+      const tookOver = !inPanel && document.activeElement === rootRef.current && Date.now() - cardLeftAt.current < 1500;
+      if (tookOver) askRef.current?.focus();
       // The view was opened for it, and nothing is being written: the numbers choose at once.
       const at = document.activeElement;
       const isFree =
@@ -1631,6 +1636,11 @@ export const SessionConversation: FC<{
                 e.preventDefault();
                 // Not a ↩ still held from what brought the keys here (a list, a dialog).
                 if (e.repeat) return;
+                // ⌘↩ answers a question. While one is open, or has just gone, it never sends what stands here.
+                if (e.metaKey && isAnswerKey(!!ask, askWas.current.wentAt, Date.now())) {
+                  setNotice('⌘↩ is for the question above. ↩ alone sends this reply.');
+                  return;
+                }
                 if (reply.trim() && panel?.deciding && !panel.deciding.isTouched()) setNotice('This text is from before. Press another key or click here, then ↩ sends it.');
                 else if (panel?.deciding || Date.now() - keysGivenAt.current > READ_FIRST_MS) send();
               } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {

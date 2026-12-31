@@ -50,6 +50,12 @@ export const digitOf = (e: { key: string; code?: string }): number | null => {
   return d ? Number(d) - 1 : null;
 };
 
+/**
+ * Does ⌘↩ belong to a question now? Also for a moment after it went: the key
+ * may have been pressed for it. `wentAt`: epoch ms, 0 when none did.
+ */
+export const isAnswerKey = (isOpen: boolean, wentAt: number, now: number): boolean => isOpen || now - wentAt < 1000;
+
 /** What was chosen and not sent, by request: the view can be closed and opened again. */
 export const askDrafts = (() => {
   const drafts = new Map<string, Choice[]>();
