@@ -129,10 +129,10 @@ In the packaged app, its window hidden, with all processes of the app counted to
 
 | What | Measured |
 | --- | --- |
-| From a key press to the change on the page | median 3 ms, slowest of 20: 4 ms |
-| From `⇧⌘O` to the picture | 0.45 to 0.76 s, nearly all of it the two CLI calls that confirm the session's pane |
+| From a key press to the change on the page | median 3 ms, slowest of 60: 9 ms |
+| From `⇧⌘O` to the picture | 0.45 to 0.9 s, nearly all of it the two CLI calls that confirm the session's pane |
 | An idle pane, 30 s | 0.7 to 1.2 % of a core; CodeV's own shell, idle: 1.0 to 1.1 % |
-| A spinner ten times a second | 10.9 % of a core; the same spinner in CodeV's own shell: 8.4 %. It is the drawing |
+| A spinner ten times a second | 9 to 11 % of a core; the same spinner in CodeV's own shell: 8.4 %. It is the drawing |
 | The picture against Rex's own text of the pane, line by line | The same: at the start, after typing, in and after a full-screen program, drawn anew in the middle of output, after a change of the size, after 40,000 lines at once, after the window was hidden; and for a real Claude Code |
 
 What happens to …
