@@ -5,7 +5,7 @@
  */
 import type { UsageReading } from '../cli/usage-reading';
 import type { TurnEnd } from '../cli/turn-end';
-import { limitReset } from '../waiting-view/usage-limit';
+import { limitReset, stopIsNews } from '../waiting-view/usage-limit';
 
 /** From here on it is worth a line. */
 export const NEAR_PERCENT = 80;
@@ -102,14 +102,12 @@ export interface StopNotice {
   tip: string;
 }
 
-const DAY = 24 * HOUR;
-
-/** Null when it is no news any more: a day after the limit ended, or two days after a stop without a certain end. */
+/** Null when it is no news any more (`stopIsNews`). */
 export const stopNotice = (stop: LimitStop, now: number): StopNotice | null => {
   const tip = `Claude Code said: ${stop.text}`;
-  if (stop.resetAt === null) return now - stop.at <= 2 * DAY ? { over: false, text: 'stopped by a limit', tip } : null;
+  if (!stopIsNews(stop.resetAt, stop.at, now)) return null;
+  if (stop.resetAt === null) return { over: false, text: 'stopped by a limit', tip };
   if (stop.resetAt > now) return { over: false, text: `limit until ${whenText(stop.resetAt, now)}`, tip };
-  if (now - stop.resetAt > DAY) return null;
   return {
     over: true,
     text: `limit over since ${whenText(stop.resetAt, now)}`,

@@ -27,6 +27,8 @@ import { EarlierText, TurnEnd } from './turn-end';
  * - `question`: its last message asks something, in plain text;
  * - `usage-limit`: the turn ended at a usage limit;
  * - `error`: the turn ended in another API error (login expired, no connection);
+ * - `cut-off`: the turn did not end: its process did (a crash, a restart of the
+ *   Mac), and the one that runs the session now has not gone on with it;
  * - `unsure`: Claude Code says the session needs the user, its text does not
  *   show for what.
  *
@@ -37,6 +39,7 @@ export type WaitingKind =
   | 'question'
   | 'usage-limit'
   | 'error'
+  | 'cut-off'
   | 'unsure';
 
 export interface Waiting {
@@ -54,7 +57,7 @@ export interface Waiting {
 /** What Claude Code itself reports about the session, besides its transcript. */
 export interface Reported {
   /** The status of each process that runs the session; none when it is not running. */
-  statuses: { status: string; waitingFor?: string; updatedAt: number }[];
+  statuses: { status: string; waitingFor?: string; updatedAt: number; startedAt?: number }[];
   /** A background session's `state` (`claude agents --json`); undefined for any other. */
   state?: string;
 }
@@ -198,6 +201,24 @@ const promptOf = (
   };
 };
 
+/** Tools that ask the user something. */
+const ASKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+
+/**
+ * A turn that died with its process: it stands still until the user says so.
+ * What it asked with a tool is asked still, although its dialog is gone.
+ */
+const cutOffOf = (end: Extract<TurnEnd, { kind: 'tool' | 'open' }>): Waiting => {
+  if (end.kind === 'open') {
+    return { kind: 'cut-off', text: 'It was cut off before it had answered', context: '', since: end.at, detail: {} };
+  }
+  const { waitingFor: _, ...detail } = promptOf(end, '', end.at).detail;
+  const call = { ...promptOf(end, '', end.at), detail };
+  return ASKING_TOOLS.has(end.name)
+    ? { ...call, kind: 'question', detail: { form: 'question', cutOff: true, ...detail } }
+    : { ...call, kind: 'cut-off' };
+};
+
 /** The question one closing text asks, or null. Pure. */
 const questionIn = (said: EarlierText): Waiting | null => {
   const ask = findAsk(said.text);
@@ -245,11 +266,14 @@ export const waitingOf = (
       'Claude Code reports it as blocked; its last turn could not be read';
     return { kind: 'unsure', text, context: '', since: 0, detail: {} };
   }
-  if (end.kind === 'tool') {
-    // The process went away with the prompt still open.
-    return state === 'blocked' ? promptOf(end, 'prompt', end.at) : null;
+  // The process went away with the prompt still open.
+  if (end.kind === 'tool' && state === 'blocked') return promptOf(end, 'prompt', end.at);
+  if (end.kind === 'tool' || end.kind === 'open') {
+    // Every process there is began after the last record: the turn is not theirs.
+    // In one that ran then, a call can wait for something in the background.
+    const died = statuses.length ? statuses.every((s) => !!s.startedAt && s.startedAt > end.at) : state === undefined;
+    return died && end.at && (end.kind === 'tool' || end.unanswered) ? cutOffOf(end) : null;
   }
-  if (end.kind === 'open') return null;
   if (end.kind === 'error') {
     return {
       kind: end.limit ? 'usage-limit' : 'error',

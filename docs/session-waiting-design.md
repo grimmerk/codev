@@ -41,9 +41,13 @@ It reads files and asks Claude Code; it calls no model, uses no network of its o
 
 **A blocked background session with no process is listed by default**, when its transcript shows what it waits for or only that it is blocked (`unsure`). Claude Code stops the process of a background session nobody looks at; the session stays in its agent view and a reply starts it again. `claude agents --json` lists the `working` and `blocked` ones without a process too. Leaving them out would hide most questions a background session asks once Claude Code has stopped it.
 
-**The supported command, not `jobs/<id>/state.json`.** That file also holds a one-line summary of what is needed, but Claude Code's documentation says the files are not a stable interface and names `claude agents --json` as the way to read the state. For the anchor account the command runs with `CLAUDE_CONFIG_DIR` unset. When it fails, the command warns on stderr and judges the running sessions by the other two sources.
+**The supported command, not `jobs/<id>/state.json`.** That file also holds a one-line summary of what is needed, but Claude Code's documentation says the files are not a stable interface and names `claude agents --json` as the way to read the state. For the anchor account the command runs with `CLAUDE_CONFIG_DIR` unset. When it fails, the command warns on stderr and judges the running sessions by the other two sources. A registration that is there and cannot be read is a warning too, never "no session".
 
 **What ends a wait.** Any prompt after the last message: typed, from another session, or scheduled. A command such as `/effort` or `/model` typed after the question does not answer it.
+
+**A turn that was cut off.** After a crash or a restart of the Mac a session can be opened again (`claude --resume`, or CodeV's own offer). It then registers as `idle`, its dialog is gone, and nothing happens until the user writes: it waits, whatever it did last. Until 2026-12-31 it was in no list. **The rule:** a transcript that ends in a call without a result, a result without an answer, or a prompt without one, and every process of the session began after that record (`startedAt`). An unanswered `AskUserQuestion` or `ExitPlanMode` is still a question; anything else is `cut-off`. The start time is what makes it certain: in the process that made a call, the call may wait for something in the background. An interruption (Esc) and a turn that ended by a tool leave records of their own and do not count. Measured on Claude Code 2.1.358 with sessions that were killed and resumed. An open question is in the transcript only when a hook made Claude Code write it early; without one it is cut off "before it had answered", and the question itself is lost.
+
+**Whose session it is.** What a script's own run (`claude -p`) says is said to the script, so `--ended` and `codev session now` leave it out. Who began the session decides, not who ran its last turn: a session of the user's that a script or another session gave one more turn (`oneTurnCommand` in the JSON of `show`) is the user's still, and so is one that a script began and the user went on with in a terminal. Only a session that a script both began and ran last is the script's (`isScriptRun`).
 
 ## 3. The text rule
 
@@ -100,9 +104,10 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 | `kind` | When | `detail` |
 |---|---|---|
 | `prompt` | A permission prompt or a question tool is open | `waitingFor`; `tool` when the transcript shows the call; `questions` with their options for the question tool |
-| `question` | The last message asks in plain text, or an earlier one that only automatic turns came after, or the recap written after the last turn | `form`: `question` or `request` (no question mark); `laterTurns`: how many such turns came after it; `recap`: true when only the recap after the last turn says it |
+| `question` | The last message asks in plain text, or an earlier one that only automatic turns came after, or the recap written after the last turn | `form`: `question` or `request` (no question mark); `laterTurns`: how many such turns came after it; `recap`: true when only the recap after the last turn says it; `cutOff`: true for a question tool that was open when the process ended, with `tool` and `questions` |
 | `usage-limit` | The last turn ended at a usage limit | — |
 | `error` | The last turn ended in another API error: login expired, no connection | — |
+| `cut-off` | The last turn did not end: its process did, in a crash or a restart of the Mac, and the process that runs the session now has not gone on with it | `tool`, when it was in a call |
 | `unsure` | Claude Code reports it blocked, the text does not say why, or no last turn could be read | — |
 
 A new kind adds its name and its own `detail`; a field that makes sense for one kind only does not go beside `text`.
@@ -169,6 +174,6 @@ It is a scope of the list, like a saved list, so that everything a row can do wo
 
 **The highlight stays on its session** when a look changes the rows. When that session is answered and leaves, the row that takes its place is highlighted but not picked, so a stray `r` does not write to it; after `d` it is, since that was asked for. Another scope (live, pinned, a saved list) leaves this one.
 
-**Order.** Newest first, `unsure` after the clear ones. Older than two days: folded, with the count. Usage limits: one line per account, since one limit stops many sessions at once, with the reset time first. Only while the limit holds: `usage-limit.ts` reads the reset time out of Claude Code's sentence, and takes it only when the zone, the hour and the date are certain; otherwise the age decides. A limit that is over folds with the older ones. A search looks at everything, folded or not; the header says so, and hides the fold links meanwhile.
+**Order.** Newest first, `unsure` after the clear ones. Older than two days: folded, with the count. Usage limits: one line per account, since one limit stops many sessions at once, with the reset time first, and a second one for the sessions of an account whose limit is over while another limit of it still holds. The line stays for a day after the limit has ended and then says *limit over*: the sessions it stopped in the night stand still until somebody writes to them, and in the morning they were only a number among the older ones (until 2026-12-31). After that day they fold with those. `usage-limit.ts` reads the reset time out of Claude Code's sentence, and takes it only when the zone, the hour and the date are certain; otherwise the age decides (two days). The rule is `stopIsNews`, the same for the mark on a row and for `codev session now`. A search looks at everything, folded or not; the header says so, and hides the fold links meanwhile.
 
 **Not done.** No count on the chip and no notification (§ 8).

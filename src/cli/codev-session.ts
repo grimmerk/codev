@@ -104,7 +104,7 @@ import { readSessionFacts } from './session-facts';
 import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
-import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
+import { readLastActivity, readLastMessages, readStartCwd, readStartEntrypoint } from './session-transcript';
 import {
   cdAndResume,
   createTranscriptIndex,
@@ -147,7 +147,7 @@ import { runCommand } from './run-command';
 import { runStartCli } from './session-start-cli';
 import { startsDir } from './session-starts';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
-import { readEarlierTexts, readTurnEnd } from './turn-end';
+import { readEarlierTexts, readTurnEnd, TurnEnd } from './turn-end';
 import { readUsage } from './usage-reading';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
@@ -354,6 +354,9 @@ Waiting (waiting): the running sessions of every account, and the background
                detail.recap: its recap says so, not its last reply
   usage-limit  its last turn ended at a usage limit
   error        its last turn ended in another API error
+  cut-off      its last turn did not end: the process did, in a crash or a restart
+               of the Mac, and the session was opened again. What it had asked
+               with the question tool is a question, with detail.cutOff
   unsure       Claude Code reports it as blocked, its text does not say why
   Ignore a kind you do not know: more may be added. A question can be out of
   date (about a pull request merged since): look at since.
@@ -1092,9 +1095,12 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
   // Which sessions are running, one-shots included: read once, on first need.
   let runningCache: Registration[] | null = null;
+  /** What could not be read of them: "none runs" must not stand there alone. */
+  const unread: string[] = [];
   const runningAll = (accounts: IdentityAccount[]): Registration[] =>
     (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses, {
       includeOneShots: true,
+      unread: (m) => unread.push(m),
     }));
   /** The running sessions a list shows: one-shots left out. */
   const running = (accounts: IdentityAccount[]): Registration[] =>
@@ -1268,6 +1274,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             (!onlyLive || s.live !== null) &&
             (!onlyNotLive || s.live === null),
         );
+        for (const m of unread) warn(`list: ${m}`);
         // Only the rows that will be printed pay for a title and an activity time.
         const rows = all.slice(0, limit);
         attachTitles(rows);
@@ -1418,6 +1425,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         if (processListingFailure()) {
           return fail(1, `waiting: could not list the running processes: ${processListingFailure()}`);
         }
+        for (const m of unread) partly(`waiting: ${m}`);
         const found: { s: CliSession; w: Waiting; background: boolean; attachId: string | null }[] = [];
         /** By account: two accounts can each have a job with one session id. */
         const seen = new Set<string>();
@@ -1447,8 +1455,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             }
           }
           const end = file ? readTurnEnd(file) : null;
-          // Asked of a script, not of a person.
-          if (opts.endedSince && end?.entrypoint.startsWith('sdk-')) return;
+          if (opts.endedSince && isScriptRun(file, end)) return;
           if (opts.endedSince && end && end.at < opts.endedSince) return;
           const mine = allLive.filter((r) => r.sessionId === sessionId && r.accountLabel === accountLabel);
           const reported: Reported = { statuses: mine, state: opts.state };
@@ -2554,6 +2561,27 @@ const runWaitingMain = async (argv: string[], io: CliIo): Promise<number> => {
   });
 };
 
+/**
+ * A script's own run (`claude -p`): what it says is not said to a person. Who
+ * began the session decides, and whether they took it over: one of the user's
+ * that got its last turn from a script (`oneTurnCommand`) is theirs still.
+ */
+const isScriptRun = (file: string | null, end: TurnEnd | null): boolean =>
+  !!file && !!end?.entrypoint.startsWith('sdk-') && readStartEntrypoint(file).startsWith('sdk-');
+
+/** The sessions of these transcripts that the user can have left, for `codev session now`. */
+export const endedSessions = (sessions: RecentTranscript[]): ReturnType<NowCliDeps['ended']> => {
+  const mine = sessions.filter((s) => !isScriptRun(s.file, readTurnEnd(s.file)));
+  const titles = readTranscriptTitles(mine.map((s) => s.file));
+  return mine.map((s) => ({
+    sessionId: s.sessionId,
+    account: s.account,
+    title: titles.get(s.file)?.title ?? '',
+    projectPath: readStartCwd(s.file),
+    lastActivity: readLastActivity(s.file),
+  }));
+};
+
 /** The real sources of `codev session now` (session-now-cli.ts). */
 const nowDeps = (io: CliIo): NowCliDeps => {
   const accounts = registryAccounts();
@@ -2620,18 +2648,7 @@ const nowDeps = (io: CliIo): NowCliDeps => {
       }
       return { found, unread };
     },
-    ended: (sessions) => {
-      // A script's own run (`claude -p`) is not a session anybody left.
-      const mine = sessions.filter((s) => !readTurnEnd(s.file)?.entrypoint.startsWith('sdk-'));
-      const titles = readTranscriptTitles(mine.map((s) => s.file));
-      return mine.map((s) => ({
-        sessionId: s.sessionId,
-        account: s.account,
-        title: titles.get(s.file)?.title ?? '',
-        projectPath: readStartCwd(s.file),
-        lastActivity: readLastActivity(s.file),
-      }));
-    },
+    ended: endedSessions,
     facts: (file, since) => readSessionFacts(file, since),
     pulls: (since, now) => readPulls(since, now),
     // A Codex home can have readings there too; they name it by its folder.

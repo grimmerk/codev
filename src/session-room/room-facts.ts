@@ -103,6 +103,8 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
         return { pose: 'hand-up', words: asked ? `asked ${asked} ago` : 'asks', ask: item.text, since: at || since };
       case 'error':
         return { pose: 'hand-up', words: `stopped by an error${asked ? `, ${asked} ago` : ''}`, ask: item.text, since: at || since };
+      case 'cut-off':
+        return { pose: 'hand-up', words: `was cut off in a turn${asked ? `, ${asked} ago` : ''}`, ask: item.text, since: at || since };
       case 'usage-limit':
         if (limitHolds(item, now)) {
           const reset = limitReset(item.text, at || null);

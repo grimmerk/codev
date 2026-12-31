@@ -12,7 +12,7 @@
 import { PullChange, pullChanges, PullState } from './pr-state';
 import type { MachineState } from './resources';
 import type { SessionFacts, TestRun } from './session-facts';
-import { limitReset } from './usage-limit';
+import { limitReset, stopIsNews } from './usage-limit';
 import type { UsageReading } from './usage-reading';
 
 /** What the sources know of one session. */
@@ -74,10 +74,11 @@ export type NowPart = (typeof NOW_PARTS)[number];
 
 /**
  * - `waiting`: a question, a prompt;
- * - `stopped`: its last turn ended at a usage limit or in another error;
+ * - `stopped`: its last turn ended at a usage limit or in another error, or was
+ *   cut off with its process;
  * - `working`: a turn runs;
- * - `finished`: at rest, and a turn of it ended since the time;
- * - `idle`: at rest, nothing new;
+ * - `finished`: at rest, and it did something since the time;
+ * - `idle`: at rest, and nothing was recorded since the time;
  * - `ended`: no process any more, it did something since the time.
  */
 export type NowGroup = 'waiting' | 'stopped' | 'working' | 'finished' | 'idle' | 'ended';
@@ -88,7 +89,7 @@ export interface NowItem extends NowSession {
   asks: { kind: string; text: string; since: number; recap?: true } | null;
   /** For a usage limit: when it ends, null when its text does not say for certain. */
   limitResetsAt: number | null;
-  /** Asked over two days ago, or stopped by a limit that is over: it is still so, but no news. */
+  /** Asked over two days ago, or stopped by a limit that ended over a day ago: it is still so, but no news. */
   old: boolean;
   /**
    * The user has been there: they wrote in it since they came back from the
@@ -168,13 +169,17 @@ export const parseSince = (text: string, now: number): number | null => {
 
 const keyOf = (s: { account: string; sessionId: string }): string => `${s.account}\0${s.sessionId}`;
 
+/** The kinds of `codev session waiting` that ask nothing: the session stands still. */
+const STOPS = new Set(['usage-limit', 'error', 'cut-off']);
+
 /** Null: closed, and nothing happened there; its file only got a title or other bookkeeping. */
 const groupOf = (s: NowSession, asks: NowItem['asks'], since: number): NowGroup | null => {
-  if (asks) return asks.kind === 'usage-limit' || asks.kind === 'error' ? 'stopped' : 'waiting';
+  if (asks) return STOPS.has(asks.kind) ? 'stopped' : 'waiting';
   if (s.live === false) return s.facts && !s.facts.didAt && !s.facts.wroteAt ? null : 'ended';
   if (s.status === 'busy' || s.status === 'active') return 'working';
   // Codex: no turn ends are read, so it goes by its last sign of life.
-  const last = s.agent === 'codex' ? s.lastActivity : (s.facts?.lastTurnEnd ?? 0);
+  // An interrupted turn leaves no record of its end, so what was done counts too.
+  const last = s.agent === 'codex' ? s.lastActivity : Math.max(s.facts?.lastTurnEnd ?? 0, s.facts?.didAt ?? 0);
   return last >= since ? 'finished' : 'idle';
 };
 
@@ -198,7 +203,7 @@ export const composeNow = (i: NowInputs): NowReport => {
         ...s,
         asks,
         limitResetsAt: resetsAt,
-        old: !!asks && (resetsAt !== null ? resetsAt <= at : at - asks.since > OLD_MS),
+        old: !!asks && (resetsAt !== null ? !stopIsNews(resetsAt, asks.since, at) : at - asks.since > OLD_MS),
         seen: !!f && f.wroteAt > 0 && f.wroteAt >= (asks?.since ?? 0) && (f.wroteAt >= f.didAt || (back > 0 && f.wroteAt >= back)),
       });
     }

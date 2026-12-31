@@ -12,6 +12,9 @@ import { AwayItem, AwayPull, isGood, isTrouble, rowFacts } from './away-view';
 const line: CSSProperties = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px', fontSize: FONT.sm };
 const block: CSSProperties = { ...line, whiteSpace: 'normal', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' };
 
+const askLabel = ({ asks, section }: AwayItem): string =>
+  asks?.kind === 'usage-limit' ? 'usage limit' : asks?.kind === 'cut-off' ? 'cut off in a turn' : section === 'stopped' ? 'error' : asks?.recap ? 'asks, says its recap' : 'asks';
+
 export const AwayRowLines: FC<{ item: AwayItem; pulls: AwayPull[] | null; now?: number }> = ({ item, pulls, now = Date.now() }) => {
   const facts = rowFacts(item, pulls);
   const says = item.facts?.says;
@@ -22,7 +25,7 @@ export const AwayRowLines: FC<{ item: AwayItem; pulls: AwayPull[] | null; now?: 
     <>
       {item.asks && (
         <div data-away-asks style={block}>
-          <span style={{ color: item.section === 'stopped' ? STATE.danger.text : STATE.attention.text }}>{item.asks.kind === 'usage-limit' ? 'usage limit' : item.section === 'stopped' ? 'error' : item.asks.recap ? 'asks, says its recap' : 'asks'}</span>
+          <span style={{ color: item.section === 'stopped' ? STATE.danger.text : STATE.attention.text }}>{askLabel(item)}</span>
           <span style={{ color: TEXT.primary }}>{'  '}{item.asks.text}</span>
         </div>
       )}

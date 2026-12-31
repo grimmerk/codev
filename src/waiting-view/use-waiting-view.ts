@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { countUse } from '../count-use';
-import { askOf, composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
+import { askOf, composeWaiting, itemKey, limitKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
 
 export const WAITING_SETTING_KEY = 'codev-waiting-view';
 export const WAITING_SETTING_EVENT = 'codev-waiting-view-changed';
@@ -17,7 +17,7 @@ export const SETTLE_MS = 1500;
 export const MIN_GAP_MS = 10_000;
 
 const CLOSED: WaitingFolds = { old: false, away: false, limits: new Set() };
-const unfolded = (items: WaitingItem[]): WaitingFolds => ({ old: true, away: true, limits: new Set(items.map((i) => i.session.account)) });
+const unfolded = (items: WaitingItem[]): WaitingFolds => ({ old: true, away: true, limits: new Set(items.flatMap((i) => [limitKey(i.session.account, true), limitKey(i.session.account, false)])) });
 
 export interface WaitingApi {
   scan: () => Promise<WaitingAnswer>;

@@ -39,7 +39,9 @@ describe('composeNow', () => {
       session('busy', { status: 'busy', facts: facts() }),
       session('done', { facts: facts() }),
       session('quiet'),
-      session('old turn', { facts: facts({ lastTurnEnd: SINCE - 1 }) }),
+      session('old turn', { facts: facts({ turns: 0, lastTurnEnd: 0, didAt: 0 }) }),
+      session('interrupted', { facts: facts({ turns: 0, lastTurnEnd: 0 }) }),
+      session('cut off'),
       session('gone', { live: false, status: null, facts: facts() }),
       session('only renamed', { live: false, status: null, facts: facts({ turns: 0, lastTurnEnd: 0, didAt: 0 }) }),
       session('gone, unread', { live: false, status: null }),
@@ -48,10 +50,10 @@ describe('composeNow', () => {
       session('codex quiet', { agent: 'codex', lastActivity: SINCE - 1 }),
       session('codex unsure', { agent: 'codex', live: null, status: null }),
     ];
-    const waiting = [asks('asking', 'question'), asks('limited', 'usage-limit'), asks('broken', 'error')];
+    const waiting = [asks('asking', 'question'), asks('limited', 'usage-limit'), asks('broken', 'error'), asks('cut off', 'cut-off')];
     expect(groups({ sessions, waiting })).toEqual({
-      waiting: ['asking'], stopped: ['limited', 'broken'], working: ['busy', 'codex'], 
-      finished: ['done', 'codex done', 'codex unsure'], idle: ['quiet', 'old turn', 'codex quiet'], ended: ['gone', 'gone, unread'],
+      waiting: ['asking'], stopped: ['limited', 'broken', 'cut off'], working: ['busy', 'codex'], 
+      finished: ['done', 'interrupted', 'codex done', 'codex unsure'], idle: ['quiet', 'old turn', 'codex quiet'], ended: ['gone', 'gone, unread'],
     });
   });
 
@@ -89,7 +91,7 @@ describe('composeNow', () => {
     expect(seen(facts())).toBe(false);
   });
 
-  it('marks as old what was asked over two days ago and a limit that is over', () => {
+  it('marks as old what was asked over two days ago and a limit that ended over a day ago', () => {
     const old = (kind: string, text: string, since: number) => {
       const s = composeNow(inputs({ sessions: [session('a')], waiting: [asks('a', kind, text, since)] })).sessions;
       return [...(s?.waiting ?? []), ...(s?.stopped ?? [])][0].old;
@@ -100,8 +102,10 @@ describe('composeNow', () => {
     const limit = "You've hit your weekly limit · resets Dec 25 at";
     const zone = '(UTC)';
     const now = Date.UTC(2026, 11, 25, 3);
-    const holds = (hour: string) => composeNow(inputs({ at: now, sessions: [session('a')], waiting: [asks('a', 'usage-limit', `${limit} ${hour} ${zone}`, at)] })).sessions?.stopped[0];
-    expect(holds('2am')).toMatchObject({ old: true, limitResetsAt: Date.UTC(2026, 11, 25, 2) });
+    const holds = (hour: string, later = 0) => composeNow(inputs({ at: now + later, sessions: [session('a')], waiting: [asks('a', 'usage-limit', `${limit} ${hour} ${zone}`, at)] })).sessions?.stopped[0];
+    // Over for an hour: it stands still until he writes to it, and he may not know yet.
+    expect(holds('2am')).toMatchObject({ old: false, limitResetsAt: Date.UTC(2026, 11, 25, 2) });
+    expect(holds('2am', 24 * HOUR)).toMatchObject({ old: true });
     expect(holds('4am')).toMatchObject({ old: false });
   });
 

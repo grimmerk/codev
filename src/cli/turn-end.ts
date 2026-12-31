@@ -30,8 +30,10 @@ type End =
   /**
    * Nothing is asked: a prompt came after the last answer, the turn was
    * interrupted or is still going, or the conversation was compacted.
+   * `unanswered`: it ends in something the model had to go on with, a prompt
+   * or the results of its calls: the turn runs, or it was cut off.
    */
-  | { kind: 'open'; at: number };
+  | { kind: 'open'; at: number; unanswered?: true };
 
 /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -114,15 +116,20 @@ export const createTurnEndVisitor = () => {
   let resultsAt = 0;
   let batchId: unknown;
   let recap = '';
+  /** Read back, `turn_duration` comes before the records of the turn it ends. */
+  let turnOver = false;
 
   const done = (end: End): true => {
     answer = end;
     return true;
   };
 
+  const resultsOnly = (): End => ({ kind: 'open', at: resultsAt, ...(turnOver ? {} : { unanswered: true as const }) });
+
   const visit = (line: string): boolean => {
     // Read back, the newest comes first; the search ends before it gets to one of an earlier turn.
     if (!recap && line.includes('"away_summary"')) recap = recapIn(line);
+    if (line.includes('"turn_duration"') && line.includes('"type":"system"')) turnOver = true;
     if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"'))
       return false;
     let r: Json;
@@ -154,15 +161,15 @@ export const createTurnEndVisitor = () => {
       const id = r.type === 'assistant' ? r.message?.id : undefined;
       const calls = parts.filter((x) => x?.type === 'tool_use');
       if (id === undefined || (batchId !== undefined && id !== batchId))
-        return done({ kind: 'open', at: resultsAt });
+        return done(resultsOnly());
       batchId = id;
       const pending = calls.find((x) => !finished.has(x.id));
       return pending ? done(toolOf(pending, r)) : false;
     }
     if (r.type === 'user') {
-      return endsTheWait(r, parts)
-        ? done({ kind: 'open', at: msOf(r) })
-        : false;
+      if (!endsTheWait(r, parts)) return false;
+      const asksForMore = !turnOver && piecesOfRecord(r).some((p) => p.type === 'said' || p.type === 'from');
+      return done({ kind: 'open', at: msOf(r), ...(asksForMore ? { unanswered: true as const } : {}) });
     }
     const text = parts
       .filter((x) => x?.type === 'text' && typeof x.text === 'string')
@@ -194,7 +201,7 @@ export const createTurnEndVisitor = () => {
     result: (): TurnEnd | null => {
       const end: End | null =
         answer ??
-        (finished.size ? { kind: 'open', at: resultsAt } : null) ??
+        (finished.size ? resultsOnly() : null) ??
         (texts.length
           ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at }
           : null);

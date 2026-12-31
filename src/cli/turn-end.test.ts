@@ -129,6 +129,20 @@ describe('readTurnEnd', () => {
     }
   });
 
+  it('says whether the model still had to go on: a prompt or a result without an answer', () => {
+    const result = user([{ type: 'tool_result', tool_use_id: 't1' }]);
+    const over = { type: 'system', subtype: 'turn_duration', durationMs: 5, isSidechain: false, timestamp: AT };
+    expect(end(said('Done.'), typed('go on'))).toMatchObject({ kind: 'open', unanswered: true });
+    expect(end(typed('go'), called('Bash', { command: 'ls' }), result)).toMatchObject({ kind: 'open', unanswered: true });
+    for (const last of [
+      [result, over], // a tool that ends the turn
+      [result, user('[Request interrupted by user for tool use]')],
+      [result, user('This session is being continued', { isCompactSummary: true })],
+    ]) {
+      expect(end(typed('go'), called('Bash', { command: 'ls' }), ...last)).toEqual(expect.not.objectContaining({ unanswered: true }));
+    }
+  });
+
   it('many unclosed reminders take no time to speak of', () => {
     const started = Date.now();
     expect(

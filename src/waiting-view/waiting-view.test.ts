@@ -7,7 +7,7 @@ import { buildSessionListView, ListViewSession } from '../session-list-view';
 import { renderHook } from '../test-utils/render-hook';
 import { isAway, readAway, readWaiting, runWaitingCli, setAway } from '../waiting-service';
 import { MIN_GAP_MS, SETTLE_MS, useWaitingView, waitingEmptyMessage, WaitingApi } from './use-waiting-view';
-import { askOf, composeWaiting, itemKey, itemMatches, kindLabel, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
+import { askOf, composeWaiting, itemKey, itemMatches, kindLabel, limitKey, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
 
 const NOW = Date.parse('2026-12-24T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -33,24 +33,31 @@ describe('composeWaiting', () => {
     expect(ids(v.shown)).toEqual(['a', 'b', 'unsure']);
     expect([v.old, v.away]).toEqual([2, 1]);
     expect(v.limits).toEqual([
-      { account: 'main', count: 1, open: false, text: 'limit l3', reset: null },
-      { account: 'work', count: 2, open: false, text: 'limit l2', reset: null },
+      { key: 'main/holds', account: 'main', count: 1, open: false, text: 'limit l3', reset: null, over: false },
+      { key: 'work/holds', account: 'work', count: 2, open: false, text: 'limit l2', reset: null, over: false },
     ]);
   });
 
-  it('a usage limit that ended is an old stop, not a line that looks like a limit now', () => {
+  it('a usage limit that ended keeps its line for a day: the sessions stand still until he writes to them', () => {
     const at = (id: string, h: number, text: string) => ({ ...limit(id, h, 'main'), text });
     const over = at('over', 5, "You've hit your weekly limit · resets 8am (UTC)"); // written at 7:00, over at 8:00
     const holds = at('holds', 60, "You've hit your weekly limit · resets Dec 25 at 3pm (UTC)"); // old, and still in force
     const unclear = at('unclear', 60, 'limit reached');
-    const v = composeWaiting([over, holds, unclear], folds(), NOW);
-    expect(v.limits).toEqual([expect.objectContaining({ count: 1, reset: 'resets Dec 25 at 3pm' })]);
-    expect([v.old, v.shown]).toEqual([2, []]);
-    expect(ids(composeWaiting([over, holds, unclear], folds({ old: true }), NOW).shown)).toEqual(['over', 'unclear']);
+    const v = composeWaiting([over, { ...over, session: { ...over.session, sessionId: 'over2' } }, unclear], folds(), NOW);
+    expect(v.limits).toEqual([expect.objectContaining({ count: 2, reset: 'resets 8am', over: true })]);
+    expect([v.old, v.shown]).toEqual([1, []]);
+    // Another limit of the account still holds: a line each, since these can go on.
+    const both = (open: string[] = []) => composeWaiting([over, holds], folds({ limits: new Set(open) }), NOW);
+    expect(both().limits).toMatchObject([{ account: 'main', count: 1, reset: 'resets Dec 25 at 3pm', over: false }, { account: 'main', count: 1, reset: 'resets 8am', over: true }]);
+    expect(ids(both([limitKey('main', true)]).shown)).toEqual(['over']);
+    // Another day later it folds with the old ones.
+    const later = composeWaiting([over, unclear], folds(), NOW + 24 * HOUR);
+    expect([later.limits, later.old]).toEqual([[], 2]);
+    expect(ids(composeWaiting([over, unclear], folds({ old: true }), NOW + 24 * HOUR).shown)).toEqual(['over', 'unclear']);
   });
 
   it('nothing is lost when everything is unfolded', () => {
-    const v = composeWaiting(all, folds({ old: true, away: true, limits: new Set(['work', 'main']) }), NOW);
+    const v = composeWaiting(all, folds({ old: true, away: true, limits: new Set([limitKey('work', false), limitKey('main', false)]) }), NOW);
     expect(v.shown).toHaveLength(all.length);
     expect(ids(v.shown).slice(-1)).toEqual(['away']);
   });
@@ -58,6 +65,8 @@ describe('composeWaiting', () => {
   it('names a question that later turns covered, and a kind it does not know', () => {
     expect(kindLabel(item('a', 1, { detail: { laterTurns: 3 } }))).toBe('asked, 3 automatic turns ago');
     expect(kindLabel(item('a', 1, { detail: { recap: true } }))).toBe('asks, says its recap');
+    expect(kindLabel(item('a', 1, { detail: { cutOff: true } }))).toBe('asked, then it was cut off');
+    expect(kindLabel(item('a', 1, { kind: 'cut-off' }))).toBe('cut off in a turn');
     expect(kindLabel(item('a', 1, { kind: 'plan-review' }))).toBe('plan-review');
   });
 });

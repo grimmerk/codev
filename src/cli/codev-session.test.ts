@@ -1,12 +1,13 @@
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import { createRequire, syncBuiltinESMExports } from 'module';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runArchiveCli, runSessionCli, startAccount } from './codev-session';
+import { CliDeps, endedSessions, runArchiveCli, runSessionCli, startAccount } from './codev-session';
 import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 import { AgentsResult } from './waiting';
@@ -1559,6 +1560,29 @@ describe('codev session waiting', () => {
     expect(ids(waiting('--ended', '1'))).toEqual([ID_B]);
   });
 
+  it('a closed session of the user that a script gave one more turn is theirs still; a script\'s own run is not', () => {
+    const file = (id: string) => path.join(main.dir, 'projects', transcriptSlug(app), `${id}.jsonl`);
+    const lines = [said('Done.', NOW - 60 * MIN), said('It failed. Shall I roll it back?', NOW - MIN, 'sdk-cli')];
+    addSession(main, ID_D, app, { title: 'nightly import', at: 1, extra: lines }); // by `oneTurnCommand`
+    const script = '4444dddd-dddd-4ddd-8ddd-000000000005';
+    addSession(main, script, app, { at: 1, extra: [said('Shall I roll it back?', NOW - MIN, 'sdk-cli')] });
+    fs.unlinkSync(path.join(main.dir, 'sessions', '101.json'));
+    for (const id of [ID_D, script]) fs.utimesSync(file(id), NOW / 1000, NOW / 1000);
+    expect(waiting('--ended', '1').items.map((i: { text: string; session: { sessionId: string } }) => [i.session.sessionId, i.text])).toContainEqual([ID_D, 'It failed. Shall I roll it back?']);
+    expect(ids(waiting('--ended', '1'))).not.toContain(script);
+    expect(endedSessions([ID_D, script].map((sessionId) => ({ sessionId, account: 'main', file: file(sessionId) })))).toMatchObject([{ sessionId: ID_D, title: 'nightly import' }]);
+  });
+
+  it('a question that was open when the Mac restarted is still asked, once the session is open again', () => {
+    const call = { type: 'assistant', isSidechain: false, entrypoint: 'cli', timestamp: new Date(NOW - 60 * MIN).toISOString(),
+      message: { id: 'q', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'AskUserQuestion', input: { questions: [{ question: 'Drop the old table?' }] } }] } };
+    addSession(work, ID_C, api, { title: 'reports', at: 1, extra: [JSON.stringify(call)] });
+    register(work, ID_C, 103, { startedAt: NOW - 5 * MIN });
+    expect(waiting().items.find((i: { session: { sessionId: string } }) => i.session.sessionId === ID_C)).toMatchObject({
+      kind: 'question', text: 'Drop the old table?', waitedSeconds: 3600, detail: { cutOff: true },
+    });
+  });
+
   it('a time no date can hold costs nobody the list', () => {
     register(work, ID_C, 103, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: 1e16 });
     const r = waiting();
@@ -1592,6 +1616,45 @@ describe('codev session waiting', () => {
     const r = waiting();
     expect(ids(r)).toEqual([ID_B, ID_A]);
     expect(JSON.parse(r.stderr).warning).toContain('"work" (spawn claude ENOENT)');
+  });
+
+  it('says so when registrations could not be read: that is not "nobody waits"', () => {
+    const folder = path.join(work.dir, 'sessions');
+    fs.chmodSync(folder, 0);
+    try {
+      const r = waiting();
+      expect(ids(r)).toEqual([ID_A]);
+      expect(JSON.parse(r.stdout).warnings).toEqual([expect.stringContaining('the running sessions of "work" could not be listed')]);
+      expect(JSON.parse(run('list', '--live').stderr).warning).toContain('"work" could not be listed');
+    } finally {
+      fs.chmodSync(folder, 0o755);
+    }
+    // A file cut in the middle of a write, of a process that runs (this one).
+    const cut = (pid: number) => fs.writeFileSync(path.join(folder, `${pid}.json`), '{"pid":');
+    cut(process.pid);
+    expect(JSON.parse(waiting().stdout).warnings).toEqual([expect.stringContaining(`process ${process.pid} of "work" could not be read`)]);
+    fs.unlinkSync(path.join(folder, `${process.pid}.json`));
+    cut(99_999_999); // no process has it: the leftover of a crash
+    expect(JSON.parse(waiting().stdout).warnings).toEqual([]);
+  });
+
+  it('a file caught while Claude Code writes it anew is read once more', () => {
+    register(work, ID_C, process.pid, { status: 'waiting', waitingFor: 'input needed', updatedAt: NOW });
+    const node = createRequire(__filename)('fs');
+    const real = node.readFileSync;
+    let emptied = 0;
+    node.readFileSync = (file: unknown, ...rest: unknown[]) =>
+      String(file).endsWith(`${process.pid}.json`) && !emptied++ ? '' : real(file, ...rest);
+    syncBuiltinESMExports();
+    try {
+      const r = waiting();
+      expect(emptied).toBe(2);
+      expect(r.items.map((i: { kind: string }) => i.kind)).toContain('prompt');
+      expect(JSON.parse(r.stdout).warnings).toEqual([]);
+    } finally {
+      node.readFileSync = real;
+      syncBuiltinESMExports();
+    }
   });
 
   it('--pretty: two lines per item, newest first, older ones folded, counts last', () => {
