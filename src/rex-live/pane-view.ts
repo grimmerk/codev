@@ -225,8 +225,10 @@ export const openPane = async (
       for (let eof = false; !eof; ) {
         const part = await method('blob_read', { id: shot.id, offset, max_bytes: ANSWER_BYTES });
         if (typeof part?.data !== 'string' || (!part.data && !part.eof)) throw new Error('Rex gave an answer CodeV cannot read');
+        // The first part can begin inside a character: Rex gives U+FFFD, three bytes long, for each single byte of it.
+        const cut = tail ? 0 : /^\uFFFD{0,3}/.exec(part.data)[0].length;
         tail += part.data;
-        offset += Buffer.byteLength(part.data);
+        offset += Buffer.byteLength(part.data) - 2 * cut;
         eof = part.eof === true;
       }
       text = paintFromTail(shot.content, tail);

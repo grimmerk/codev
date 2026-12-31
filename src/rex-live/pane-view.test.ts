@@ -15,6 +15,8 @@ const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => b
   const answerOf = (b: Buffer, max: number) => {
     let n = 0;
     for (let size = 2; n < b.length && size <= max; n++) size += b[n] < 32 ? 6 : 1;
+    // It never ends inside a character.
+    while (n < b.length && (b[n] & 0xc0) === 0x80) n--;
     return b.subarray(0, n);
   };
   let formats = 0;
@@ -76,7 +78,7 @@ const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => b
     const from = messages.map((m) => m.kind).lastIndexOf('paint');
     return messages.slice(from).reduce((s, m) => s + (m.kind === 'paint' ? m.text : m.kind === 'output' ? Buffer.from(m.bytes).toString() : ''), '');
   };
-  return { opening, write, messages, calls, closed, shown, screen: () => screen, event: (e: Partial<RexEvent>) => onEvent({ kind: 'event', session: pane.session, block: '', type: '', payload: {}, ...e }), drop: () => drop(), pieces: (p: StreamPiece[]) => pieces(p) };
+  return { opening, write, messages, calls, call, closed, shown, screen: () => screen, event: (e: Partial<RexEvent>) => onEvent({ kind: 'event', session: pane.session, block: '', type: '', payload: {}, ...e }), drop: () => drop(), pieces: (p: StreamPiece[]) => pieces(p) };
 };
 
 beforeEach(() => void vi.useFakeTimers());
@@ -179,6 +181,23 @@ describe('a pane', () => {
     expect(text.startsWith('\x1b[?2004h')).toBe(true);
     expect(p.screen().endsWith(text.slice('\x1b[?2004h'.length))).toBe(true);
     expect(text.length).toBeGreaterThan(250_000);
+  });
+
+  it('a history whose end begins inside a character loses nothing where its parts join', async () => {
+    const line = `${'\x1b[m測\x1b[m\x1b[m'.repeat(20)}\r\n`;
+    let inside = 0;
+    // The end is read from a fixed number of bytes before it, so what stands last moves the beginning.
+    for (let more = 0; more < 12; more++) {
+      const p = await setup({ screen: `${line.repeat(2000)}❯${'x'.repeat(more)}` });
+      await vi.advanceTimersByTimeAsync(300);
+      await p.opening;
+      const parts = await Promise.all(p.call.mock.results.filter((_, n) => p.calls[n][0].endsWith('.blob_read')).map((r) => r.value));
+      expect(parts.length).toBeGreaterThan(1);
+      if (parts[0].data.startsWith('\uFFFD')) inside++;
+      expect(p.shown().length).toBeGreaterThan(200_000);
+      expect(p.screen().endsWith(p.shown())).toBe(true);
+    }
+    expect(inside).toBeGreaterThan(1);
   });
 
   it('a picture that could not be taken anew says so, until one can', async () => {
