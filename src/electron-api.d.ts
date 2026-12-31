@@ -741,7 +741,7 @@ interface IElectronAPI {
   // A pane of Rex shown live in the Term tab (src/rex-live).
   rexLivePanes: () => Promise<import('./rex-live/live-service').PanesAnswer>;
   rexLiveOpen: (view: number, target: import('./rex-live/live-service').OpenTarget) => Promise<import('./rex-live/live-service').OpenAnswer>;
-  rexLiveType: (view: number, input: import('./rex-live/pane-view').PaneInput) => Promise<import('./rex-live/live-service').InputAnswer>;
+  rexLiveType: (view: number, front: number, input: import('./rex-live/pane-view').PaneInput) => Promise<import('./rex-live/live-service').InputAnswer>;
   rexLiveRedraw: (view: number) => void;
   rexLiveClose: (view: number) => void;
   onRexLive: (callback: IpcCallback) => void;

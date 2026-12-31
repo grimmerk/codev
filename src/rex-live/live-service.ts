@@ -11,17 +11,20 @@ import { listPanes, nameOfPane, PaneInfo } from './panes';
 
 /** The Claude session in a pane. */
 export interface PaneSession {
+  /** '' while it has not registered: only its program is known. */
   sessionId: string;
   title: string;
+  /** Its process: with another one in front, what is typed would go elsewhere. */
+  pid: number;
 }
 
 /** What is shown in the pane's place, beside what comes from the pane itself. */
-export type LiveMessage = PaneMessage | { kind: 'is'; name: string; session: PaneSession | null };
+export type LiveMessage = PaneMessage | { kind: 'is'; name: string; session: PaneSession | null; front: number };
 
 export type ListedPane = RexPaneAddress & Pick<PaneInfo, 'name' | 'about'> & { session: string; claude?: PaneSession };
 
 export type PanesAnswer = { ok: true; panes: ListedPane[] } | { ok: false; message: string };
-export type OpenAnswer = { ok: true; name: string; claude: PaneSession | null; address: RexPaneAddress } | { ok: false; message: string };
+export type OpenAnswer = { ok: true; name: string; claude: PaneSession | null; front: number; address: RexPaneAddress } | { ok: false; message: string };
 export type InputAnswer = { ok: true } | { ok: false; message: string };
 
 /** A pane, or the process of a running session that is in one. */
@@ -37,9 +40,12 @@ export interface LiveServiceDeps {
    */
   readClaudes: () => (pids: number[]) => Promise<PaneSession | null>;
   send: (view: number, messages: LiveMessage[]) => void;
-  /** How long to wait for more changes before the pane is asked what it is now. */
-  settleMs?: number;
+  /** After a change, when the pane is asked what it is now. */
+  looksMs?: readonly number[];
 }
+
+/** Several times: a session registers, or gets its name, seconds after its program began. */
+const LOOKS_MS = [300, 1000, 3000, 10_000] as const;
 
 const reason = (e: unknown): string => ((e as Error)?.message ?? String(e)).split('\n')[0];
 
@@ -58,14 +64,42 @@ const pathOf = (endpoint: string): string => {
 const pidsOf = (process: any): number[] =>
   [process?.foreground, ...(Array.isArray(process?.ancestors) ? process.ancestors : [])].flatMap((p) => (Number.isInteger(p?.pid) ? [p.pid] : []));
 
+const AGENTS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' };
+
+/** The agent in front by its program alone, when it is one. */
+const agentOf = (process: any): PaneSession | null => {
+  const p = process?.foreground;
+  for (const said of [p?.script, p?.argv0, p?.name]) {
+    const title = typeof said === 'string' ? AGENTS[said.split('/').pop()] : undefined;
+    if (title && Number.isInteger(p.pid)) return { sessionId: '', title, pid: p.pid };
+  }
+  return null;
+};
+
 const processOf = (control: RexControl, pane: PaneRef): Promise<any> =>
   control.call('com.superlogical.terminal.process', { session_id: pane.session, block_id: pane.block, args: {} });
 
+interface Shown {
+  id: number;
+  view: PaneView | null;
+  /** Counts the programs in front that matter. What is typed names the one it is meant for. */
+  front: number;
+  /** Asks Rex which program is in front, and takes note of it. */
+  askFront: () => Promise<void>;
+  looks: (ReturnType<typeof setTimeout> | undefined)[];
+}
+
+/**
+ * **Typing belongs to the program in front.** The page shows its name; as soon as Rex says that another one is in front
+ * (the session ended, or was stopped with ⌃Z), nothing meant for the first is passed on, also not what is on its way.
+ * Rex's event about it comes 0.2 to 1 second late, its answer to a question at once (0.3 ms): so each key asks first.
+ */
 export const createLiveService = (deps: LiveServiceDeps) => {
-  let current: { id: number; view: PaneView | null } | null = null;
+  let current: Shown | null = null;
 
   const close = (id?: number) => {
     if (!current || (id !== undefined && current.id !== id)) return;
+    current.looks.forEach((t) => clearTimeout(t));
     current.view?.close();
     current = null;
   };
@@ -96,7 +130,7 @@ export const createLiveService = (deps: LiveServiceDeps) => {
 
   const open = async (id: number, target: OpenTarget): Promise<OpenAnswer> => {
     close();
-    const mine: { id: number; view: PaneView | null } = { id, view: null };
+    const mine: Shown = { id, view: null, front: 0, askFront: async () => undefined, looks: [] };
     current = mine;
     const gone = () => current !== mine;
     try {
@@ -105,27 +139,48 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       const path = pathOf(address.endpoint);
 
       let is: { name: string; claude: PaneSession | null } | null = null;
-      let timer: ReturnType<typeof setTimeout> | null = null;
       let changedBefore = false;
+      const nowIs = (now: { name: string; claude: PaneSession | null }) => {
+        const [was, claude] = [is.claude, now.claude];
+        if (now.name === is.name && claude?.pid === was?.pid && claude?.sessionId === was?.sessionId && claude?.title === was?.title) return;
+        if (claude?.pid !== was?.pid) mine.front++;
+        is = now;
+        deps.send(id, [{ kind: 'is', name: now.name, session: claude, front: mine.front }]);
+      };
       const lookAgain = () => {
         // Not known yet what it is: the answer on its way may be from before the change.
         if (!is) changedBefore = true;
-        if (!is || timer || gone()) return;
-        timer = setTimeout(async () => {
-          timer = null;
-          const now = await identify().catch((): null => null);
-          if (!now || gone() || (now.name === is.name && now.claude?.sessionId === is.claude?.sessionId && now.claude?.title === is.claude?.title)) return;
-          is = now;
-          deps.send(id, [{ kind: 'is', name: now.name, session: now.claude }]);
-        }, deps.settleMs ?? 300);
+        if (!is || gone()) return;
+        (deps.looksMs ?? LOOKS_MS).forEach((ms, i) => {
+          // Changes that keep coming do not put off the first look.
+          if (i === 0 && mine.looks[0]) return;
+          clearTimeout(mine.looks[i]);
+          mine.looks[i] = setTimeout(async () => {
+            mine.looks[i] = undefined;
+            const now = await identify().catch((): null => null);
+            if (now && !gone()) nowIs(now);
+          }, ms);
+        });
+      };
+      /** Rex names the program in front in the event itself: nothing is asked before typing stops. */
+      const onFront = (process: any) => {
+        const pids = pidsOf(process);
+        if (is?.claude && pids.length && !pids.includes(is.claude.pid) && !gone()) nowIs({ name: is.name, claude: agentOf(process) });
+        lookAgain();
+      };
+      mine.askFront = async () => {
+        const process = await processOf(mine.view.control, address);
+        if (!pidsOf(process).length || !is?.claude || pidsOf(process).includes(is.claude.pid)) return;
+        onFront(process);
       };
       const identify = async () => {
         const control = mine.view?.control;
         if (!control) return null;
         const [name, process] = await Promise.all([nameOfPane(control, address), processOf(control, address)]);
-        // The program in front, else the session it was opened for: a tool of it can be in front for a while.
-        const pids = [...pidsOf(process), ...('pid' in target ? [target.pid] : [])];
-        return { name: name ?? is?.name ?? 'a pane without a tab', claude: await deps.readClaudes()(pids) };
+        // The process the pane was opened for counts only while Rex names none: it can be stopped behind a shell.
+        const inFront = pidsOf(process);
+        const pids = inFront.length || !('pid' in target) ? inFront : [target.pid];
+        return { name: name ?? is?.name ?? 'a pane without a tab', claude: (await deps.readClaudes()(pids)) ?? agentOf(process) };
       };
 
       const view = await openPane(
@@ -135,6 +190,7 @@ export const createLiveService = (deps: LiveServiceDeps) => {
             if (!gone()) deps.send(id, messages);
           },
           onChanged: lookAgain,
+          onFront,
         },
         {
           connect: async (onEvent, onClose) => {
@@ -157,21 +213,37 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       if (!found || gone()) return { ok: false, message: 'closed' };
       is = found;
       if (changedBefore) lookAgain();
-      return { ok: true, name: found.name, claude: found.claude, address };
+      return { ok: true, name: found.name, claude: found.claude, front: mine.front, address };
     } catch (e) {
       if (!gone()) close();
       return { ok: false, message: reason(e) };
     }
   };
 
-  const type = async (id: number, input: PaneInput): Promise<InputAnswer> => {
-    if (current?.id !== id || !current.view) return { ok: false, message: 'this terminal is not shown any more' };
+  const typeNow = async (id: number, front: number, input: PaneInput): Promise<InputAnswer> => {
+    const refused = (): InputAnswer | null => {
+      if (current?.id !== id || !current.view) return { ok: false, message: 'this terminal is not shown any more' };
+      return current.front === front ? null : { ok: false, message: 'another program is in this pane now' };
+    };
+    const no = refused();
+    if (no) return no;
     try {
+      await current.askFront();
+      const late = refused();
+      if (late) return late;
       await current.view.type(input);
       return { ok: true };
     } catch (e) {
       return { ok: false, message: reason(e) };
     }
+  };
+
+  /** One after the other, or the question before each key would let them overtake each other. */
+  let typing: Promise<unknown> = Promise.resolve();
+  const type = (id: number, front: number, input: PaneInput): Promise<InputAnswer> => {
+    const mine = typing.then(() => typeNow(id, front, input));
+    typing = mine;
+    return mine;
   };
 
   const redraw = (id: number) => {

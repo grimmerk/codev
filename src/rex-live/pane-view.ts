@@ -88,8 +88,10 @@ export const openPane = async (
   pane: PaneRef,
   handlers: {
     onMessages: (messages: PaneMessage[]) => void;
-    /** Another program is in front in the pane, or names or tabs of its session changed. */
+    /** Names or tabs of its session changed. */
     onChanged?: () => void;
+    /** Another program is in front in the pane: Rex's `process_changed`, with `foreground` and `ancestors`. */
+    onFront?: (process: any) => void;
   },
   deps: PaneDeps,
 ): Promise<PaneView> => {
@@ -185,7 +187,7 @@ export const openPane = async (
     // It follows every change of a name, a tab or a pane (reference/events in Rex's docs).
     if (event.type === 'session_view_changed' && event.session === pane.session) handlers.onChanged?.();
     if (event.block !== pane.block) return;
-    if (event.type === 'process_changed') handlers.onChanged?.();
+    if (event.type === 'process_changed') handlers.onFront?.(event.payload);
     else if (event.type === 'block_closed') end('This terminal was closed in Rex.');
   };
 

@@ -18,7 +18,7 @@ const NONCE = 77n;
 const snapshot = Buffer.from([...Buffer.from('GHOSTSNP\x01\x00', 'latin1'), 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /** Two panes, `api tests` and `docs`, on a socket: enough of a Rex server for the service. */
-const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void> } = {}) => {
+const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void>; looksMs?: number[] } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rexl-'));
   // A space, as in the real path under "Application Support".
   fs.mkdirSync(path.join(dir, 'a b'));
@@ -27,6 +27,9 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProce
   const open = { control: new Set<Socket>(), data: new Set<Socket>() };
   const names: Record<string, string> = { [id('session', 1)]: 'api tests', [id('session', 2)]: 'docs' };
   const foreground: Record<string, number> = { [id('block', 1)]: 501, [id('block', 2)]: 502 };
+  /** The name of the program in front, where it matters. */
+  const program: Record<string, string> = {};
+  const processOf = (block: string) => ({ foreground: { pid: foreground[block], name: program[block] ?? 'zsh', cwd: '/work/acme' }, ancestors: [{ pid: 400, name: 'login' }] });
   const send = (s: Socket, data: Buffer | object) => s.write(u8(Buffer.isBuffer(data) ? encodeFrame(data, 2) : encodeFrame(Buffer.from(JSON.stringify(data)), 1)));
   const answer = (method: string, p: any): any => {
     if (method === 'session.list' || method === 'session.attach_all') return { sessions: Object.entries(names).map(([session_id, label]) => ({ session_id, label })) };
@@ -35,7 +38,7 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProce
       return { session_id: p.session_id, label: names[p.session_id], windows: [{ label: 'Window 0a1b2c3d', layers: [{ blocks: [{ block_id: id('block', n), creator_name: 'com.superlogical.terminal' }] }] }] };
     }
     if (method === 'data.connect') return { ticket: Buffer.alloc(16, Number(p.block_id.slice(-1))).toString('base64url') };
-    if (method.endsWith('.process')) return { foreground: { pid: foreground[p.block_id], name: 'zsh', cwd: '/work/acme' }, ancestors: [] };
+    if (method.endsWith('.process')) return processOf(p.block_id);
     if (method.endsWith('.size')) return { columns: 150, rows: 42 };
     if (method.endsWith('.format')) return { content: `screen of ${p.block_id.slice(-1)}` };
     return {};
@@ -83,6 +86,14 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProce
     open,
     names,
     foreground,
+    /** Rex says at once that another program is in front, and which. */
+    front: (n: number, pid: number, name = 'zsh') => {
+      const block = id('block', n);
+      foreground[block] = pid;
+      program[block] = name;
+      const event = { type: 'block_event', payload: { block_id: block, name: 'process_changed', payload: processOf(block) } };
+      open.control.forEach((c) => send(c, { type: 'event', seq: 1, payload: { type: 'session_event', payload: { session_id: id('session', n), event } } }));
+    },
     output: (s: string) => open.data.forEach((d) => send(d, Buffer.from(s))),
     event: (session: string, type: string, payload = {}) =>
       open.control.forEach((c) => send(c, { type: 'event', seq: 1, payload: { type: 'session_event', payload: { session_id: session, event: { type, payload } } } })),
@@ -108,14 +119,14 @@ afterEach(() => {
 const setup = async (opts: Parameters<typeof fakeRex>[0] = {}) => {
   const rex = await fakeRex(opts);
   const sent: Record<number, LiveMessage[]> = {};
-  const claude: Record<number, PaneSession> = { 501: { sessionId: 'aaaa', title: 'fix login' } };
+  const claude: Record<number, PaneSession> = { 501: { sessionId: 'aaaa', title: 'fix login', pid: 501 } };
   const at = (n: number) => ({ endpoint: rex.endpoint, session: id('session', n), block: id('block', n) });
   const service = createLiveService({
     endpoint: async () => rex.endpoint,
     paneOf: async (pid) => (pid === 501 ? at(1) : { message: 'Rex did not confirm which pane the session is in.' }),
     readClaudes: () => async (pids) => pids.map((p) => claude[p]).find(Boolean) ?? null,
     send: (view, messages) => (sent[view] ??= []).push(...messages),
-    settleMs: 5,
+    looksMs: opts.looksMs ?? [5, 60],
   });
   stops.push(() => service.close(), rex.stop);
   return { rex, service, sent, claude, at };
@@ -129,7 +140,7 @@ describe('the live view of a Rex pane', () => {
     expect(await service.panes()).toEqual({
       ok: true,
       panes: [
-        { ...at(1), name: 'api tests', about: 'zsh · acme', claude: { sessionId: 'aaaa', title: 'fix login' } },
+        { ...at(1), name: 'api tests', about: 'zsh · acme', claude: { sessionId: 'aaaa', title: 'fix login', pid: 501 } },
         { ...at(2), name: 'docs', about: 'zsh · acme' },
       ],
     });
@@ -149,9 +160,9 @@ describe('the live view of a Rex pane', () => {
     await service.open(1, { address: at(1) });
     await service.open(2, { address: at(2) });
     rex.calls.length = 0;
-    expect(await service.type(1, { kind: 'text', text: 'y' })).toMatchObject({ ok: false });
+    expect(await service.type(1, 0, { kind: 'text', text: 'y' })).toMatchObject({ ok: false });
     expect(typed(rex.calls)).toEqual([]);
-    expect(await service.type(2, { kind: 'text', text: 'y' })).toEqual({ ok: true });
+    expect(await service.type(2, 0, { kind: 'text', text: 'y' })).toEqual({ ok: true });
     expect(typed(rex.calls).map((c) => c.payload.block_id)).toEqual([id('block', 2)]);
   });
 
@@ -183,7 +194,60 @@ describe('the live view of a Rex pane', () => {
     rex.names[id('session', 1)] = 'renamed';
     rex.event(id('session', 1), 'session_view_changed', { revision: 9 });
     await until(() => sent[1].some((m) => m.kind === 'is'));
-    expect(sent[1].find((m) => m.kind === 'is')).toEqual({ kind: 'is', name: 'renamed', session: null });
+    expect(sent[1].find((m) => m.kind === 'is')).toMatchObject({ kind: 'is', name: 'renamed', session: null });
+  });
+
+  it('typing belongs to the program in front: a session that is stopped or ends takes it along', async () => {
+    const { rex, service, sent } = await setup({ looksMs: [60, 90] });
+    const opened = await service.open(1, { pid: 501 });
+    expect(opened).toMatchObject({ ok: true, front: 0, claude: { title: 'fix login' } });
+    rex.calls.length = 0;
+    // ⌃Z: the session still runs, the shell is in front.
+    rex.front(1, 400);
+    await until(() => !!sent[1]?.some((m) => m.kind === 'is'));
+    expect(rex.calls).toEqual([]); // known from the event itself, before anything was asked
+    expect(sent[1].filter((m) => m.kind === 'is')).toEqual([{ kind: 'is', name: 'api tests', session: null, front: 1 }]);
+    // Keys that were on their way to the session.
+    expect(await service.type(1, 0, { kind: 'text', text: 'yes, go on' })).toEqual({ ok: false, message: expect.stringContaining('another program') });
+    expect(typed(rex.calls)).toEqual([]);
+    await until(() => rex.calls.filter((c) => c.method.endsWith('.process')).length === 2);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sent[1].filter((m) => m.kind === 'is')).toHaveLength(1);
+    expect(await service.type(1, 1, { kind: 'text', text: 'ls' })).toEqual({ ok: true });
+  });
+
+  it('every key asks first: Rex tells of a change only up to a second later', async () => {
+    const { rex, service, sent } = await setup({ looksMs: [5000] });
+    await service.open(1, { pid: 501 });
+    rex.calls.length = 0;
+    rex.foreground[id('block', 1)] = 400; // no event yet
+    const keys = ['a', 'b'].map((text) => service.type(1, 0, { kind: 'text', text }));
+    for (const r of await Promise.all(keys)) expect(r).toEqual({ ok: false, message: expect.stringContaining('another program') });
+    expect(typed(rex.calls)).toEqual([]);
+    expect(sent[1].filter((m) => m.kind === 'is')).toMatchObject([{ session: null, front: 1 }]);
+  });
+
+  it('keys keep their order', async () => {
+    const { rex, service } = await setup();
+    await service.open(1, { pid: 501 });
+    await Promise.all([...'abcdef'].map((text) => service.type(1, 0, { kind: 'text', text })));
+    expect(typed(rex.calls).map((c) => c.payload.args.data).join('')).toBe('abcdef');
+  });
+
+  it('a session that starts in a shown shell is known by its program, and by its name once it has one', async () => {
+    const { rex, service, sent, claude, at } = await setup();
+    expect(await service.open(1, { address: at(2) })).toMatchObject({ claude: null, front: 0 });
+    rex.front(2, 777, 'claude');
+    const is = () => (sent[1] ?? []).filter((m) => m.kind === 'is');
+    await until(() => is().length === 1);
+    expect(is()[0]).toMatchObject({ session: { title: 'Claude Code', pid: 777 }, front: 1 });
+    // It registers later than the first look.
+    claude[777] = { sessionId: 'bbbb', title: 'new one', pid: 777 };
+    await until(() => is().length === 2);
+    expect(is()[1]).toMatchObject({ session: { title: 'new one' }, front: 1 });
+    rex.front(2, 502);
+    await until(() => is().length === 3);
+    expect(is()[2]).toMatchObject({ session: null, front: 2 });
   });
 
   it('a program that changes while the pane is being opened is told too', async () => {

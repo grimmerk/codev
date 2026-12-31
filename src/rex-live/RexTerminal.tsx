@@ -45,6 +45,8 @@ const button: CSSProperties = {
 export interface ShownPane {
   name: string;
   claude: PaneSession | null;
+  /** Which of the programs in front it is (live-service.ts). */
+  front: number;
   address: RexPaneAddress;
 }
 
@@ -234,12 +236,12 @@ export const RexTerminal: FC<{
             fitSoon();
           });
         } else if (m.kind === 'is') {
-          // Another session in the same pane: what is typed was meant for the one before.
-          if (isRef.current?.claude?.sessionId !== m.session?.sessionId) {
+          // Another program in front: what is typed was meant for the one before.
+          if (isRef.current?.front !== m.front) {
             if (guardRef.current.typing()) say('Another program is in this pane now. Typing was stopped.');
             stopTyping();
           }
-          setIs((was) => was && { ...was, name: m.name, claude: m.session });
+          setIs((was) => was && { ...was, name: m.name, claude: m.session, front: m.front });
         } else if (m.kind === 'ended') {
           stopTyping();
           setState({ kind: 'over', message: m.message });
@@ -270,7 +272,7 @@ export const RexTerminal: FC<{
       .then((answer: OpenAnswer) => {
         if (viewRef.current !== view) return;
         if (answer.ok) {
-          setIs({ name: answer.name, claude: answer.claude, address: answer.address });
+          setIs({ name: answer.name, claude: answer.claude, front: answer.front, address: answer.address });
           setState((s) => (s.kind === 'over' ? s : { kind: 'live' }));
         } else {
           // The pane may be gone, and the session in another one by now.
@@ -318,7 +320,7 @@ export const RexTerminal: FC<{
     (input: PaneInput) => {
       const view = viewRef.current;
       window.electronAPI
-        .rexLiveType(view, input)
+        .rexLiveType(view, isRef.current?.front ?? -1, input)
         .then((r) => {
           if (r.ok || viewRef.current !== view) return;
           stopTyping();
