@@ -23,6 +23,8 @@ const FONT_FAMILY = '"Meslo LG S for Powerline", "MesloLGS NF", "Hack Nerd Font"
 const MOUSE_MODES = new Set([9, 1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016]);
 const HISTORY_LINES = 5000;
 const HINT_MS = 3000;
+/** After the last change of the letters' size, such as while a window is being dragged larger. */
+const SETTLED_MS = 150;
 
 const chip: CSSProperties = {
   flexShrink: 0,
@@ -101,6 +103,25 @@ export const RexTerminal: FC<{
     field.style.fontSize = `${term.options.fontSize}px`;
   }, []);
 
+  /**
+   * xterm.js keeps its scroll position in pixels of the size before (6.0.0, `Viewport._sync`): the scrollbar would be
+   * off, and the first turn of the wheel would do nothing. A picture drawn at the new size puts it right.
+   */
+  const redrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const redrawWhenSettled = useCallback(() => {
+    if (redrawTimerRef.current) clearTimeout(redrawTimerRef.current);
+    redrawTimerRef.current = setTimeout(() => {
+      if (stateRef.current.kind === 'opening') redrawWhenSettled();
+      else if (viewRef.current) window.electronAPI.rexLiveRedraw(viewRef.current);
+    }, SETTLED_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (redrawTimerRef.current) clearTimeout(redrawTimerRef.current);
+    },
+    [],
+  );
+
   const fit = useCallback(() => {
     const term = termRef.current;
     const box = boxRef.current;
@@ -116,10 +137,13 @@ export const RexTerminal: FC<{
       font: term.options.fontSize,
       zoom: ZOOMS[zoomRef.current],
     });
-    if (size !== term.options.fontSize) term.options.fontSize = size;
+    if (size !== term.options.fontSize) {
+      term.options.fontSize = size;
+      redrawWhenSettled();
+    }
     if (zoomRef.current) box.scrollTop = box.scrollHeight;
     placeField();
-  }, [placeField]);
+  }, [placeField, redrawWhenSettled]);
 
   /** The size of a cell is known only after a font was drawn, so the first answer is looked at again. */
   const fitSoon = useCallback(() => {
