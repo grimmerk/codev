@@ -10,7 +10,7 @@ import { CSSProperties, FC, useCallback, useEffect, useRef, useState } from 'rea
 import { createPortal } from 'react-dom';
 
 import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { fontFor, ZOOMS } from './fit';
+import { fitFont, Fitted, ZOOMS } from './fit';
 import { planKey } from './keys';
 import { followView, newViewId } from './live-client';
 import type { LiveMessage, OpenAnswer, OpenTarget, PaneSession } from './live-service';
@@ -68,6 +68,7 @@ export const RexTerminal: FC<{
   const viewRef = useRef(0);
   const guardRef = useRef(createTypingGuard(() => performance.now()));
   const zoomRef = useRef(0);
+  const fittedRef = useRef<Fitted | null>(null);
   /** A picture from Rex is being drawn: what changes now is its doing. */
   const drawingRef = useRef(false);
   const [state, setState] = useState<State>({ kind: 'opening' });
@@ -132,16 +133,19 @@ export const RexTerminal: FC<{
     const box = boxRef.current;
     const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
     if (!term || !box || !screen || !screen.offsetWidth) return;
-    const size = fontFor({
-      width: box.clientWidth - 16,
-      height: box.clientHeight - 6,
+    // The outer size: that of the inside changes with the scrollbars.
+    const input = {
+      width: box.offsetWidth - 16,
+      height: box.offsetHeight - 6,
       cols: term.cols,
       rows: term.rows,
       cellWidth: screen.offsetWidth / term.cols,
       cellHeight: screen.offsetHeight / term.rows,
       font: term.options.fontSize,
       zoom: ZOOMS[zoomRef.current],
-    });
+    };
+    fittedRef.current = fitFont(input, fittedRef.current);
+    const size = fittedRef.current.font;
     if (size !== term.options.fontSize) {
       term.options.fontSize = size;
       redrawWhenSettled();

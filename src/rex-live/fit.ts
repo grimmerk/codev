@@ -20,6 +20,26 @@ export interface FitInput {
   zoom: number;
 }
 
+/** What was chosen last, and for which space and pane. */
+export interface Fitted {
+  key: string;
+  font: number;
+  shrunk: boolean;
+}
+
+/**
+ * The next size after `last`. xterm.js rounds its cells to whole pixels of the screen, so at some sizes a smaller font
+ * says that the larger one fits, and the larger one that it does not, for ever. So once it became smaller, it does not
+ * grow again until the space, the pane or the zoom is another.
+ */
+export const fitFont = (i: FitInput, last: Fitted | null): Fitted => {
+  const key = [i.width, i.height, i.cols, i.rows, i.zoom].join();
+  const same = last?.key === key ? last : null;
+  const wanted = fontFor(i);
+  const font = same?.shrunk ? Math.min(same.font, wanted) : wanted;
+  return { key, font, shrunk: !!same && (same.shrunk || font < same.font) };
+};
+
 /** The font size, in half pixels: what xterm.js draws sharply enough. */
 export const fontFor = (i: FitInput): number => {
   if (!(i.width > 0 && i.height > 0 && i.cellWidth > 0 && i.cellHeight > 0)) return i.font;
