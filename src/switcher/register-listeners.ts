@@ -14,6 +14,7 @@ import type {
   SetStateAction,
 } from 'react';
 import { VSWindow as VSWindowModel } from '@prisma/client';
+import { type Holder, holderOf, keyboardGoal } from '../answer-question/keyboard';
 import type { PointerPoint } from '../hover-selection';
 import { sessionsTurnedIdle } from '../idle-refresh';
 import type { IdleSeen } from '../idle-refresh';
@@ -428,6 +429,11 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
   // - Projects: always refetch (complements tab-switch which doesn't refetch projects)
   // - Sessions: only refetch if sessions tab is active (tab-switch already fetches on entry)
   let panelPressedAt = 0;
+  /** Who has the keys, when it is somebody in the side panel (answer-question/keyboard.ts decides what follows). */
+  const holderInPanel = (): Holder | null => {
+    const at = document.activeElement;
+    return at?.closest('[data-session-panel]') ? holderOf(at) : null;
+  };
   document.addEventListener(
     'pointerdown',
     (e) => {
@@ -444,7 +450,8 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
       const selection = window.getSelection();
       const selected = !!selection?.toString() && !!selection.anchorNode?.parentElement?.closest('[data-session-panel]');
       if (selected) selection!.removeAllRanges();
-      if (selected || document.activeElement?.closest('[data-session-panel] textarea')) refocusRespectingLayers();
+      const inPanel = holderInPanel();
+      if ((selected || inPanel) && keyboardGoal('panel', inPanel ?? 'nowhere', { what: 'search asked for' }) === 'sessions') refocusRespectingLayers();
     }, 60);
   });
   window.electronAPI.onFocusWindow((_event: any) => {
@@ -507,10 +514,12 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
       // An empty box keeps the focus only when it was just clicked: left
       // focused from earlier, it would take the next search, and Enter would
       // send that to a session.
-      const box = document.activeElement?.closest('[data-session-panel] textarea, [data-multi-reply] textarea') as HTMLTextAreaElement | null;
-      if (box && (box.value || Date.now() - panelPressedAt < 1000)) return;
+      const justClicked = Date.now() - panelPressedAt < 1000;
+      const box = document.activeElement?.closest('[data-multi-reply] textarea') as HTMLTextAreaElement | null;
+      if (box && (box.value || justClicked)) return;
       if (window.getSelection()?.anchorNode?.parentElement?.closest('[data-session-panel]') && window.getSelection()?.toString()) return;
-      refocusRespectingLayers();
+      const holder = holderInPanel() ?? 'nowhere';
+      if (keyboardGoal('panel', holder, { what: 'window came back', asked: false, justClicked }) === 'sessions') refocusRespectingLayers();
     }, 50);
   });
 

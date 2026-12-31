@@ -48,8 +48,10 @@ export type Happened =
   | { what: 'reply came back'; done: boolean; away: boolean }
   /** ⌘1 to ⌘9 with no question open: they quote. `afterCard`: a question just went, or its card left the keys where they are. */
   | { what: 'quote by number'; afterCard: boolean }
-  /** The window is shown again, and nothing in the view has the keyboard. `asked`: a question is on screen. */
-  | { what: 'window came back'; asked: boolean }
+  /** The window has the focus again. `asked`: a question is on screen; `justClicked`: the click that brought it back was here. */
+  | { what: 'window came back'; asked: boolean; justClicked?: boolean }
+  /** The switcher was opened by its shortcut or icon: what is typed next is a search. */
+  | { what: 'search asked for' }
   /** Something in the side panel was clicked. */
   | { what: 'panel clicked' }
   /** ↑ or ↓ in the side panel. */
@@ -85,7 +87,15 @@ export const keyboardGoal = (view: View, holder: Holder, event: Happened): Goal 
       // The number was meant for the question. A quote would bring the keys to the reply box, and the next ⌘↩ would send it.
       return event.afterCard ? 'stay' : 'reply';
     case 'window came back':
+      // What was begun goes on, and a question may have gone while the person was away: that key would act in the list.
+      if (isOf(holder, 'card', 'own text', 'messages', 'reply')) return 'stay';
+      if (holder === 'empty reply' && (view !== 'panel' || event.justClicked)) return 'stay';
+      // Left focused from earlier, an empty reply box in the panel would take the next search, and ↩ would send that.
+      if (view === 'panel') return 'sessions';
       return event.asked ? 'messages' : 'reply';
+    case 'search asked for':
+      // Not from an open question: letters do nothing there, but its ⌘↩ would open a session from the search box.
+      return isOf(holder, 'card', 'own text') ? 'stay' : 'sessions';
     case 'panel clicked':
       // A button there must not leave ↑ ↓ dead; a field, or the question, keeps what it was clicked for.
       return isOf(holder, 'nowhere', 'messages') ? 'sessions' : 'stay';
