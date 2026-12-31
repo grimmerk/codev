@@ -6,8 +6,9 @@
  * Rex (a macOS terminal, `com.superlogical.rex`) has two processes:
  * a server that owns every terminal, and the app, a client that shows them.
  * In its words a session holds windows (tabs), a window holds blocks (panes).
- * Measured with Rex 1.0.1 / 1.0.2, API revision 31; the API has no published
- * document, so CodeV uses the CLI with `--json`, not the server's socket.
+ * Measured with Rex 1.0.1 / 1.0.2, API revision 31. CodeV uses the CLI with
+ * `--json` here: it finds the user's server, and its forms are for scripts.
+ * Only the live view (src/rex-live) talks to the server's socket.
  */
 
 export const REX_BUNDLE_ID = 'com.superlogical.rex';
