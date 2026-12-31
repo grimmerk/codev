@@ -3476,7 +3476,8 @@ const sessionLoadIpc = registerSessionLoadIpc({
 import { registerRexLiveIpc } from './main/ipc/rex-live';
 registerRexLiveIpc({
   page: () => getSwitcherWindow()?.webContents,
-  titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
+  titleOf: async (sessionId, cwd, accountLabel) =>
+    lookUpSession(sessionId, cwd, accountLabel).title,
 });
 
 import { registerSessionMarksIpc } from './main/ipc/session-marks';
