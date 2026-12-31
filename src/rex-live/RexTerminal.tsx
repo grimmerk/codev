@@ -418,6 +418,7 @@ export const RexTerminal: FC<{
     }
     if (!guard.allows(pick(e))) {
       e.preventDefault();
+      if (e.key === 'Enter' && !e.repeat) say('↩ was not sent: it came right after typing began. Press it again.');
       return;
     }
     if (plan.kind === 'field') return;
@@ -429,12 +430,13 @@ export const RexTerminal: FC<{
   const takeText = () => {
     const field = fieldRef.current;
     if (!field) return;
-    const text = field.value.replace(/[\x00-\x1f\x7f]/g, ''); // eslint-disable-line no-control-regex
+    const text = field.value.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ''); // eslint-disable-line no-control-regex
     field.value = '';
     field.style.opacity = '0';
     if (!text || !guardRef.current.typing()) return;
     termRef.current?.scrollToBottom();
-    send({ kind: 'text', text });
+    // Several lines at once (dictation, a snippet) are a paste: typed, each line break would be a ↩.
+    send({ kind: text.includes('\n') ? 'paste' : 'text', text });
   };
 
   const down = useRef({ x: 0, y: 0 });
