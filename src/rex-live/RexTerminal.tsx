@@ -111,8 +111,10 @@ export const RexTerminal: FC<{
   const redrawWhenSettled = useCallback(() => {
     if (redrawTimerRef.current) clearTimeout(redrawTimerRef.current);
     redrawTimerRef.current = setTimeout(() => {
+      // Left meanwhile: coming back draws it anew.
+      if (!viewRef.current) return;
       if (stateRef.current.kind === 'opening') redrawWhenSettled();
-      else if (viewRef.current) window.electronAPI.rexLiveRedraw(viewRef.current);
+      else window.electronAPI.rexLiveRedraw(viewRef.current);
     }, SETTLED_MS);
   }, []);
   useEffect(
