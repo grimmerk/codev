@@ -108,7 +108,7 @@ Shared helper functions:
 
 ### Layer 7: Title Enrichment (`ai-title`)
 
-Added `ai-title` grep to `loadSessionEnrichment()` alongside existing `custom-title` grep. Priority: `custom-title > ai-title`.
+Added the `ai-title` record to `loadSessionEnrichment()` beside `custom-title` (two greps then, one scan from the end of the file now: `titleScan`). Priority: `custom-title > ai-title`.
 
 Format in JSONL: `{"type":"ai-title","sessionId":"...","aiTitle":"..."}`
 
@@ -163,10 +163,10 @@ VS Code sessions require fundamentally different handling from terminal sessions
 | Operation | Cost | Notes |
 |-----------|------|-------|
 | Detection (active) | +0ms | Same `sessions/*.json` read, removed filter |
-| JSONL scan (closed) | ~50ms | 218 files, 4KB read per file, cached 30s |
-| Hooks index skip | saves ~0.2ms/file | Known VS Code sessions skip 4KB entrypoint check |
+| JSONL scan (closed) | the directory listings | The `entrypoint` of each file is read once per run of the app, in process (`src/transcript-entrypoint.ts`); cached 30s |
+| Hooks index skip | saves one read per file | Known VS Code sessions skip the entrypoint check |
 | head/tail read per session | ~5-10ms | Parallel head-20 + tail-100 + grep-c |
-| ai-title grep | +~1ms/session | Parallel with existing greps |
+| ai-title | none of its own | Found by the title scan |
 | URI handler switch | instant | Single `open` command |
 | URI handler resume (project open) | ~0.5s | Lock file detect + 500ms + URI handler |
 | URI handler resume (project not open) | ~2.5-4s | `open -b` + poll + 1.5s delay + URI handler |
