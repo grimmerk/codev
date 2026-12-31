@@ -35,6 +35,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
   </div>
   <span id="conn" title="Last refresh"></span>
 </header>
+<div id="missed" class="note" role="alert" hidden></div>
 <main id="listView">
   <div id="searchWrap"><input id="q" type="search" placeholder="Search title, prompt, project" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
   <section id="attention" hidden>
@@ -127,6 +128,7 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .chip { border:1px solid var(--border); border-radius:6px; padding:0 5px; }
 .st-working { color:var(--working); } .st-idle { color:var(--idle); } .st-needs-attention { color:var(--attn); font-weight:600; }
 .note { color:var(--dim); font-size:13px; padding:8px 12px; margin:0; }
+.missed { display:block; color:var(--danger); text-decoration:none; overflow-wrap:anywhere; }
 .older { display:block; margin:10px auto; }
 #msgs { padding:8px 10px 16px; display:flex; flex-direction:column; gap:8px; }
 .msg { max-width:92%; padding:8px 11px; border-radius:12px; white-space:pre-wrap; word-break:break-word; font-size:14px; }
@@ -191,7 +193,7 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0,
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, lost: null, missed: [], drawn: {}, open: {}, visit: 0,
     ask: null, asked: {}, said: [] };
   // asked: every question this page has shown, by its id: what was chosen, whether a tap is on its way, whether it is
   // done. ask: the one whose card is on the page. A card is built once and stays while its question is open, so a poll
@@ -204,6 +206,8 @@ export const PAGE_JS = `
   // every session, so leaving a session takes its text out of the box.
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
+  // missed: replies whose bad answer came after the person had left: { id, title, said }. They stay until their session is opened.
+  // lost: the last reply whose answer has not come: { same: what it was, attempt: its name }.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -653,6 +657,9 @@ export const PAGE_JS = `
     $('replyNote').textContent = ''; delete $('replyNote').dataset.kind;
     clearPending();
     setReplyState();
+    var was = state.missed.filter(function (m) { return m.id === id; })[0];
+    if (was) { $('replyNote').dataset.kind = 'result'; $('replyNote').textContent = was.said; }
+    state.missed = state.missed.filter(function (m) { return m !== was; }); drawMissed();
     if (id) {
       autoGrow();
       state.ask = null; $('ask').hidden = true; drawSaid();
@@ -683,16 +690,23 @@ export const PAGE_JS = `
     if (!text.trim() || !id || state.busy || state.expired || !state.loaded) return Promise.resolve();
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
+    var title = $('title').textContent;
     var body = { id: id, text: text };
     // Typed throughout: Claude gets it as the person's own words.
     if (!state.pasted[id]) body.typed = true;
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
+    // The same words after a request that failed are the same try (once.ts).
+    var same = [id, text, confirm || '', body.state || ''].join('\\n');
+    if (!state.lost || state.lost.same !== same) state.lost = { same: same, attempt: newAttempt() };
+    body.attempt = state.lost.attempt;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
+      state.lost = null;
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }
+        if (!d.ok) missed(id, title, (d.maybeDelivered ? 'Not certain: ' : 'Not sent: ') + (d.message || d.error || ''));
         return;
       }
       var ask = !d.ok && CONFIRM_OF[d.via];
@@ -704,9 +718,36 @@ export const PAGE_JS = `
       }
       clearPending();
       note.textContent = (d.ok ? 'Sent' : d.maybeDelivered ? 'Not certain' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
-      if (d.ok) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
-    }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
+      if (d.ok) {
+        // Only the text that was sent: what was typed since then is the next reply.
+        if ($('replyText').value === text) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; }
+        autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500);
+      }
+    }).catch(function (err) {
+      var said = 'Not certain: the connection broke (' + (err && err.message || err) + '). It may have arrived. Send asks CodeV again, and does not send it twice.';
+      if (id !== state.id) return missed(id, title, said);
+      clearPending(); note.textContent = said;
+    })
       .then(function () { state.busy = false; setReplyState(); });
+  }
+
+  // The words are still in that session's box; the reason is said here, and there when it is opened.
+  function missed(id, title, said) {
+    state.missed = state.missed.filter(function (m) { return m.id !== id; }).concat({ id: id, title: title, said: said });
+    drawMissed();
+  }
+  function drawMissed() {
+    var box = $('missed'); box.textContent = ''; box.hidden = !state.missed.length;
+    state.missed.forEach(function (m) {
+      var line = el('a', 'missed', 'Your reply to \\u201c' + m.title + '\\u201d \\u2014 ' + m.said); line.href = '#s=' + m.id;
+      box.appendChild(line);
+    });
+  }
+
+  function newAttempt() {
+    var bytes = crypto.getRandomValues(new Uint8Array(16)), name = '';
+    for (var i = 0; i < bytes.length; i++) name += (bytes[i] + 256).toString(16).slice(1);
+    return name;
   }
 
   // What the box held at the last edit. Something long that came in with one

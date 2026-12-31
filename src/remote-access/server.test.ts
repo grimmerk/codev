@@ -265,6 +265,16 @@ describe('remote server', () => {
     }
   });
 
+  it('gives the first answer again to a try it has seen, and sends nothing', async () => {
+    const { deps, port } = await setup();
+    const body = { id: ID, text: 'a', attempt: 'aaaabbbbccccdddd' };
+    const first = await postReply(port, body);
+    expect(await postReply(port, body)).toMatchObject({ status: first.status });
+    expect(deps.reply).toHaveBeenCalledTimes(1);
+    await postReply(port, { ...body, attempt: 'eeeeffff00001111' });
+    expect(deps.reply).toHaveBeenCalledTimes(2);
+  });
+
   it('a confirmation still needs the page header, like every POST', async () => {
     const { deps, port } = await setup();
     const r = await call(port, '/api/reply', {
