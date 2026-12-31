@@ -1063,12 +1063,15 @@ describe('deliverReply', () => {
       expect(await deliverReply({ sessionId: SID }, 'go on', deps), name).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
       expect(asked[1]).toEqual({ text: 'go on', limitMs: 0 });
       // It came late, on a slow Mac or by the person's own Enter: the same words are not sent a second time …
-      says = { kind: 'arrived', before: '' };
+      const just = (): Arrival => ({ kind: 'arrived', before: '', at: Date.now() });
+      says = just();
       expect(await previewReply({ sessionId: SID }, 'something else', deps)).toMatchObject({ ok: true });
       expect(writes(deps.calls)).toHaveLength(typed);
       says = { kind: 'cannot-tell', why: 'no transcript of it was found' };
-      expect(await deliverReply({ sessionId: SID }, 'go on', deps)).toMatchObject({ ok: false, via: 'cannot-tell', maybeDelivered: true, message: expect.stringMatching(/cannot tell.*no transcript/) });
-      says = { kind: 'arrived', before: '' };
+      const other = await deliverReply({ sessionId: SID, confirmBusy: 'again' }, 'something else', { ...deps, arrival: async (q) => (q.limitMs ? says : just()) });
+      expect(other).toMatchObject({ ok: false, via: 'cannot-tell', maybeDelivered: true, message: expect.stringMatching(/cannot tell.*no transcript/) });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'leftover' }, 'go on', deps)).toMatchObject({ ok: false, via: 'cannot-tell' });
+      says = just();
       const before = writes(deps.calls).length;
       expect(await deliverReply({ sessionId: SID }, 'go on', deps)).toMatchObject({ ok: true, via: 'arrived-before', message: expect.stringMatching(/not sent a second time/) });
       expect(writes(deps.calls)).toHaveLength(before);
@@ -1110,9 +1113,79 @@ describe('deliverReply', () => {
     expect(await deliverReply(resume, 'go on', stopped(arrives))).toMatchObject({ ok: true, via: 'resume:iterm2' });
     const lost = stopped(async (q) => (expect(q).toMatchObject({ cwd: '/p', accountLabel: 'side' }), { kind: 'not-seen' }));
     expect(await deliverReply(resume, 'go on', lost)).toMatchObject({ ok: false, via: 'not-seen', maybeDelivered: true });
-    // Pressed again after it did arrive: no second tab.
-    expect(await deliverReply(resume, 'go on', { ...lost, arrival: arrives })).toMatchObject({ ok: true, via: 'arrived-before' });
+    // Pressed again after it did arrive, in the tab that was opened: no second one.
+    const late: ReplyDeps['arrival'] = async () => ({ kind: 'arrived', before: '', at: Date.now() });
+    expect(await deliverReply(resume, 'go on', { ...lost, arrival: late, liveProcesses: async () => [proc()] })).toMatchObject({ ok: true, via: 'arrived-before' });
     expect(lost.calls.filter((c) => c.startsWith('resume:'))).toHaveLength(1);
+  });
+
+  describe('the same words after an earlier try that came late', () => {
+    const NOW = 2_000_000_000;
+    /** "ok" was typed, and not seen while CodeV waited. */
+    const unseen = async (over: Partial<ReplyDeps> = {}) => {
+      let late: Arrival = { kind: 'not-seen' };
+      // What is looked for with time to wait is the new reply; without, the earlier one.
+      const deps = fakeDeps({ now: () => NOW, ...over, arrival: async (q) => (q.limitMs ? { kind: 'arrived', before: '' } : late) });
+      expect(await deliverReply({ sessionId: SID }, 'ok', { ...deps, arrival: async () => ({ kind: 'not-seen' }) })).toMatchObject({ via: 'not-seen' });
+      const typed = () => writes(deps.calls).length;
+      return { deps, typed, before: typed(), came: (over: object) => void (late = { kind: 'arrived', before: '', at: NOW - 1000, ...over }) };
+    };
+    const asks = { ok: false, via: 'confirm-busy', confirmKey: 'again', message: expect.stringMatching(/got these same words at \d\d:\d\d\..*Send anyway\?/) };
+
+    it('are that reply only right after it, with nothing said since', async () => {
+      const u = await unseen();
+      u.came({});
+      expect(await previewReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject({ ok: false, via: 'arrived-before' });
+      // The review did not forget it.
+      expect(await deliverReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject({ ok: true, via: 'arrived-before' });
+      expect(u.typed()).toBe(u.before);
+      // Settled: from now on "ok" is a reply like any other.
+      expect(await deliverReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject({ ok: true, via: 'iterm2' });
+    });
+
+    it('may be a new reply once Claude has gone on, or after a while: asked, and neither cleared nor sent', async () => {
+      for (const { over } of ways) {
+        for (const since of [{ goneOn: true }, { at: NOW - 6 * 60_000 }, { at: undefined }]) {
+          const u = await unseen(over);
+          u.came(since);
+          const want = 'at' in since && !since.at ? { ...asks, message: expect.stringMatching(/got these same words\. /) } : asks;
+          for (const _ of [1, 2]) {
+            expect(await previewReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject(want);
+            expect(await deliverReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject(want);
+          }
+          expect(u.typed()).toBe(u.before);
+          // The answer to the earlier question is none to this one.
+          expect(await deliverReply({ sessionId: SID, confirmBusy: 'leftover' }, 'ok', u.deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'again' });
+          expect(await deliverReply({ sessionId: SID, confirmBusy: 'again' }, 'ok', u.deps)).toMatchObject({ ok: true, message: expect.stringMatching(/^Sent to/) });
+          expect(u.typed()).toBeGreaterThan(u.before);
+        }
+      }
+    });
+
+    it('also in the background, and when the session is not running', async () => {
+      const handed: string[] = [];
+      const u = await unseen();
+      u.came({ goneOn: true });
+      const bg = { ...u.deps, liveProcesses: async () => [proc({ background: true, tty: null })], sendToBackground: async ({ text }: { text: string }) => (handed.push(text), { kind: 'sent' as const, afterMs: 1 }) };
+      expect(await previewReply({ sessionId: SID }, 'ok', bg)).toMatchObject(asks);
+      expect(await deliverReply({ sessionId: SID }, 'ok', bg)).toMatchObject(asks);
+      expect(handed).toEqual([]);
+      // The phone page sends the key back, and the server lets it through.
+      expect(['again', 'working+again'].map(isConfirmKey)).toEqual([true, true]);
+      const gone = { ...u.deps, liveProcesses: async () => [] as LiveSession[] };
+      u.came({});
+      expect(await deliverReply({ sessionId: SID, project: '/p' }, 'ok', gone)).toMatchObject({ ok: false, via: 'confirm-resume', message: expect.stringMatching(/not running\. The session got these same words at/) });
+      u.came({ goneOn: true });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'again' }, 'ok', bg)).toMatchObject({ ok: true, via: 'background-resume' });
+      expect(handed).toEqual(['ok']);
+    });
+
+    it('other words are a new reply, whenever', async () => {
+      const u = await unseen();
+      u.came({ goneOn: true });
+      expect(await deliverReply({ sessionId: SID }, 'no', u.deps)).toMatchObject({ ok: true, via: 'iterm2' });
+      expect(await deliverReply({ sessionId: SID }, 'ok', u.deps)).toMatchObject({ ok: true, via: 'iterm2' });
+    });
   });
 
   it('text left in the input box is named before the next reply is added to it', async () => {

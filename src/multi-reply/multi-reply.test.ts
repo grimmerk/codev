@@ -34,6 +34,9 @@ describe('the review', () => {
       expect(planLine(rec(1), no('confirm-busy', { confirmKey }))).toMatchObject({ kind: 'no', ticked: false });
     }
     expect(planLine(rec(1), no('confirm-resume'))).toMatchObject({ kind: 'ask', ticked: false, extra: { resumeIfNotRunning: true } });
+    // An uncertain reply that did arrive: not again, or only when it is ticked.
+    expect(planLine(rec(1), no('arrived-before'))).toMatchObject({ kind: 'no', ticked: false });
+    expect(planLine(rec(1), { ...no('confirm-busy'), confirmKey: 'again' })).toMatchObject({ kind: 'ask', ticked: false, extra: { confirmBusy: 'again' } });
     for (const via of ['expired', 'unsupported', 'background-waiting', 'not-foreground', 'error', 'something-new']) {
       expect(planLine(rec(1), no(via))).toMatchObject({ kind: 'no', ticked: false });
     }

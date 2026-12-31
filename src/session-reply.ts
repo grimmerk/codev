@@ -538,11 +538,30 @@ const PROMPT_PART = /^at-\d{1,16}$/;
 /** The part that names the account it goes to, when that is not the one that was meant. */
 const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,99}$/;
 
-const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
+const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover', 'again']);
 
 /** An earlier reply has not been seen to arrive: it can still be in the session's input box. */
 const LEFTOVER_NOTE =
   'An earlier reply was typed into this session and has not been seen to arrive. It may still be in its input box, and this one would be added to it: look at its tab first.';
+
+/**
+ * An earlier try of the same words did arrive, later than CodeV waited. Are
+ * they the draft that stayed in its box, or a new "ok" to a new question?
+ * Only right after it, with nothing happened since, they are surely that
+ * draft. Else nobody but the person knows, and a wrong guess would lose a
+ * reply without a word, or send it twice: so this asks.
+ */
+const againNote = (at?: number): string =>
+  `The session got these same words${clockTime(at)}. If this is the reply that was not seen to arrive then, do not send it again.`;
+
+/** Longer after an arrival nobody presses ↩ again for the same reply. */
+const SAME_REPLY_MS = 5 * 60_000;
+
+/** ` at 14:02`, where the person is; '' when it is not known. */
+const clockTime = (at?: number): string => {
+  const d = new Date(at ?? NaN);
+  return Number.isNaN(d.getTime()) ? '' : ` at ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
@@ -564,6 +583,8 @@ export const confirmationNeeded = (facts: {
   command: boolean;
   /** An earlier paste was never submitted (`leftovers`). */
   leftover?: boolean;
+  /** The same words arrived earlier, and they may be meant anew: `againNote`. */
+  again?: string;
   /** Only this other account runs a session with the id (`otherAccountOf`). */
   elsewhere?: string | null;
 }): { key: string; message: string; state: string | null } | null => {
@@ -577,7 +598,7 @@ export const confirmationNeeded = (facts: {
         ? raw
         : 'unknown';
   const prompt = state === 'needs-attention' && facts.since ? `at-${Math.round(facts.since)}` : null;
-  const parts = [state, prompt, facts.elsewhere ? `to-${facts.elsewhere}` : null, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
+  const parts = [state, prompt, facts.elsewhere ? `to-${facts.elsewhere}` : null, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null, facts.again ? 'again' : null].filter(
     (p): p is string => !!p,
   );
   if (parts.length === 0) return null;
@@ -586,6 +607,7 @@ export const confirmationNeeded = (facts: {
     state ? `The session ${STATE_NOTE[state]}.` : '',
     facts.command ? COMMAND_NOTE : '',
     facts.leftover ? LEFTOVER_NOTE : '',
+    facts.again ?? '',
     'Send anyway?',
   ].filter(Boolean);
   return { key: parts.join('+'), message: sentences.join(' '), state };
@@ -614,6 +636,8 @@ export const planLiveReply = (facts: {
   command?: boolean;
   /** An earlier paste to this session was never submitted. */
   leftover?: boolean;
+  /** The same words arrived earlier (`confirmationNeeded`). */
+  again?: string;
   /** Only this other account runs a session with the id. */
   elsewhere?: string | null;
   /** The `confirmKey` the person confirmed, if any. */
@@ -661,6 +685,7 @@ export const planLiveReply = (facts: {
       status: facts.status,
       idleBacked: !!facts.idleBacked,
       command: !!facts.command,
+      again: facts.again,
     });
     if (need && facts.confirmed !== need.key) {
       const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
@@ -696,6 +721,7 @@ export const planLiveReply = (facts: {
     idleBacked: !!facts.idleBacked,
     command: !!facts.command,
     leftover: !!facts.leftover,
+    again: facts.again,
     elsewhere: facts.elsewhere,
   });
   // A confirmation covers exactly the state it was given for.
@@ -790,6 +816,7 @@ const sendBackground = async (
   pid: number,
   readState: () => Promise<StateNow>,
   command: boolean,
+  again: string | undefined,
   /** Called right before the text is handed over. */
   onHandOver: () => void,
 ): Promise<ReplyResult> => {
@@ -800,7 +827,7 @@ const sendBackground = async (
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
-  const need = confirmationNeeded({ ...now, command });
+  const need = confirmationNeeded({ ...now, command, again });
   if (need && need.key !== target.confirmBusy) {
     return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
   }
@@ -886,7 +913,8 @@ export const setReplyDeps = (deps: ReplyDeps): void => {
  * be submitted together with it. Set by a paste, cleared by the transcript.
  * The next reply looks once more first: by then it may have arrived, late or
  * by the person's own Enter. It can be out of date (the person cleared the
- * box), which costs one extra question, never a lost reply.
+ * box), which costs one extra question, never a lost reply. Only a delivery
+ * clears it, not a preview, or a review of several would forget it.
  */
 const leftovers = new Map<string, SentText>();
 
@@ -995,12 +1023,20 @@ const deliverNow = async (
           limitMs,
         })
         .catch((err) => ({ kind: 'cannot-tell' as const, why: (err as Error)?.message ?? String(err) }));
-    let earlier = leftovers.get(leftoverKey);
-    if (earlier && (await arrival(earlier, 0)).kind === 'arrived') {
-      leftovers.delete(leftoverKey);
-      // The draft stayed in its box: this is that reply, and not a second one.
-      if (!preview && earlier.text === body) {
-        return { ok: true, via: 'arrived-before', message: 'This had arrived meanwhile; it was not sent a second time.' };
+    const record = leftovers.get(leftoverKey);
+    let earlier = record;
+    let again: string | undefined;
+    const late = earlier ? await arrival(earlier, 0) : null;
+    if (earlier && late?.kind === 'arrived') {
+      if (earlier.text !== body) {
+        if (!preview) leftovers.delete(leftoverKey);
+      } else if (late.goneOn || procs.length === 0 || !(now() - (late.at ?? 0) < SAME_REPLY_MS)) {
+        again = againNote(late.at);
+      } else if (preview) {
+        return { ok: false, via: 'arrived-before', message: `The session got these same words${clockTime(late.at)}: they are not sent again.` };
+      } else {
+        leftovers.delete(leftoverKey);
+        return { ok: true, via: 'arrived-before', message: `This had arrived meanwhile${clockTime(late.at)}; it was not sent a second time.` };
       }
       earlier = undefined;
     }
@@ -1023,7 +1059,7 @@ const deliverNow = async (
         return {
           ok: false,
           via: 'confirm-resume',
-          message: `The session is not running.${earlier ? ' An earlier try has not been seen to arrive.' : ''} Resume it with this message as its first prompt?${command ? ` ${COMMAND_NOTE}` : ''}`,
+          message: `The session is not running.${earlier ? ' An earlier try has not been seen to arrive.' : again ? ` ${again}` : ''} Resume it with this message as its first prompt?${command ? ` ${COMMAND_NOTE}` : ''}`,
         };
       }
       if (!target.project) {
@@ -1090,6 +1126,7 @@ const deliverNow = async (
       ...state,
       command,
       leftover,
+      again,
       elsewhere,
       confirmed: target.confirmBusy,
       codevTty: codevPty?.tty ?? null,
@@ -1105,11 +1142,12 @@ const deliverNow = async (
     }
     if (plan.kind === 'send-background') {
       const handed: SentText = { text: body, sentAt: now() };
-      const result = await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
+      const result = await sendBackground(deps, target, body, procs, plan.pid, readState, command, again, () => {
         writing = true;
       });
       // The next reply looks once more whether it came after all.
       if (result.maybeDelivered) leftovers.set(leftoverKey, handed);
+      else if (result.ok) leftovers.delete(leftoverKey);
       return result;
     }
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
@@ -1136,7 +1174,7 @@ const deliverNow = async (
     const unconfirmed = async () => {
       const now = await readState();
       if (now.moved) return now.moved;
-      const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
+      const need = confirmationNeeded({ ...now, command, leftover, again, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
     /** The last look before the paste: the refusal, or null to go on. */
@@ -1301,7 +1339,7 @@ const deliverNow = async (
       default: {
         /** The script looked and found no tab: nothing was typed. */
         const notSent = (out: string): ReplyResult => {
-          if (earlier) leftovers.set(leftoverKey, earlier);
+          if (record) leftovers.set(leftoverKey, record);
           else leftovers.delete(leftoverKey);
           return out === 'no tty'
             ? {

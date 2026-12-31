@@ -70,7 +70,7 @@ describe('watchArrival', () => {
     const came = await watchArrival(() => (fs.existsSync(file) ? file : null), sent, limitMs, { sleep, now: () => now });
     return { came, looks, after: (now - T0) / 1000 };
   };
-  const arrived = (before = '') => ({ kind: 'arrived', before });
+  const arrived = (before = '', goneOn = false) => ({ kind: 'arrived', before, goneOn, at: expect.any(Number) });
   const HI = typed('hi', -60);
 
   it('finds the message soon, and what stood in front of it', async () => {
@@ -115,7 +115,7 @@ describe('watchArrival', () => {
     const file = path.join(dir, 'peer');
     const look = (id: string) => watchMessage(() => file, id, T0, 0, { sleep: async () => undefined, now: () => T0 });
     fs.writeFileSync(file, HI + enqueue('[codev message from x · id bbbb2222]\nold', -5) + enqueue('Another Claude session sent a message:\n[codev message from x · id aaaa1111]\nhi', 1));
-    expect(await look('aaaa1111-1111-4111-8111-111111111111')).toEqual(arrived());
+    expect(await look('aaaa1111-1111-4111-8111-111111111111')).toEqual({ kind: 'arrived', before: '' });
     expect(await look('bbbb2222-1111-4111-8111-111111111111')).toEqual({ kind: 'not-seen' });
   });
 
@@ -135,6 +135,28 @@ describe('watchArrival', () => {
     const review = `<command-name>/review</command-name><command-message>review</command-message><command-args></command-args>`;
     expect((await watch('q6', HI, { 1: typed(review, 1) }, '/review')).came).toEqual(arrived());
     expect((await watch('q7', HI, { 1: typed('<bash-input>ls -l</bash-input>', 1) }, '!ls -l')).came).toEqual(arrived());
+  });
+
+  it('knows when it came, and whether anything has happened since', async () => {
+    const wrote = (s: number) => `${JSON.stringify({ type: 'assistant', timestamp: at(s), message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } })}\n`;
+    const op = (operation: string, s: number) => `${JSON.stringify({ type: 'queue-operation', operation, timestamp: at(s) })}\n`;
+    const end = (s: number) => `${JSON.stringify({ type: 'system', subtype: 'turn_duration', durationMs: 5, timestamp: at(s) })}\n`;
+    const ok = typed('ok', 1);
+    const since = async (lines: string) => (await watch('since', HI + lines, {}, 'ok', 0)).came;
+    expect(await since(ok)).toEqual({ ...arrived(), at: T0 + 1000 });
+    // Queued behind a turn: what is written after it, and the reply itself when the turn takes it.
+    expect(await since(wrote(0) + enqueue('ok', 1) + op('dequeue', 2) + taken('ok', 2, 1))).toEqual(arrived());
+    for (const more of [wrote(2), end(2), typed('no, wait', 2), typed('[Request interrupted by user]', 2), op('popAll', 2), typed('<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>', 2)]) {
+      expect(await since(ok + more), more).toEqual(arrived('', true));
+      expect(await since(enqueue('ok', 1) + more), more).toEqual(arrived('', true));
+    }
+    // Others do not count, nor what stood there before.
+    expect(await since(wrote(-1) + end(0) + ok + peer('hello', 2))).toEqual(arrived());
+  });
+
+  it('is found behind what Claude had begun to write before it', async () => {
+    const begun = `${JSON.stringify({ type: 'assistant', timestamp: at(-3), message: { role: 'assistant', content: [] } })}\n`;
+    expect((await watch('begun', HI + enqueue('ok', 1) + begun, {}, 'ok', 0)).came).toEqual(arrived('', true));
   });
 
   it('knows a reply with a paste in it, which is recorded behind the words around it', async () => {

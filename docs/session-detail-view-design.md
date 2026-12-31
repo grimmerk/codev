@@ -161,9 +161,14 @@ Replies to one session run one at a time, whoever sends them (the Sessions tab, 
 devices): the next one starts at ① after the one before it has finished, so the second
 sees the state the first left. A text that was typed and not seen to arrive (⑤b) may still
 be in the input box, so the next reply to that session first looks in the transcript once
-more. When the text has arrived meanwhile, late or by an Enter pressed by hand, the same
-words are not sent a second time, and other words go out as ever. When it has not, the
-reply asks for confirmation (`leftover`) before adding to it. This record is kept in memory
+more. When the text has not arrived, the reply asks for confirmation (`leftover`) before
+adding to it. When it has, late or by an Enter pressed by hand, other words go out as ever.
+**The same words** are the draft that stayed in its box, or a new "ok" to a new question. They
+are taken for that draft, and not sent again, only within five minutes and when nothing has
+happened since: Claude wrote nothing, and the person neither said something else nor
+interrupted. In every other case CodeV asks (`again`, with the time of the arrival) and keeps
+the text: a wrong guess would lose a reply without a word, or send it twice. A look ahead (the
+review of **Reply to several**) says the same and forgets nothing. This record is kept in memory
 only, so it is gone after CodeV restarts. Text deleted by hand in the terminal does not
 clear it: the next reply then asks once without need.
 

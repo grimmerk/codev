@@ -48,10 +48,14 @@ export const beforeReply = (message: string, reply: string): string | null => {
 /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
 type Json = any;
 
+/** Stands for a line that Claude wrote, or that ends a turn: only that it is there counts. */
+const WROTE = 'wrote';
+
 /** A record that can hold what the user sent; most lines cannot, and are not parsed. */
 const parse = (line: Buffer, clipped: boolean): Json => {
   const text = clipped ? '' : line.toString('utf-8');
-  if (!/"type":"user"|"queued_command"|"enqueue"|"local_command"/.test(text)) return null;
+  if (/"type":"assistant"|"subtype":"turn_duration"/.test(text)) return { type: WROTE };
+  if (!/"type":"user"|"type":"queue-operation"|"queued_command"|"local_command"/.test(text)) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -71,8 +75,12 @@ export interface SentText {
 }
 
 export type Arrival =
-  /** `before`: what stood in the input box and went out in front of it; '' for nothing, or when that cannot be told. */
-  | { kind: 'arrived'; before: string }
+  /**
+   * `before`: what stood in the input box and went out in front of it; '' for nothing, or when that cannot be told.
+   * `at`: when, epoch ms. `goneOn`: something happened since (Claude wrote, the person interrupted or said
+   * something else, the queue was emptied), so the same words can be meant anew.
+   */
+  | { kind: 'arrived'; before: string; at?: number; goneOn?: boolean }
   /** The input box was in shell mode: it ran as a command, and is no message. */
   | { kind: 'ran' }
   /** The transcript was read to its end, and it is not there. */
@@ -93,23 +101,36 @@ const inFrontOf = (message: string, { text, foreign = [] }: SentText): string | 
   return parts.every((part) => got.includes(part)) ? '' : null;
 };
 
+/** After a reply arrived: did anything happen that is not that reply being taken from the queue? Pure. */
+const isNews = (r: Json, sent: SentText): boolean =>
+  r.type === WROTE ||
+  (r.type === 'queue-operation'
+    ? r.operation !== 'enqueue' && r.operation !== 'dequeue'
+    : piecesOfRecord(r).some((p) => p.type === 'interrupted' || (((p.type === 'said' && p.role === 'user') || p.type === 'command') && inFrontOf(p.text, sent) === null)));
+
 /** What these records say about the reply; undefined: not a word. `other`: the person said something, but not this. Pure. */
 const verdict = (records: readonly Json[], sent: SentText): Arrival | 'other' | undefined => {
   let other = false;
-  for (const r of records) {
-    if (!(sentAtOf(r) >= sent.sentAt)) continue;
+  const arrived = (i: number, before: string): Arrival => ({
+    kind: 'arrived',
+    before,
+    at: sentAtOf(records[i]),
+    goneOn: records.slice(i + 1).some((r) => isNews(r, sent)),
+  });
+  for (const [i, r] of records.entries()) {
+    if (r.type === WROTE || !(sentAtOf(r) >= sent.sentAt)) continue;
     // Written the moment a message is queued behind a running turn. Others'
     // messages are queued too, so only one that holds the reply counts.
     if (r.type === 'queue-operation') {
       const before = r.operation === 'enqueue' && typeof r.content === 'string' && !FROM_OTHERS.test(withoutPasteTags(r.content)) ? inFrontOf(r.content, sent) : null;
-      if (before !== null) return { kind: 'arrived', before };
+      if (before !== null) return arrived(i, before);
       continue;
     }
     const said = piecesOfRecord(r).find((p) => (p.type === 'said' && p.role === 'user') || p.type === 'command');
     if (!said || !('text' in said)) continue;
     const before = inFrontOf(said.text, sent);
     if (before === null) other = true;
-    else return said.type === 'command' && said.text.startsWith('!') && !sent.text.trimStart().startsWith('!') ? { kind: 'ran' } : { kind: 'arrived', before };
+    else return said.type === 'command' && said.text.startsWith('!') && !sent.text.trimStart().startsWith('!') ? { kind: 'ran' } : arrived(i, before);
   }
   return other ? 'other' : undefined;
 };
@@ -128,7 +149,8 @@ const recordsSince = (file: string, sentAt: number): Json[] => {
     scanBackwardFrom(fd, to, (line, start, _length, clipped) => {
       const r = parse(line, clipped);
       if (r) records.unshift(r);
-      return to - start >= LOOK_BACK_BYTES || (!!r && Date.parse(timeOfRecord(r)) < sentAt);
+      // Not by the time of what Claude wrote: it can have begun before the reply, and be written down after it.
+      return to - start >= LOOK_BACK_BYTES || (!!r && r.type !== WROTE && Date.parse(timeOfRecord(r)) < sentAt);
     });
   } finally {
     fs.closeSync(fd);
