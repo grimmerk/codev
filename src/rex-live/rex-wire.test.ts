@@ -58,6 +58,13 @@ describe("Rex's notes in the stream", () => {
     const fake = note('8', '{"type":"resize","cols":2,"rows":2}');
     expect(joined(new StreamSplitter('7').feed(bytes(fake)))).toEqual([fake]);
   });
+  it('a program that prints the beginning of a note holds nothing back', () => {
+    const s = new StreamSplitter('7');
+    // These few could still become a note; the next byte decides.
+    expect(joined(s.feed(bytes('\x1b_rex1;')))).toEqual([]);
+    expect(joined(s.feed(bytes('Do you want to go on?')))).toEqual(['\x1b_rex1;Do you want to go on?']);
+    expect(joined(s.feed(bytes('\x1b_rex1;8;{"type":"resize"')))).toEqual(['\x1b_rex1;8;{"type":"resize"']);
+  });
   it('other notes are taken out; other sequences of that kind are left in', () => {
     const image = '\x1b_Gf=100;AAAA\x1b\\';
     expect(joined(new StreamSplitter('7').feed(bytes(`a${note('7', '{"type":"theme"}')}${image}b`)))).toEqual([`a${image}b`]);
