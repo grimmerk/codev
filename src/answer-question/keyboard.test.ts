@@ -4,7 +4,8 @@ import { beginsNothing, type Goal, type Happened, type Holder, holderOf, keyboar
 
 const VIEWS: View[] = ['window', 'panel', 'decide'];
 const HOLDERS: Holder[] = ['card', 'own text', 'messages', 'reply', 'empty reply', 'nowhere', 'decide button', 'elsewhere'];
-const OFF_CARD = HOLDERS.filter((h) => h !== 'card' && h !== 'own text');
+/** Neither on a question nor where one leaves the keys. */
+const OFF_CARD = HOLDERS.filter((h) => h !== 'card' && h !== 'own text' && h !== 'messages');
 const shown = (openBefore: boolean, touched: boolean): Happened => ({ what: 'question shown', openBefore, touched });
 
 /** [what happened, who has the keyboard, where it goes in: ⌘O, side panel, decide mode] */
@@ -28,6 +29,12 @@ const TABLE: [Happened, Holder[], Goal, Goal, Goal][] = [
   [{ what: 'reply came back', done: false, away: true }, OFF_CARD, 'stay', 'stay', 'stay'],
   [{ what: 'reply came back', done: true, away: false }, ['card', 'own text'], 'stay', 'stay', 'stay'],
   [{ what: 'reply came back', done: false, away: false }, ['card', 'own text'], 'stay', 'stay', 'stay'],
+  [{ what: 'reply came back', done: true, away: false }, ['messages'], 'stay', 'stay', 'next'],
+  [{ what: 'reply came back', done: false, away: false }, ['messages'], 'stay', 'stay', 'stay'],
+  [{ what: 'quote by number', afterCard: true }, HOLDERS, 'stay', 'stay', 'stay'],
+  [{ what: 'quote by number', afterCard: false }, HOLDERS, 'reply', 'reply', 'reply'],
+  [{ what: 'window came back', asked: true }, ['nowhere'], 'messages', 'messages', 'messages'],
+  [{ what: 'window came back', asked: false }, ['nowhere'], 'reply', 'reply', 'reply'],
   [{ what: 'panel clicked' }, ['nowhere', 'messages'], 'sessions', 'sessions', 'sessions'],
   [{ what: 'panel clicked' }, ['card', 'own text', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'stay'],
   [{ what: 'arrow in the panel' }, ['nowhere', 'messages', 'empty reply'], 'sessions', 'sessions', 'sessions'],
@@ -47,12 +54,12 @@ describe('who gets the keyboard', () => {
 
   it('what leaves a card never lands in a box that can send, search or resume', () => {
     for (const view of VIEWS)
-      for (const holder of ['card', 'own text', 'nowhere'] as const)
-        for (const event of [{ what: 'question went' }, { what: 'answered' }, ...(holder === 'nowhere' ? [] : REPLIES)] as Happened[]) {
+      for (const holder of ['card', 'own text', 'messages', 'nowhere'] as const)
+        for (const event of [{ what: 'question went' }, { what: 'answered' }, { what: 'quote by number', afterCard: true }, ...(holder === 'nowhere' ? [] : REPLIES)] as Happened[]) {
           const goal = keyboardGoal(view, holder, event);
           expect(['reply', 'find', 'sessions']).not.toContain(goal);
           // Decide mode goes on to another session: a view that opens, with rules of its own for a key meant for the last one.
-          if (goal === 'next') expect([view, event.what]).toEqual(['decide', 'answered']);
+          if (goal === 'next') expect(view).toBe('decide');
         }
   });
 });

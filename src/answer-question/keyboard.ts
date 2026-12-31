@@ -12,7 +12,8 @@
  *    where they scroll, or do nothing.
  *
  * The table is docs/pill-permission-approval-design.md § 4b, and
- * keyboard.test.ts holds every line of it. Pure, but for the last function.
+ * keyboard.test.ts holds every line of it. keyboard-sources.test.ts reads the
+ * views for a focus that is set anywhere else. Pure, but for the last two.
  */
 export type View = 'window' | 'panel' | 'decide';
 
@@ -45,6 +46,10 @@ export type Happened =
   | { what: 'answered' }
   /** A typed reply was sent, or refused. `done`: sent, and nothing more was typed; `away`: the person went to another field. */
   | { what: 'reply came back'; done: boolean; away: boolean }
+  /** ⌘1 to ⌘9 with no question open: they quote. `afterCard`: a question just went, or its card left the keys where they are. */
+  | { what: 'quote by number'; afterCard: boolean }
+  /** The window is shown again, and nothing in the view has the keyboard. `asked`: a question is on screen. */
+  | { what: 'window came back'; asked: boolean }
   /** Something in the side panel was clicked. */
   | { what: 'panel clicked' }
   /** ↑ or ↓ in the side panel. */
@@ -72,8 +77,15 @@ export const keyboardGoal = (view: View, holder: Holder, event: Happened): Goal 
     case 'reply came back':
       // It can take seconds, and a question that is being answered by then keeps the keys.
       if (isOf(holder, 'card', 'own text')) return 'stay';
+      // A card left the keys on the messages, or the person reads there. Decide mode goes on all the same.
+      if (holder === 'messages') return event.done && view === 'decide' ? 'next' : 'stay';
       if (event.done && view !== 'window') return view === 'decide' ? 'next' : 'sessions';
       return event.away ? 'stay' : 'reply';
+    case 'quote by number':
+      // The number was meant for the question. A quote would bring the keys to the reply box, and the next ⌘↩ would send it.
+      return event.afterCard ? 'stay' : 'reply';
+    case 'window came back':
+      return event.asked ? 'messages' : 'reply';
     case 'panel clicked':
       // A button there must not leave ↑ ↓ dead; a field, or the question, keeps what it was clicked for.
       return isOf(holder, 'nowhere', 'messages') ? 'sessions' : 'stay';
@@ -111,6 +123,18 @@ export const spotAfter = (
   }
   if (at === 'own') return question + 1 < options.length ? { question: question + 1, at: stop[question + 1] } : null;
   return { question, at: at + 1 < options[question] ? at + 1 : 'own' };
+};
+
+/**
+ * The messages get the keys. In the side panel they can only have them until
+ * the next click or Tab: a click on its text must not keep them from the list.
+ */
+export const focusMessages = (messages: HTMLElement | null): void => {
+  if (messages && !messages.hasAttribute('tabindex')) {
+    messages.setAttribute('tabindex', '-1');
+    messages.addEventListener('blur', () => messages.removeAttribute('tabindex'), { once: true });
+  }
+  messages?.focus({ preventScroll: true });
 };
 
 /** Who has the keyboard now, by the marks of the views. */

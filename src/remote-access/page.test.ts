@@ -144,6 +144,12 @@ const loadPage = (
       await settle();
     },
     settle,
+    /** The page comes to the front. */
+    visible: async () => {
+      for (const fn of docListeners.visibilitychange ?? []) fn();
+      await settle();
+      await settle();
+    },
     /** Open another session, or the list (no id), as the browser does: by the hash. */
     go: (id?: string) => {
       ctx.location.hash = id ? `#s=${id}` : '';
@@ -735,12 +741,16 @@ describe('remote page: an open question is answered there, with a second tap', (
       return CONFIRM;
     });
     await p.opt(1);
+    p.write(1, 'plums');
     await p.send();
     await p.yes();
     expect(p.find('askNote')[0].textContent).toContain('No answer from the Mac');
     Object.assign(p.session, { key: 'k2', ask: null });
     await p.poll();
     expect(p.$('askSaid').all).toContain('Your answer may have arrived');
+    expect(p.$('askSaid').all).toContain('plums');
+    expect(p.$('askSaid').all).toContain('in case it did not arrive');
+    expect(p.$('askSaid').all).not.toContain('was not sent');
   });
 
   it('the answer of the Mac was lost, and Send is tapped again: it still does not claim that nothing was sent', async () => {
@@ -869,6 +879,49 @@ describe('remote page: an open question is answered there, with a second tap', (
     expect(p.$('ask').hidden).toBe(false);
     await p.poll();
     expect(p.$('askSaid').all).toContain('answered in the terminal');
+  });
+
+  it('one poll without the question does not end it: it comes back with what was chosen, and can be sent', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    await p.opt(1);
+    p.write(1, 'plums');
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    expect([p.$('ask').hidden, p.$('askSaid').all.includes('Nothing was sent from here')]).toEqual([true, true]);
+    await p.poll(); // said once, and not again after "Done with it"
+    await p.tap(p.said('keptDone')[0]);
+    await p.poll();
+    expect(p.$('askSaid').hidden).toBe(true);
+    Object.assign(p.session, { key: 'k3', ask: ASK });
+    await p.poll();
+    now += 1000;
+    expect([p.$('ask').hidden, p.$('askSaid').hidden]).toEqual([false, true]);
+    expect(p.find('own')[1].value).toBe('plums');
+    await p.send();
+    await p.yes();
+    expect(p.posts).toHaveLength(2);
+    expect(p.$('askSaid').all).toBe('✓ Sent.');
+  });
+
+  it('an older poll that arrives last changes nothing', async () => {
+    let release: () => void = () => undefined;
+    let hold = false;
+    const slow = new Promise<void>((r) => (release = r));
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const p = loadPage(() => CONFIRM, { status: 'needs-attention', ask: null }, { detail: () => (hold ? slow : undefined) });
+    await p.settle();
+    hold = true;
+    Object.assign(p.session, { key: 'old', title: 'old', ask: null });
+    await p.poll(); // on its way, from before the question
+    hold = false;
+    Object.assign(p.session, { key: 'new', title: 'new', ask: ASK });
+    await p.visible(); // the page came to the front: asks beside it
+    expect(p.$('ask').hidden).toBe(false);
+    Object.assign(p.session, { key: 'old', title: 'old', ask: null });
+    release();
+    await p.settle();
+    await p.settle();
+    expect([p.$('ask').hidden, p.$('title').textContent, p.$('askSaid').hidden]).toEqual([false, 'new', true]);
   });
 
   it('a first tap on its way while the question goes: no confirmation for a question that is gone, but a word', async () => {
