@@ -1674,7 +1674,12 @@ function SwitcherApp() {
   terminalHereRef.current = {
     selected: () => rexLive.showSession(inTerminal(displayedSessions[selectedSessionIndex] ?? sessionPanel.row)),
     menu: (target) =>
-      rexLive.menuItems(inTerminal(displayedSessions.find((s) => sessionRowKey(s) === target.rowKey) ?? displayedSessions.find((s) => s.sessionId === target.sessionId))),
+      rexLive.menuItems(
+        inTerminal(
+          displayedSessions[shownRowIndex(displayedSessions, target)] ??
+            rowFor({ ...target, title: target.fallbackTitle }),
+        ),
+      ),
   };
   const rexRow = inTerminal(displayedSessions[selectedSessionIndex]);
   const { paletteSession, commandState } = buildCommandState({
