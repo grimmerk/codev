@@ -20,8 +20,11 @@ export const withAnswer = <T>(
   answer: Record<string, T>,
   asked: Record<string, unknown> = {},
 ): Record<string, T> => {
+  const gone = Object.keys(asked).filter((id) => id in prev && !(id in answer));
+  // The same object when there is nothing to say: no render for it.
+  if (gone.length === 0 && Object.keys(answer).length === 0) return prev;
   const next = { ...prev, ...answer };
-  for (const id of Object.keys(asked)) if (!(id in answer)) delete next[id];
+  for (const id of gone) delete next[id];
   return next;
 };
 
@@ -64,8 +67,10 @@ export const useSessionEnrichment = () => {
       setBranches((prev: Record<string, string>) => ({ ...prev, ...enrichment.branches }));
     }
     const { prLinks: links, recaps: said, expired: asked } = enrichment;
-    if (links) setPrLinks((prev) => withAnswer(prev, links, asked));
-    if (said) setRecaps((prev) => withAnswer(prev, said, asked));
+    // Not even asked for a render when it says nothing about anybody.
+    const says = (part: object | undefined) => !!part && (!!asked || Object.keys(part).length > 0);
+    if (says(links)) setPrLinks((prev) => withAnswer(prev, links, asked));
+    if (says(said)) setRecaps((prev) => withAnswer(prev, said, asked));
   };
   return {
     customTitles,
