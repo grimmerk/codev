@@ -12,6 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { isatty } from 'tty';
 
+import { childEnv } from './child-env';
 import { isLocked, unlock } from './kernel-lock';
 import {
   bellFile,
@@ -448,10 +449,8 @@ const onPath = (program: string): boolean =>
     }
   });
 
-/** The environment for the command: ours, without what only the app's binary needed to run this file. */
 const commandEnv = (inside: string | undefined): NodeJS.ProcessEnv => {
-  const env = { ...process.env };
-  if (process.versions.electron) delete env.ELECTRON_RUN_AS_NODE;
+  const env = childEnv();
   if (inside) env[INSIDE_ENV] = inside;
   return env;
 };

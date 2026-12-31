@@ -30,6 +30,7 @@ beforeAll(() => {
   // The files as the app ships them: one .js per module, plain Node.
   build = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-build-'));
   for (const name of [
+    'child-env',
     'claude-command',
     'codev-queue',
     'kernel-lock',

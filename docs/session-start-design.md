@@ -29,7 +29,7 @@ What Claude Code already does is used, not rebuilt: `--bg`, `--name`, its `.work
 4. `git worktree add --no-track`: a plain `git push` must not aim at the default branch. It is made with a lock whose reason only this call knows, taken off at once. When git fails half way (a hook), that lock is the proof that the folder may be taken back: another call or a person can have made one with the same name since step 1.
 5. Copy what `.worktreeinclude` names, by Claude Code's rule: patterns as in `.gitignore`, and only files that git ignores. A `.env` that nobody named is not copied but mentioned.
 6. The dependencies (§ 4).
-7. `claude --bg` in the worktree.
+7. `claude --bg` in the worktree. Neither it nor the install gets `ELECTRON_RUN_AS_NODE`, which only makes the app's binary run this command (`src/cli/child-env.ts`): an Electron app started in the session would run as plain Node.
 8. Wait until the session has registered itself (`sessions/<pid>.json`). `claude --bg` reports success for a session that never comes up: measured in a home without a login, it printed `backgrounded`, ended with 0, and `claude agents` said `working` for as long as it was watched.
 
 When a step up to 7 fails, the worktree, its branch and the name are given back: no session has worked there. After step 7 nothing is taken back any more, and neither is it when `claude --bg` did not answer within two minutes: it may have started the session all the same.
