@@ -113,6 +113,7 @@ import {
   buildGhosttySwitchScript,
   buildITerm2SwitchScript,
   buildTerminalAppSwitchScript,
+  escapeAppleScript,
   splitSwitchOutput,
   switchOrderFor,
 } from './terminal-switch';
@@ -1352,13 +1353,12 @@ export const findAccountByLabel = (label: string): CodevAccount | undefined =>
   getAccounts().find((a) => a.label === label);
 
 /**
- * A project path safe to embed in the launch commands. Every terminal
- * launcher interpolates the path into a double-quoted shell string and, for
- * Ghostty and Terminal.app, into an AppleScript string literal; a path
- * carrying a quote, a backslash, `$`, a backtick or a line break could end
- * either literal. Real project paths never contain these, so refusing them
- * costs nothing and closes the hole for every caller — the saved-list file
- * and history.jsonl are both plain files a user (or a stray tool) can edit.
+ * May a stored project path be resumed in? The launchers quote the path
+ * themselves (`cdAndResume`, `escapeAppleScript`); this is a second check for
+ * paths out of the saved-list file and history.jsonl, plain files that a user
+ * or a stray tool can edit: none with a quote, a backslash, `$`, a backtick or
+ * a line break, which real project paths hardly ever contain. A folder picked
+ * from the disk (`launchNewClaudeSession`) does not need it.
  * An EMPTY path is not this function's concern: switching to a running
  * session never embeds it (iTerm2 matches by tty), and the launch paths that
  * do need one already check existence.
@@ -1516,7 +1516,7 @@ export const backgroundSwitchDeps = {
     switchToAttachViewer(sessionId, projectPath),
   /** Run the attach command in a new tab of the launch terminal. */
   launch: (command: string, cwd: string, app: string, mode: string): Promise<void> =>
-    runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, app, mode),
+    runCommandInTerminal(cdAndResume(cwd, command), command, cwd, app, mode),
 };
 
 /** One new viewer per session at a time (background-session.ts). */
@@ -2099,12 +2099,12 @@ export const runCommandInTerminal = (
       const tmpScript = launchScriptPath('ghostty-launch');
       const launchScript = terminalMode === 'window'
         ? `tell application "Ghostty"
-  set cfg to new surface configuration from {initial working directory:"${projectPath}", initial input:"${claudeCmd}\\n"}
+  set cfg to new surface configuration from {initial working directory:"${escapeAppleScript(projectPath)}", initial input:"${escapeAppleScript(claudeCmd)}\\n"}
   new window with configuration cfg
   activate
 end tell`
         : `tell application "Ghostty"
-  set cfg to new surface configuration from {initial working directory:"${projectPath}", initial input:"${claudeCmd}\\n"}
+  set cfg to new surface configuration from {initial working directory:"${escapeAppleScript(projectPath)}", initial input:"${escapeAppleScript(claudeCmd)}\\n"}
   if (count windows) > 0 then
     activate
     new tab in front window with configuration cfg
@@ -2117,7 +2117,7 @@ end tell`;
     }
     case 'terminal': {
       const tmpScript = launchScriptPath('terminal-launch');
-      const escapedCommand = fullCommand.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const escapedCommand = escapeAppleScript(fullCommand);
       const launchScript = terminalMode === 'window'
         ? `set wasRunning to (do shell script "pgrep -x Terminal >/dev/null 2>&1 && echo 1 || echo 0")
 tell application "Terminal"
@@ -2148,7 +2148,7 @@ end tell`;
     case 'cmux': {
       return new Promise<void>((resolve, reject) => {
         const launchInCmux = () => {
-          const cmuxCmd = `${CMUX_CLI} new-workspace --cwd "${projectPath}" --command "${claudeCmd}"`;
+          const cmuxCmd = `${CMUX_CLI} new-workspace --cwd ${shellQuote(projectPath)} --command ${shellQuote(claudeCmd)}`;
           console.log('[cmux] launch cmd:', cmuxCmd);
           exec(
             cmuxCmd,
@@ -2198,7 +2198,7 @@ end tell`;
     case 'iterm2':
     default: {
       const tmpScript = launchScriptPath('iterm-launch');
-      const escapedCommand = fullCommand.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const escapedCommand = escapeAppleScript(fullCommand);
       const launchScript = terminalMode === 'window'
         ? `set wasRunning to (do shell script "pgrep -x iTerm2 >/dev/null 2>&1 && echo 1 || echo 0")
 tell application "iTerm2"
@@ -2271,6 +2271,12 @@ export const launchNewClaudeSession = (
     });
     return;
   }
+  // The line is typed into a terminal, where a control character is a key.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(projectPath)) {
+    noteSwitchNotice('The folder has a line break or a control character in its name, so CodeV cannot start a session there.');
+    return;
+  }
   if (terminalApp === 'codev') {
     // Embedded terminal spawns the user's shell; the account override isn't
     // threaded through it yet (the 2c-lite picker targets external terminals).
@@ -2318,7 +2324,7 @@ export const launchNewClaudeSession = (
   // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
   // scripts from it (iTerm2/Terminal.app use fullCommand), so the account
   // env prefix must be present in both.
-  runCommandInTerminal(`cd "${projectPath}" && ${claudeCmd}`, claudeCmd, projectPath, terminalApp, terminalMode).catch(
+  runCommandInTerminal(cdAndResume(projectPath, claudeCmd), claudeCmd, projectPath, terminalApp, terminalMode).catch(
     (err) => console.error('[launchNewClaudeSession] launch failed:', err),
   );
 };
@@ -2609,7 +2615,7 @@ export const openSessionInITerm2 = async (
     });
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
-    return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'iterm2', terminalMode, timing);
+    return runCommandInTerminal(cdAndResume(projectPath, resumeCmd), resumeCmd, projectPath, 'iterm2', terminalMode, timing);
   }
 };
 
@@ -3685,7 +3691,7 @@ export const openSessionInGhostty = async (
     });
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
-    return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'ghostty', terminalMode, timing);
+    return runCommandInTerminal(cdAndResume(projectPath, resumeCmd), resumeCmd, projectPath, 'ghostty', terminalMode, timing);
   }
 };
 
@@ -3731,7 +3737,7 @@ export const openSessionInTerminalApp = async (
     });
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
-    return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'terminal', terminalMode, timing);
+    return runCommandInTerminal(cdAndResume(projectPath, resumeCmd), resumeCmd, projectPath, 'terminal', terminalMode, timing);
   }
 };
 
@@ -3830,7 +3836,7 @@ export const openSessionInCmux = async (
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', branch: 'new-workspace' });
     timing?.spawned();
-    return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'cmux').finally(
+    return runCommandInTerminal(cdAndResume(projectPath, resumeCmd), resumeCmd, projectPath, 'cmux').finally(
       () => timing?.exited(),
     );
   }
@@ -3857,7 +3863,7 @@ const openSessionInDriven = async (
   timing?.spawned();
   try {
     if (!isActive) {
-      return await runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, terminal.id);
+      return await runCommandInTerminal(cdAndResume(projectPath, resumeCmd), resumeCmd, projectPath, terminal.id);
     }
     // A guessed process may be another session's, and the terminal can only
     // confirm the pane of the process, not whose session it is.

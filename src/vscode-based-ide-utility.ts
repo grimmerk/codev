@@ -1,9 +1,9 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
 import Database from 'better-sqlite3';
+import { execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import { shellAnswer } from './cli/patience';
-import { execLine } from './cli/shell-line';
 import { IDEMode } from './ide-enum';
 import {
   VSCodeBasedEntry,
@@ -278,19 +278,10 @@ export const openVSCodeBasedIDE = (
   path: string,
   ifForceReuseWin: boolean = false,
 ) => {
-  let app: string;
-  let bundleId: string;
+  // NOTE: VSCode insider needs to use "com.microsoft.VSCodeInsiders" instead
+  /** TODO: use osascript -e 'id of app "Cursor"' to get the cursor bundleId instead of hard-coded */
+  const { bundleId, scheme } = IDE_APPS[currentIDEMode];
 
-  if (currentIDEMode === IDEMode.VSCode) {
-    app = 'vscode';
-    bundleId = 'com.microsoft.VSCode';
-  } else {
-    app = 'cursor';
-    /** TODO: use osascript -e 'id of app "Cursor"' to get the cursor bundleId instead of hard-coded */
-    bundleId = 'com.todesktop.230313mzl4w4u92';
-  }
-
-  /** TODO: use Node.js path.join() instead of manual concat */
   // FIXME: win/linux has difference path
   // ref:
   // 1. https://stackoverflow.com/questions/44405523/spawn-child-node-process-from-electron
@@ -301,19 +292,16 @@ export const openVSCodeBasedIDE = (
   // https://github.com/microsoft/vscode/issues/102975#issuecomment-661647219
   // const fullCmd = `open -b com.microsoft.VSCode --args -r ${path}`
 
-  let fullCmd = '';
-  const newPath = path.replace(/ /g, '\\ ');
-  if (ifForceReuseWin) {
-    // reuse
-    // https://stackoverflow.com/a/47473271/7354486
-    // https://code.visualstudio.com/docs/editor/command-line#_opening-vs-code-with-urls
-    fullCmd = `open ${app}://file/${newPath}`;
-  } else {
-    // NOTE: VSCode insider needs to use "com.microsoft.VSCodeInsiders" instead
-    fullCmd = `open -b ${bundleId} ${newPath}`;
-  }
-
-  execLine(fullCmd);
+  // The path is an argument of its own, whatever characters its folders have.
+  // To reuse a window it is part of a link, where they are encoded:
+  // https://stackoverflow.com/a/47473271/7354486
+  // https://code.visualstudio.com/docs/editor/command-line#_opening-vs-code-with-urls
+  const args = ifForceReuseWin
+    ? [`${scheme}://file/${path.split('/').map(encodeURIComponent).join('/')}`]
+    : ['-b', bundleId, path];
+  execFile('open', args, (error) => {
+    if (error) console.error('[openVSCodeBasedIDE] open failed:', error.message);
+  });
 };
 
 const convertVSCodeBasedSqliteToVSWindowModelArray = (

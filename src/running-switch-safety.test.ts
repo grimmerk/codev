@@ -685,7 +685,7 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
     await openSession(id, hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work');
     expect(launch).toHaveBeenCalledWith(hoisted.home, expect.stringContaining(`--resume ${id}`));
     expect(launch.mock.calls[0][1]).toContain(hoisted.accountDir);
-    expect(launch.mock.calls[0][1]).toMatch(/^cd "/);
+    expect(launch.mock.calls[0][1]).toMatch(/^cd '/);
     // A failure is on screen, and does not pass for a success.
     launch.mockRejectedValue(new Error('Rex is not installed'));
     notices = [];

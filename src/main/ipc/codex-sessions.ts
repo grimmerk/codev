@@ -8,6 +8,7 @@ import { reachableCodexHomes } from '../../cli/codev-session';
 import { isFolder } from '../../cli/codex-session-cli';
 import { readRunningCodexThreads } from '../../cli/codex-running';
 import { readCodexSessions } from '../../cli/codex-sessions';
+import { cdAndResume } from '../../cli/session-identity';
 import type { CodexRowData } from '../../codex-rows';
 import { CodexTabDeps, listCodexRows, openCodexThread, readCodexTuis } from '../../codex-open';
 import { noteSwitchNotice } from '../../switch-notice';
@@ -25,7 +26,7 @@ export const registerCodexSessionsIpc = (): void => {
       const app = String((await settings.get('session-terminal-app')) || 'iterm2');
       const mode = String((await settings.get('session-terminal-mode')) || 'tab');
       // VS Code and CodeV's own Term tab take no command, as for `claude attach`.
-      await runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, takesAttachCommand(app) ? app : 'iterm2', mode);
+      await runCommandInTerminal(cdAndResume(cwd, command), command, cwd, takesAttachCommand(app) ? app : 'iterm2', mode);
     },
     safePath: isSafeLaunchPath,
     isFolder,
