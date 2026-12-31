@@ -239,6 +239,8 @@ D2a — a transcript that is not on disk, with --archive
 - Deleting a copy, or turning the archive's directory away (no `--archive`), removes the
   documents at the next update, as ⑦ always did.
 
+_The Sessions tab reads PR links and recaps by the same rule: `src/transcript-mark.ts`. When ③ to ⑤ change here, change them there._
+
 ## 7. How `text:` fits the query language
 
 The query language (`src/session-search.ts`) compiles every term into **one synchronous

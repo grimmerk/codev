@@ -25,6 +25,7 @@ import * as path from 'path';
 import { writeStoreFile } from './atomic-json-store';
 import { currentConfigDir } from './instance';
 import { isImageMarkerHash } from './session-search';
+import { markWithoutTail, ReadMark } from './transcript-mark';
 
 // 2: references mined under version 1 could carry a `#147` taken from
 // `#147abc`; a version bump re-mines everything on the next launch.
@@ -41,8 +42,10 @@ export interface CachedSessionEnrichment {
   recap?: { text: string; at: string };
   /** Canonical PR references the assistant mentioned: `owner/repo#N` or `#N`, lowercased. */
   prRefs?: string[];
-  /** How far the miner has read (whole lines only); the next pass starts here. */
+  /** How far the miner has read (whole lines only). For older versions, which go on from here; this one asks `read`. */
   prRefsScannedBytes?: number;
+  /** The same, with what tells whether the text before it is still that text. Absent: written by an older version. */
+  read?: ReadMark;
   /**
    * The session a `/branch` copy was made from (#142 C1); '' for a session
    * that is not a copy. Absent: not read yet. Optional without a version
@@ -64,8 +67,8 @@ export interface EnrichmentState {
   prLinks: Map<string, { prNumber: number; prUrl: string }>;
   recaps: Map<string, { text: string; at: string }>;
   prRefs: Map<string, string[]>;
-  /** sessionId -> bytes of the transcript already mined for PR references. */
-  prRefBytes: Map<string, number>;
+  /** sessionId -> how far its transcript was read for PR references, the PR link and the recap. */
+  readMarks: Map<string, ReadMark>;
   /** sessionId -> its `/branch` parent's id, or '' when it is not a copy (#142 C1). */
   forkedFrom: Map<string, string>;
 }
@@ -94,8 +97,11 @@ export const serializeEnrichment = (
     if (recap) entry.recap = recap;
     const refs = state.prRefs.get(id);
     if (refs && refs.length > 0) entry.prRefs = refs;
-    const bytes = state.prRefBytes.get(id);
-    if (bytes !== undefined && bytes > 0) entry.prRefsScannedBytes = bytes;
+    const mark = state.readMarks.get(id);
+    if (mark && mark.at > 0) {
+      entry.prRefsScannedBytes = mark.at;
+      if (mark.tail) entry.read = mark;
+    }
     // '' is written too: it is the answer "not a copy", which spares the
     // next launch a read of the head.
     const parent = state.forkedFrom.get(id);
@@ -124,7 +130,7 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
     prLinks: new Map(),
     recaps: new Map(),
     prRefs: new Map(),
-    prRefBytes: new Map(),
+    readMarks: new Map(),
     forkedFrom: new Map(),
   };
   if (!raw || typeof raw !== 'object') return state;
@@ -171,12 +177,22 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
     // it was recorded for: an integer in (0, size]. Anything else (a hand
     // edit, a truncated write) is dropped so mining restarts at zero rather
     // than skipping bytes or failing to allocate a chunk.
+    const isOffset = (at: unknown, size: number): at is number =>
+      Number.isInteger(at) && (at as number) > 0 && (at as number) <= size;
+    const r = e.read as Partial<ReadMark> | null | undefined;
     if (
-      Number.isInteger(e.prRefsScannedBytes) &&
-      (e.prRefsScannedBytes as number) > 0 &&
-      (e.prRefsScannedBytes as number) <= e.size
+      r &&
+      typeof r === 'object' &&
+      isFiniteNumber(r.size) &&
+      isFiniteNumber(r.mtimeMs) &&
+      isFiniteNumber(r.ino) &&
+      isOffset(r.at, r.size) &&
+      typeof r.tail === 'string' &&
+      r.tail
     ) {
-      state.prRefBytes.set(id, e.prRefsScannedBytes as number);
+      state.readMarks.set(id, { at: r.at, ino: r.ino, size: r.size, mtimeMs: r.mtimeMs, tail: r.tail });
+    } else if (isOffset(e.prRefsScannedBytes, e.size)) {
+      state.readMarks.set(id, markWithoutTail(e.prRefsScannedBytes, e.size, e.mtimeMs));
     }
     // A session id, or '' (not a copy). Anything else is dropped, so the
     // head is read again rather than a hand-edited value being trusted.

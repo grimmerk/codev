@@ -483,8 +483,10 @@ A running session's transcript changes all the time, and it is looked at anew ea
 | --- | --- | --- |
 | Title | back from the end, to the last `custom-title` | `titleScan`, `src/cli/session-identity.ts` |
 | Branch, last reply | the last 256 KB; the last 100 lines | `claude-session-utility.ts`, `last-assistant.ts` |
-| PR references, last `pr-link`, last recap | the bytes added since the last pass; its end is kept in the enrichment cache (`prRefsScannedBytes`) | `src/transcript-added.ts` |
-| Which program it came from (`entrypoint`) | from the start until it is found, once: it never changes | `src/transcript-entrypoint.ts` |
+| PR references, last `pr-link`, last recap | the bytes added since the last pass, when the text before them is still the text that was read | `src/transcript-added.ts` |
+| Which program it came from (`entrypoint`) | from the start until it is found; again only when the file changed | `src/transcript-entrypoint.ts` |
+
+**An offset is valid only for the text that was read** (`src/transcript-mark.ts`). A transcript is only added to, in practice, but it can also be put back from a copy, cut and written on, or stand under the same session id in another account. So the offset is kept with the inode, the size and the time of the file and a hash of the 4 KB before the offset (`read` in the enrichment cache). It is read from the start again when the inode is another, when the file is shorter than the offset, when the size is the same and the time is not, or when those 4 KB differ; what was known of the old text is dropped then, in main and in the window. A cache of an older version has only the offset (`prRefsScannedBytes`, still written for it), so each transcript that has changed is read once from its start after the update. The full-text index has the same rule in Rust (transcript-search-design.md §6), and with the same limit: text changed in place far before the end, in a file that has also grown since, is not noticed.
 
 The PR link, the recap and the `entrypoint` were `grep`s until December 2026: two over the whole file for every changed transcript, and one, in a shell, for every transcript that names its `entrypoint` after the first 4 KB. The tests of the two modules count what is read and started, so that neither comes back unseen.
 

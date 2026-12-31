@@ -14,11 +14,10 @@
 import * as fs from 'fs';
 
 import { patience } from './cli/patience';
+import { goOnFrom, markOf, ReadMark, tailAfter } from './transcript-mark';
 
 const CHUNK_BYTES = 64 * 1024;
 const NEWLINE = 10;
-/** A record ends in a time or an id, so its last bytes tell it from another. */
-const MARK_BYTES = 200;
 
 /** `length` bytes from `position`; fewer only at the end of the file. */
 const readAt = async (
@@ -137,55 +136,41 @@ export const lastLines = (
   });
 
 interface Count {
-  dev: number;
-  ino: number;
-  /** Counted up to here. */
-  at: number;
   lines: number;
   /** The line that is open at `at` was counted already. */
   counted: boolean;
   /** The end of what was read, which may hold the beginning of the word. */
   rest: Buffer;
-  /** The last bytes before `at`: still there when the file was only added to. */
-  mark: Buffer;
+  /** How far it was counted. */
+  mark: ReadMark;
 }
 
 /**
  * `grep -c <word>`: how many lines hold the word. Transcripts only grow, so
- * the count of a file is kept and only what was added is read the next time;
- * a file that was replaced, got shorter, or no longer has its old end where
- * it was, is counted again.
+ * the count of a file is kept and only what was added is read the next time; a
+ * file that is no longer the one that was counted (`goOnFrom`) is counted again.
  */
 export const createLineCounter = (word: string) => {
   const needle = Buffer.from(word) as unknown as Uint8Array;
   const kept = new Map<string, Count>();
   return (path: string): Promise<number> =>
     withFile(path, async (file) => {
-      const { dev, ino, size } = await file.stat();
+      const stat = await file.stat();
       const before = kept.get(path);
-      const goesOn =
-        before &&
-        before.dev === dev &&
-        before.ino === ino &&
-        before.at <= size &&
-        before.mark.equals(
-          (await readAt(
-            file,
-            before.mark.length,
-            before.at - before.mark.length,
-          )) as unknown as Uint8Array,
-        );
-      const count: Count = goesOn
-        ? { ...before }
-        : { dev, ino, at: 0, lines: 0, counted: false, rest: Buffer.alloc(0), mark: Buffer.alloc(0) };
-      while (count.at < size) {
+      let { at, tail } = await goOnFrom(file, stat, before?.mark);
+      const count: Omit<Count, 'mark'> =
+        before && at > 0
+          ? { ...before }
+          : { lines: 0, counted: false, rest: Buffer.alloc(0) };
+      while (at < stat.size) {
         const chunk = await readAt(
           file,
-          Math.min(CHUNK_BYTES, size - count.at),
-          count.at,
+          Math.min(CHUNK_BYTES, stat.size - at),
+          at,
         );
         if (chunk.length === 0) break;
-        count.at += chunk.length;
+        at += chunk.length;
+        tail = tailAfter(tail, chunk);
         const text = Buffer.concat([
           count.rest,
           chunk,
@@ -213,9 +198,7 @@ export const createLineCounter = (word: string) => {
               )) as unknown as Uint8Array,
         );
       }
-      const length = Math.min(MARK_BYTES, count.at);
-      count.mark = await readAt(file, length, count.at - length);
-      kept.set(path, count);
+      kept.set(path, { ...count, mark: markOf(stat, at, tail) });
       return count.lines;
     });
 };

@@ -622,11 +622,24 @@ describe('no answer is not "nothing runs"', () => {
       expect((await scan(40)).ids).toEqual([CLEARED]);
     });
 
+    it('another file under the same name is asked for its own', async () => {
+      fs.writeFileSync(file(VSCODE), transcript('claude-vscode'));
+      fs.writeFileSync(file(OTHER), transcript('cli'));
+      expect((await scan(60)).ids).toEqual([VSCODE]);
+      // Of the same size, so that only the file and its time tell.
+      fs.writeFileSync(`${file(VSCODE)}.new`, transcript('cli'));
+      fs.renameSync(`${file(VSCODE)}.new`, file(VSCODE));
+      fs.writeFileSync(file(OTHER), transcript('claude-vscode'));
+      fs.utimesSync(file(OTHER), 1_900_000_000, 1_900_000_000);
+      const again = await scan(70);
+      expect(again).toMatchObject({ ids: [OTHER], shells: [] });
+    });
+
     it('one that was seen running stays in the list when its transcript cannot be read', async () => {
       register(PID_C, CHILD, { entrypoint: 'claude-vscode' });
       await detect();
       fs.writeFileSync(file(CHILD), transcript('claude-vscode'), { mode: 0o000 });
-      expect((await scan(50)).ids).toEqual([CHILD]);
+      expect((await scan(80)).ids).toEqual([CHILD]);
     });
   });
 
