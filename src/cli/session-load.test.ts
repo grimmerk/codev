@@ -131,6 +131,29 @@ describe('whose a process is', () => {
     expect([700, 701].map(who)).toEqual([null, null]);
   });
 
+  it('a service that others connect to is nobody’s, with all below it; a session in there is itself', () => {
+    const rows = table(
+      line(100, 1, 300, '1:00.00', 'claude'),
+      line(110, 100, 1, '0:00.01', '/bin/zsh'),
+      // Known by its command line, first below the session and then on its own.
+      line(300, 110, 60, '0:03.00', '/opt/bin/codex'),
+      line(301, 300, 900, '0:03.00', 'node'),
+      line(400, 1, 60, '0:03.00', '/opt/bin/codex'),
+      line(401, 400, 900, '0:03.00', 'node'),
+      // Known by its name. The second session runs in one of its windows.
+      line(500, 1, 5, '0:03.00', 'tmux'),
+      line(501, 500, 900, '0:03.00', 'node'),
+      line(200, 500, 300, '1:00.00', 'claude'),
+      line(201, 200, 900, '0:03.00', 'node'),
+      // What only outlived its parent is still the session's.
+      line(600, 1, 900, '0:03.00', 'node'),
+    );
+    const o = ownersOf(rows, ROOTS, () => S1, [], (pid) => pid === 300 || pid === 400);
+    expect([300, 301, 400, 401, 500, 501].map((pid) => o.get(pid))).toEqual([null, null, null, null, null, null]);
+    expect([110, 201, 600].map((pid) => o.get(pid))).toMatchObject([{ root: { pid: 100 } }, { root: { pid: 200 } }, { root: { pid: 100 } }]);
+    expect(pidsToAsk(rows, ROOTS)).not.toContain(501);
+  });
+
   it('a loop of parents ends', () => {
     const loop = table(line(7, 8, 1, '0:01.00', 'node'), line(8, 7, 1, '0:01.00', 'node'));
     expect(ownersOf(loop, [], () => S1).get(7)).toBeNull();

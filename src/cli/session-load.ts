@@ -15,11 +15,15 @@
  *   ended (macOS gives it pid 1 as parent) belongs to a session only if its
  *   own environment says so (`CLAUDE_CODE_SESSION_ID`, which Claude Code sets
  *   for what it starts). Nothing is guessed: all others are `rest`.
+ * - What serves everybody who connects to it (shared-services.ts) belongs to no
+ *   session, whoever started it, and neither does what runs below it. A
+ *   session that runs in there is itself, with its own programs.
  * - `open` gives its environment to the app it opens. So an installed app that
  *   names a session was opened for the person: their browser, their terminal.
  */
 
 import { isClaudeCommand } from './claude-command';
+import { isServiceByName } from './shared-services';
 
 export interface LoadProcess {
   pid: number;
@@ -204,9 +208,8 @@ const childrenOf = (table: LoadTable): Map<number, number[]> => {
  * parent left, and all that runs below them, because macOS does not show the
  * environment of its own programs (a shell, `lockf`, `sleep`) but does show
  * that of the `node` they started. Of an app only its first process: what runs
- * below a terminal app is the person's own work. A `claude` without a parent is
- * Claude Code's background service: it serves many sessions, so whichever
- * started it says nothing.
+ * below a terminal app is the person's own work. A shared service is not asked:
+ * whichever session started it says nothing.
  */
 export const pidsToAsk = (table: LoadTable, roots: readonly SessionRoot[]): number[] => {
   const isRoot = new Set(roots.map((r) => r.pid));
@@ -218,7 +221,7 @@ export const pidsToAsk = (table: LoadTable, roots: readonly SessionRoot[]): numb
     asked.add(pid);
     if (!/\.app\//.test(p.comm)) for (const child of children.get(pid) ?? []) visit(child);
   };
-  for (const p of table.values()) if (p.ppid === 1 && p.pid !== 1 && !SYSTEM.test(p.comm) && !isClaudeCommand(p.comm)) visit(p.pid);
+  for (const p of table.values()) if (p.ppid === 1 && p.pid !== 1 && !SYSTEM.test(p.comm) && !isServiceByName(p)) visit(p.pid);
   return [...asked];
 };
 
@@ -250,6 +253,8 @@ export const ownersOf = (
   sessionOfPid: (pid: number) => string | null,
   /** `claude -p` and the like: no sessions here, but they run. */
   oneShots: readonly SessionRoot[] = [],
+  /** Shared services that only their command line tells. */
+  isService: (pid: number) => boolean = () => false,
 ): Map<number, Owner> => {
   const byPid = new Map(roots.filter((r) => table.has(r.pid)).map((r) => [r.pid, r]));
   // Two processes can run one session: which of them started it is not known, the first stands for both.
@@ -257,6 +262,8 @@ export const ownersOf = (
   const runs = new Map(oneShots.filter((r) => table.has(r.pid)).map((r) => [r.sessionId, r.pid]));
   const owners = new Map<number, Owner>();
   const ask = new Set(pidsToAsk(table, roots));
+  /** Shared services and what runs below them. */
+  const serves = new Set<number>();
   const find = (pid: number): Owner => {
     const known = owners.get(pid);
     if (known !== undefined) return known;
@@ -267,7 +274,11 @@ export const ownersOf = (
     if (root) owner = { root, adopted: false };
     else if (p) {
       owner = p.ppid > 1 && table.has(p.ppid) ? find(p.ppid) : null;
-      const named = owner === null && ask.has(pid) ? sessionOfPid(pid) : null;
+      if (serves.has(p.ppid) || isServiceByName(p) || isService(pid)) {
+        serves.add(pid);
+        owner = null;
+      }
+      const named = owner === null && ask.has(pid) && !serves.has(pid) ? sessionOfPid(pid) : null;
       const home = named && byId.get(named);
       if (home) owner = { root: home, adopted: true };
       // Started by a one-shot run that goes on: whose that run is.
@@ -329,6 +340,7 @@ export const composeLoad = (
     /** The session a process's environment names, for the pids of `pidsToAsk`. */
     sessionOfPid: (pid: number) => string | null;
     oneShots?: readonly SessionRoot[];
+    isService?: (pid: number) => boolean;
     /** What an interpreter runs, for the pids of `pidsToName`. */
     scriptOf?: (pid: number) => string | null | undefined;
     incomplete?: boolean;
@@ -338,7 +350,7 @@ export const composeLoad = (
   programLimit = 6,
 ): LoadReport => {
   const heavier = heaviestBy === 'cpu' ? byCpu : byMemory;
-  const owners = ownersOf(now.table, roots, facts.sessionOfPid, facts.oneShots);
+  const owners = ownersOf(now.table, roots, facts.sessionOfPid, facts.oneShots, facts.isService);
   const groups = new Map<string, { sum: TreeLoad; byName: Map<string, ProgramLoad>; adopted: number; pids: number[] }>();
   const groupOf = (key: string) => {
     let g = groups.get(key);

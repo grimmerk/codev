@@ -36,8 +36,17 @@ Details that matter:
 - **Only the environment itself is asked.** `ps eww` prints the command line with the environment behind it, and an argument can hold the same words (`--env CLAUDE_CODE_SESSION_ID=…`). So the command line alone is asked too, and only what stands behind it counts. When the two do not fit, or `ps` does not answer, whose the process is stays open: the reading is marked `incomplete`, and the texts say so instead of "not in a session".
 - **`open` gives its environment to the app it opens** (tried with a throwaway app: parent 1, and the variable is there). So a browser or a terminal that a session happened to open would count as that session's, with every tab in it. An installed app (`/Applications`, `/System/Applications`, `~/Applications`) therefore never belongs to a session, unless its command line shows that a program drives it (`--headless`, `--remote-debugging-…`, `--user-data-dir`). An app elsewhere, such as a test browser in a cache folder, goes by its environment.
 - Below an app nothing is asked: what runs in a terminal app's tabs is the person's own work.
-- A `tmux` server that a session started counts as the session's, with everything in it, also when the person uses it later.
-- Claude Code's background service (a `claude` without a parent) is not asked. It serves many sessions, so whichever started it says nothing.
+- **A service that others connect to is nobody's, with all that runs in it.** Whichever session happened to start it first is in its environment, or still above it, and says nothing about whose work it does. Pausing that session would stop the others too. A session that runs in such a service is itself, with its own programs. `src/cli/shared-services.ts` has the one list, with a reason and a way to recognise each:
+
+| Service | Who else would stand still | Looked at |
+|---|---|---|
+| Claude Code's background service: a `claude` without a parent | the background sessions of the account | before this list |
+| Codex's `app-server` on a socket (one on stdio serves only the program that started it) | every Codex window and thread of the Codex account | 0.180, in a made-up home: started from a session, it has parent 1 and the session in its environment |
+| The Codex plugin's `app-server-broker.mjs` | every Claude session in the same folder: a second one uses the broker that runs | its source, 1.0.6 |
+| `tmux`, `screen`, `zellij` | the person's own windows | `tmux`: the server and what runs in it have the session in their environment. The other two by name only |
+| Rex Server, which lies in `~/Library/Application Support` and so is no installed app | the tabs of every Rex window | a running one that a session had started |
+
+  Not on the list, because nothing names a session there: `redis-server --daemonize` writes its title over its environment; Paseo and Docker run from `/Applications`. PostgreSQL, MySQL and MongoDB were not looked at. A session that keeps a server as its own child (`redis-server` or `next dev` in a background command) can pause it. That a process has cut itself loose from its parent is no sign of a service: test browsers do the same.
 - One-shot runs (`claude -p`, the Agent SDK) are not sessions here, as in the rest of CodeV. They count for the session that started them, and so does what they left, as long as they run.
 
 ## 3. CPU and memory
@@ -60,7 +69,7 @@ Measured 2026-12-25 with about 1,000 processes, 10 cores, load average 72 to 158
 | With command lines instead of names | 0.10 s | 0.35 s |
 | Only this user's processes | 0.09 s | 0.55 s |
 
-The first look needs two listings, 1.5 s apart; a view that stays open pays for one each time. Command lines and environments are asked with `ps -p`, which costs as much as the whole listing whatever the number of pids. So they are asked only once per program, and only for what weighs something: 2% of a core or 30 MB, for environments together with everything below it. A look therefore takes 0.1 s of CPU when nothing new of weight has started, and up to 0.3 s when something has.
+The first look needs two listings, 1.5 s apart; a view that stays open pays for one each time. Command lines and environments are asked with `ps -p`, which costs as much as the whole listing whatever the number of pids. So they are asked only once per program, and only for what weighs something: 2% of a core or 30 MB, for environments together with everything below it. (The look before a pause, which waits for `top` anyway, asks every program that could be a shared service.) A look therefore takes 0.1 s of CPU when nothing new of weight has started, and up to 0.3 s when something has.
 
 **Nothing runs while nobody looks.** In the app a look is taken every 5 s, only while the live view with `stats` is on screen: 2 to 6% of one core. Where `ps` is slow the Mac is busy, and the pause grows to seven times what `ps` took, at most 30 s. Measured at a load of 50 to 70: `ps` took 0.3 to 2 s per look, and the looks came every 6 to 16 s.
 
@@ -100,8 +109,8 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 
 **What never is:**
 
-- a `claude`, registered or not (`isClaudeCommand`, the one definition for all of CodeV): the session's own, another session's, or a one-shot run (`claude -p`) below it, and whatever one of them runs in, because stopping the `tmux` around another session freezes that session too;
-- a terminal multiplexer, where the person's own windows can be;
+- a `claude`, registered or not (`isClaudeCommand`, the one definition for all of CodeV): the session's own, another session's, or a one-shot run (`claude -p`) below it, and whatever one of them runs in, because stopping the script around another session freezes that session too;
+- a service that others connect to, with what runs in it (§2). When the command line of a program that could be one was not to be had, it goes on as well;
 - CodeV, or the command itself, with what it runs in and its own children. This is about the CodeV that does the pausing: a test instance that a session has started is one of that session's heavy programs, and is paused like the others;
 - processes of another user;
 - a process that is stopped already: somebody else did that, and *continue* must not undo it.
@@ -121,6 +130,7 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 - Nothing is paused without a click or the command. No limits for memory, no queue, no other priority.
 - What a closed session left behind cannot be paused, only what a running one started. The pids are there.
 - The live rows keep showing resident sizes, so in the line above them a session can have a higher figure than in its row.
-- Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. They are in "everything else" as `codex`.
+- Codex threads: their commands run below one service per account, which the parent chain cannot tell apart. So they are in "everything else", by their own names, whoever started that service (§2), and cannot be paused.
+- What a session runs in a `tmux` window is not seen as the session's, and cannot be paused: nothing tells it from a window of the person's own.
 - Whether `CLAUDE_CODE_SESSION_ID` follows `/clear` and `/branch` for new children was not tested.
 - No history: it says what is, not what was.

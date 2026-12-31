@@ -51,7 +51,7 @@ const mac = (rows: [pid: number, ppid: number, comm: string][], over: Partial<Pa
     const table = new Map([...all.values()].map((p) => [p.pid, { ...p, rssKb: 200 * 1024, cpuMs: 0 }]));
     const root = { pid: 100, sessionId: S1 };
     const owners = new Map([...table.keys()].map((pid) => [pid, pid >= 100 && pid < 200 ? { root, adopted: false } : null]));
-    return { before: { at: 0, table }, now: { at: 1000, table }, owners, registered: new Set([100]), scriptOf: () => null };
+    return { before: { at: 0, table }, now: { at: 1000, table }, owners, registered: new Set([100]), services: new Map(), scriptOf: () => null };
   };
   return { all, sent, stored, file, deps, facts, pass: (ms: number) => { now += ms; } };
 };

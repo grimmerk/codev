@@ -242,7 +242,7 @@ export const createPauser = (deps: PauseDeps) => {
         const named = (list: PauseProcess[]) => list.map((p) => ({ pid: p.pid, name: nameOf(p) }));
         let seen = await listing();
         for (let round = 0; round <= EXTRA_ROUNDS; round++) {
-          const next = toStop(seen.table, planned, registeredIn(seen.table), deps.self, deps.uid).filter((p) => told.get(p.pid)?.start !== p.start);
+          const next = toStop(seen.table, planned, registeredIn(seen.table), deps.self, deps.uid, facts.services).filter((p) => told.get(p.pid)?.start !== p.start);
           if (next.length === 0) break;
           const at = deps.now();
           await update((records) =>

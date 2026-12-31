@@ -8,7 +8,9 @@
  *   one-shot run below it. It goes on; what it started can be paused;
  * - whatever a `claude` runs in: stopping the `tmux` or the script around
  *   another session would freeze that session as well;
- * - a terminal multiplexer: the person's own windows can be in it;
+ * - a service that others connect to (shared-services.ts), and what runs in it:
+ *   every Codex window, the person's own tmux windows. A session in there can
+ *   be paused as anywhere else;
  * - the program that does the pausing, what it runs in, and its own children;
  * - a process of another user, one that is stopped already (somebody else did
  *   that, and `unpause` must not undo it), and one whose number means another
@@ -16,6 +18,7 @@
  */
 import { isClaudeCommand } from './claude-command';
 import { LoadProcess, LoadSample, Owner, programName, share } from './session-load';
+import { isServiceByName } from './shared-services';
 
 /** From here on a part of the tree is worth pausing; helpers such as MCP servers stay below, and Claude would hang without them. */
 export const PAUSE_FROM = { rssKb: 300 * 1024, cpu: 100 };
@@ -48,7 +51,7 @@ export const parsePauseTable = (out: string): PauseTable => {
 
 export const isStopped = (p: Pick<PauseProcess, 'state'>): boolean => p.state.startsWith('T');
 
-type Node = { pid: number; ppid: number; comm: string };
+type Node = { pid: number; ppid: number; start: string; comm: string };
 
 /** The listed processes above this one, the nearest first. */
 export const ancestorsOf = (table: ReadonlyMap<number, Node>, pid: number): number[] => {
@@ -61,8 +64,6 @@ export const ancestorsOf = (table: ReadonlyMap<number, Node>, pid: number): numb
   return above;
 };
 
-const MULTIPLEXER = /(^|\/)(tmux|screen|SCREEN|zellij)(:|\s|$)/;
-
 /** The processes that go on whatever is paused around them; see the top of this file. */
 export const neverStopped = (
   table: ReadonlyMap<number, Node>,
@@ -70,19 +71,20 @@ export const neverStopped = (
   registered: ReadonlySet<number>,
   /** The process that does the pausing. */
   self: number,
+  /** Shared services by their command line, and when they began. */
+  services: ReadonlyMap<number, string>,
 ): Set<number> => {
   const never = new Set<number>();
   const isAgent = (p: Node) => registered.has(p.pid) || isClaudeCommand(p.comm);
+  const isService = (p: Node) => isServiceByName(p) || services.get(p.pid) === p.start;
   for (const p of table.values()) {
     const above = ancestorsOf(table, p.pid);
     if (isAgent(p) || p.pid === self) {
       for (const pid of [p.pid, ...above]) never.add(pid);
-    } else if (MULTIPLEXER.test(p.comm)) {
-      never.add(p.pid);
     } else {
-      // Its own child, but not what a session in CodeV's Term tab has started.
-      const nearest = above.find((pid) => pid === self || isAgent(table.get(pid) as Node));
-      if (nearest === self) never.add(p.pid);
+      // Its own child, or a service's; but not what a session in CodeV's Term tab, or in tmux, has started.
+      const nearest = [p.pid, ...above].map((pid) => table.get(pid) as Node).find((q) => q.pid === self || isAgent(q) || isService(q));
+      if (nearest && (nearest.pid === self || !isAgent(nearest))) never.add(p.pid);
     }
   }
   return never;
@@ -110,13 +112,14 @@ export const planPause = (
     now: LoadSample;
     owners: ReadonlyMap<number, Owner>;
     registered: ReadonlySet<number>;
+    services: ReadonlyMap<number, string>;
     scriptOf: (pid: number) => string | null | undefined;
   },
   root: number,
   self: number,
 ): PausePlan => {
   const { table } = facts.now;
-  const never = neverStopped(table, facts.registered, self);
+  const never = neverStopped(table, facts.registered, self, facts.services);
   const mine = new Set<number>();
   for (const pid of table.keys()) {
     const owner = facts.owners.get(pid);
@@ -169,8 +172,10 @@ export const toStop = (
   registered: ReadonlySet<number>,
   self: number,
   uid: number,
+  /** As the plan knew them. One that began since serves nobody else yet. */
+  services: ReadonlyMap<number, string>,
 ): PauseProcess[] => {
-  const never = neverStopped(table, registered, self);
+  const never = neverStopped(table, registered, self, services);
   const isPlanned = (pid: number) => planned.has(pid) && planned.get(pid) === table.get(pid)?.start;
   const below = (pid: number): boolean => {
     for (const above of ancestorsOf(table, pid)) {
