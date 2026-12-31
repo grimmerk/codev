@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { type Goal, type Happened, type Holder, holderOf, keyboardGoal, spotAfter, type View } from './keyboard';
+import { beginsNothing, type Goal, type Happened, type Holder, holderOf, keyboardGoal, spotAfter, type View } from './keyboard';
 
 const VIEWS: View[] = ['window', 'panel', 'decide'];
 const HOLDERS: Holder[] = ['card', 'own text', 'messages', 'reply', 'empty reply', 'nowhere', 'decide button', 'elsewhere'];
+const OFF_CARD = HOLDERS.filter((h) => h !== 'card' && h !== 'own text');
 const shown = (openBefore: boolean, touched: boolean): Happened => ({ what: 'question shown', openBefore, touched });
 
 /** [what happened, who has the keyboard, where it goes in: ⌘O, side panel, decide mode] */
@@ -19,12 +20,14 @@ const TABLE: [Happened, Holder[], Goal, Goal, Goal][] = [
   [{ what: 'question asked for' }, HOLDERS, 'card', 'card', 'card'],
   [{ what: 'question went' }, ['card', 'own text'], 'messages', 'messages', 'messages'],
   [{ what: 'question went' }, ['messages', 'reply', 'empty reply', 'nowhere', 'decide button', 'elsewhere'], 'stay', 'stay', 'stay'],
-  [{ what: 'answered' }, ['card', 'own text', 'nowhere'], 'messages', 'messages', 'next'],
-  [{ what: 'answered' }, ['messages', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'next'],
-  [{ what: 'reply came back', done: true, away: false }, HOLDERS, 'reply', 'sessions', 'next'],
-  [{ what: 'reply came back', done: true, away: true }, HOLDERS, 'stay', 'sessions', 'next'],
-  [{ what: 'reply came back', done: false, away: false }, HOLDERS, 'reply', 'reply', 'reply'],
-  [{ what: 'reply came back', done: false, away: true }, HOLDERS, 'stay', 'stay', 'stay'],
+  [{ what: 'answered' }, ['nowhere'], 'messages', 'messages', 'next'],
+  [{ what: 'answered' }, ['card', 'own text', 'messages', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'next'],
+  [{ what: 'reply came back', done: true, away: false }, OFF_CARD, 'reply', 'sessions', 'next'],
+  [{ what: 'reply came back', done: true, away: true }, OFF_CARD, 'stay', 'sessions', 'next'],
+  [{ what: 'reply came back', done: false, away: false }, OFF_CARD, 'reply', 'reply', 'reply'],
+  [{ what: 'reply came back', done: false, away: true }, OFF_CARD, 'stay', 'stay', 'stay'],
+  [{ what: 'reply came back', done: true, away: false }, ['card', 'own text'], 'stay', 'stay', 'stay'],
+  [{ what: 'reply came back', done: false, away: false }, ['card', 'own text'], 'stay', 'stay', 'stay'],
   [{ what: 'panel clicked' }, ['nowhere', 'messages'], 'sessions', 'sessions', 'sessions'],
   [{ what: 'panel clicked' }, ['card', 'own text', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'stay'],
   [{ what: 'arrow in the panel' }, ['nowhere', 'messages', 'empty reply'], 'sessions', 'sessions', 'sessions'],
@@ -36,6 +39,7 @@ describe('who gets the keyboard', () => {
     for (const holder of holders) expect(VIEWS.map((view) => keyboardGoal(view, holder, event))).toEqual(goals);
   });
 
+  const REPLIES = [true, false].flatMap((done) => [true, false].map((away) => ({ what: 'reply came back', done, away })));
   // The two rules, over everything there is, so that a new line of the table cannot break them.
   it('a question that comes by itself never takes it', () => {
     for (const view of VIEWS) for (const holder of HOLDERS) for (const touched of [true, false]) expect(keyboardGoal(view, holder, shown(false, touched))).toBe('stay');
@@ -44,13 +48,18 @@ describe('who gets the keyboard', () => {
   it('what leaves a card never lands in a box that can send, search or resume', () => {
     for (const view of VIEWS)
       for (const holder of ['card', 'own text', 'nowhere'] as const)
-        for (const what of ['question went', 'answered'] as const) {
-          const goal = keyboardGoal(view, holder, { what });
+        for (const event of [{ what: 'question went' }, { what: 'answered' }, ...(holder === 'nowhere' ? [] : REPLIES)] as Happened[]) {
+          const goal = keyboardGoal(view, holder, event);
           expect(['reply', 'find', 'sessions']).not.toContain(goal);
           // Decide mode goes on to another session: a view that opens, with rules of its own for a key meant for the last one.
-          if (goal === 'next') expect([view, what]).toEqual(['decide', 'answered']);
+          if (goal === 'next') expect([view, event.what]).toEqual(['decide', 'answered']);
         }
   });
+});
+
+it('a held modifier or the ↩ that opened the view begins nothing', () => {
+  expect(['Meta', 'Enter', 'Shift'].every(beginsNothing)).toBe(true);
+  expect(['1', 'a', 'ArrowUp', 'Escape', ' '].some(beginsNothing)).toBe(false);
 });
 
 describe('inside a card', () => {

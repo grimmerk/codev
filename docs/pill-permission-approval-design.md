@@ -148,7 +148,7 @@ D2 — where an answer can come from, and the one way it takes
 | The card goes while it has the keyboard: answered elsewhere, over, or the next one takes its place | the messages | the messages | the messages |
 | Its answer was sent | the messages | the messages | the next card, a view that opens |
 | "↓ Claude asks a question" is pressed | the question | the question | the question |
-| A typed reply was sent | reply box | the list | the next card |
+| A typed reply was sent, and nobody is on a question by then | reply box | the list | the next card |
 | `↑` `↓` outside a card | scroll | the list, also from the messages and an empty reply box | scroll |
 | `Esc` outside a card | closes the view | the list | leaves |
 

@@ -27,7 +27,7 @@ import remarkGfm from 'remark-gfm';
 
 import { AskCard, AskCardHandle } from './answer-question/AskCard';
 import { answersLine, askDrafts, digitOf, isAnswerKey, isSameAsk, wasOvertaken } from './answer-question/ask-choices';
-import { type Happened, holderOf, keyboardGoal } from './answer-question/keyboard';
+import { beginsNothing, type Happened, holderOf, keyboardGoal } from './answer-question/keyboard';
 import { LeftText } from './answer-question/LeftText';
 import { useSessionAsk } from './answer-question/use-session-ask';
 import { WaitingLine } from './answer-question/WaitingLine';
@@ -1339,7 +1339,7 @@ export const SessionConversation: FC<{
   return (
     <div
       {...rootProps}
-      onKeyDownCapture={() => (touched.current = true)}
+      onKeyDownCapture={(e) => (touched.current ||= !beginsNothing(e.key))}
       onPointerDownCapture={() => (touched.current = true)}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.

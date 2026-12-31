@@ -4,6 +4,7 @@
  * reply box are the ⌘O view itself (`SessionConversation`), so there is one
  * renderer, one rule for what a question is and one way to send.
  */
+import { beginsNothing } from '../answer-question/keyboard';
 import { CSSProperties, FC, ReactNode, useEffect, useRef } from 'react';
 
 import { ConversationPanelHost, ConversationTarget, SessionConversation } from '../session-conversation-ui';
@@ -192,7 +193,7 @@ export const DecideView: FC<{
     const root = rootRef.current;
     const isLost = document.activeElement === document.body || !document.activeElement;
     if (!root || !(isLost || root.contains(e.target as Node))) return;
-    if (!e.repeat && !['Enter', 'Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) visit.current.touched = true;
+    if (!e.repeat && !beginsNothing(e.key)) visit.current.touched = true;
     if (isLost) {
       // A button with the focus is gone, or a click let go of it.
       root.focus({ preventScroll: true });

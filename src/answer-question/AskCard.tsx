@@ -120,7 +120,8 @@ export const AskCard: FC<{
     const result = await send(usedChoices(questions, choices)).catch(
       (): AnswerResult => ({ ok: false, open: true, message: 'No answer from CodeV. Look at the session before you send again.' }),
     );
-    onItsWay.current = false;
+    // An answered card takes no second ⌘↩ in the moment before it goes: that would report a refusal.
+    onItsWay.current = result.ok;
     askDrafts.sending(ask.id, false);
     if (alive.current) setSending(false);
     if (result.ok === false && result.open && alive.current) return setProblem(result.message);

@@ -67,8 +67,11 @@ export const keyboardGoal = (view: View, holder: Holder, event: Happened): Goal 
       return isOf(holder, 'card', 'own text') ? 'messages' : 'stay';
     case 'answered':
       if (view === 'decide') return 'next';
-      return isOf(holder, 'card', 'own text', 'nowhere') ? 'messages' : 'stay';
+      // Its card is about to go, and says so itself; one that has the keys by now can be the next question's.
+      return holder === 'nowhere' ? 'messages' : 'stay';
     case 'reply came back':
+      // It can take seconds, and a question that is being answered by then keeps the keys.
+      if (isOf(holder, 'card', 'own text')) return 'stay';
       if (event.done && view !== 'window') return view === 'decide' ? 'next' : 'sessions';
       return event.away ? 'stay' : 'reply';
     case 'panel clicked':
@@ -78,6 +81,9 @@ export const keyboardGoal = (view: View, holder: Holder, event: Happened): Goal 
       return isOf(holder, 'nowhere', 'messages', 'empty reply') ? 'sessions' : 'stay';
   }
 };
+
+/** Keys that begin nothing: held for a shortcut, or the end of the one that opened the view. */
+export const beginsNothing = (key: string): boolean => ['Enter', 'Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(key);
 
 /** A place on a card: a question, and one of its options or its text field. */
 export interface Spot {
