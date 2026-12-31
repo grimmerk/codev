@@ -59,6 +59,11 @@ export interface SessionIdentity {
    * Filled by the app (getSessionIdentity); `codev session` does not set it.
    */
   branchedFrom?: { sessionId: string; title: string };
+  /**
+   * Git did not say whose repository this is, so the resume command may name
+   * another Codex account than a rule for its owner asks for. The app only.
+   */
+  codexUnsure?: true;
 }
 
 /** The copyable fields, in display order — one list for the menu, the detail view and the CLI. */

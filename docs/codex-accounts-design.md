@@ -169,6 +169,8 @@ The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so e
 
 **Git is asked only when a work-organisation rule exists, and the app never waits for it.** On a busy Mac a git takes 0.6 s and more, and may take up to 8 s before CodeV gives up on it; asked synchronously, the window, the pill and the phone page stood still for that long. The command line and the MCP server do wait.
 
+**When git gives no answer**, the remotes it named before still count, as long as the repository's `config` is the same file. Without any, the session starts by row 5, and CodeV says so: a banner (a notification when the window is hidden) that names the folder, a note beside the resume command in the details and after it was copied, and a line on stderr from the command line. Nothing is said when no rule names another account than the one used. The start is not refused: most sessions never use Codex, and a git that is broken as a whole would stop every start. The MCP server, which only offers something extra, refuses instead.
+
 The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the rows and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
 
 D2 — the shell side of one launch:

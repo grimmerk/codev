@@ -117,6 +117,7 @@ import {
   switchOrderFor,
 } from './terminal-switch';
 import {
+  codexUnsureMessage,
   countAppProcesses,
   noteSwitchKilled,
   scriptTimeoutS,
@@ -1381,7 +1382,7 @@ const buildResumeCommand = async (
   // Timing log only: this is where a resume's account is decided, so this
   // is where the log learns it (it can differ from the label passed in).
   timing?: SwitchTiming,
-): Promise<string> => {
+): Promise<{ command: string; codexUnsure: boolean }> => {
   const { configDirEnv: configDir, account } = resumeAccountFor(
     sessionId,
     accountLabel,
@@ -1391,13 +1392,36 @@ const buildResumeCommand = async (
   // launch: an explicit `--codex` given at the original launch is not
   // remembered (docs/codex-accounts-design.md §5).
   const codex = await askCodexHomeForLaunch(account?.label, projectPath);
-  // The command itself is spelled in ONE place, shared with the CLI.
-  return formatResumeCommand(
-    sessionId,
-    configDir,
-    memoryArgFor(account, projectPath),
-    codex.home,
+  return {
+    // The command itself is spelled in ONE place, shared with the CLI.
+    command: formatResumeCommand(
+      sessionId,
+      configDir,
+      memoryArgFor(account, projectPath),
+      codex.home,
+    ),
+    codexUnsure: !!codex.unsure,
+  };
+};
+
+/** When that was last said: git can be broken as a whole, and "Reopen N" starts many. */
+let codexUnsureSaidAt = -Infinity;
+const sayCodexUnsure = (projectPath: string): void => {
+  const late = Date.now() - codexUnsureSaidAt > 60_000;
+  codexUnsureSaidAt = Date.now();
+  noteSwitchNotice(
+    codexUnsureMessage(path.basename(projectPath)),
+    late ? { late } : undefined,
   );
+};
+
+/** The command for a start CodeV makes now. When its Codex account is a guess, the person is told. */
+const resumeCommandToStart = async (
+  ...args: Parameters<typeof buildResumeCommand>
+): Promise<string> => {
+  const { command, codexUnsure } = await buildResumeCommand(...args);
+  if (codexUnsure) sayCodexUnsure(args[2]);
+  return command;
 };
 
 /**
@@ -2324,7 +2348,8 @@ export const launchNewClaudeSession = (
     // Codex rule itself (docs/codex-accounts-design.md §5). Without an
     // account, bare `claude` reaches the dispatcher, which applies it there.
     askCodexHomeForLaunch(accountLabel, projectPath).then(
-      ({ home }) => {
+      ({ home, unsure }) => {
+        if (unsure) sayCodexUnsure(projectPath);
         const codex = codexEnvPrefix(home);
         return launch(
           account.configDirEnv
@@ -2623,7 +2648,7 @@ export const openSessionInITerm2 = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = await buildResumeCommand(
+    const resumeCmd = await resumeCommandToStart(
       sessionId,
       accountLabel,
       projectPath,
@@ -3310,11 +3335,16 @@ export const getSessionIdentity = async (
     // milliseconds for any session that was ever renamed.
     title: readTranscriptTitle,
     fallbackTitle,
-    resumeCommand: resume,
+    resumeCommand: resume.command,
     anchorDir: getAnchorDir(),
   });
   const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
-  return branchedFrom ? { ...identity, branchedFrom } : identity;
+  return {
+    ...identity,
+    ...(branchedFrom && { branchedFrom }),
+    ...(resume.codexUnsure &&
+      identity.resumeCommand && { codexUnsure: true as const }),
+  };
 };
 
 /**
@@ -3705,7 +3735,7 @@ export const openSessionInGhostty = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = await buildResumeCommand(
+    const resumeCmd = await resumeCommandToStart(
       sessionId,
       accountLabel,
       projectPath,
@@ -3756,7 +3786,7 @@ export const openSessionInTerminalApp = async (
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
-    const resumeCmd = await buildResumeCommand(
+    const resumeCmd = await resumeCommandToStart(
       sessionId,
       accountLabel,
       projectPath,
@@ -3856,7 +3886,7 @@ export const openSessionInCmux = async (
       else if (error) noteSwitchNotice(CMUX_NOT_SHOWN_MESSAGE);
     })().finally(() => timing?.exited());
   } else {
-    const resumeCmd = await buildResumeCommand(
+    const resumeCmd = await resumeCommandToStart(
       sessionId,
       accountLabel,
       projectPath,
@@ -3889,7 +3919,7 @@ const openSessionInDriven = async (
 ): Promise<void> => {
   const resumeCmd = isActive
     ? ''
-    : await buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+    : await resumeCommandToStart(sessionId, accountLabel, projectPath, timing);
   timing?.mark('script');
   timing?.set({ tool: 'driven-cli', branch: isActive ? null : 'new-tab' });
   timing?.spawned();
@@ -3925,7 +3955,8 @@ export const hiddenResumeLine = async (
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
   // A prompt starting with `-` would be read as an option (as below).
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  const command = await buildResumeCommand(sessionId, label, projectPath);
+  // It hands the prompt to the process that runs already, with that one's Codex account.
+  const { command } = await buildResumeCommand(sessionId, label, projectPath);
   return `${cdAndResume(projectPath, command)} ${shellQuote(arg)}`;
 };
 
@@ -3973,7 +4004,7 @@ const resumeWithPromptUnguarded = async (
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
-  const line = `${cdAndResume(projectPath, await buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const line = `${cdAndResume(projectPath, await resumeCommandToStart(sessionId, label, projectPath))} ${shellQuote(arg)}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
   const cleanup = () => {
     try {
@@ -4042,7 +4073,7 @@ export const copyResumeCommand = async (
 ): Promise<string> => {
   const command = cdAndResume(
     projectPath,
-    await buildResumeCommand(sessionId, accountLabel, projectPath),
+    await resumeCommandToStart(sessionId, accountLabel, projectPath),
   );
   const { execFileSync } = require('child_process');
   execFileSync('pbcopy', { input: command });

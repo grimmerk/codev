@@ -133,6 +133,10 @@ type DetailRow = {
   sessionId?: string;
 };
 
+/** Beside a resume command, and in the banner after it was copied. */
+const CODEX_UNSURE_NOTE =
+  'git did not say whose repository this is: check which Codex account it uses';
+
 export const detailRows = (identity: SessionIdentity): DetailRow[] => {
   const rows: DetailRow[] = IDENTITY_FIELDS.map(({ key, label }) => ({
     key,
@@ -144,8 +148,10 @@ export const detailRows = (identity: SessionIdentity): DetailRow[] => {
         : key === 'title' && identity.titleKind === 'unknown'
           ? 'captured earlier — may be auto-generated'
           : key === 'transcriptPath' && identity.transcriptOutsideProjectSlug
-          ? "not under this project's own directory"
-          : undefined,
+            ? "not under this project's own directory"
+            : key === 'resumeCommand' && identity.codexUnsure
+              ? CODEX_UNSURE_NOTE
+              : undefined,
   }));
   // Account sits after the id: it is shown and copyable, but is not one of
   // the menu's copy actions.
@@ -694,13 +700,17 @@ export const useSessionIdentityUi = (opts: {
   );
 
   const copy = useCallback(
-    (label: string, value: string) => {
+    (label: string, value: string, note?: string) => {
       if (!value) return;
       window.electronAPI
         .copyText(value)
         .then((ok) =>
           // A multi-line copy (⌘I marks / ⌘A) shows its lines joined on one line.
-          notify(ok ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value.replace(/\n/g, ' · '), 90)}` : `Could not copy the ${label.toLowerCase()}`),
+          notify(
+            ok
+              ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value.replace(/\n/g, ' · '), 90)}${note ? ` — ${note}` : ''}`
+              : `Could not copy the ${label.toLowerCase()}`,
+          ),
         )
         .catch(() => notify(`Could not copy the ${label.toLowerCase()}`));
     },
@@ -941,7 +951,13 @@ export const useSessionIdentityUi = (opts: {
         ...(key === 'reference' ? { key: '⇧⌘C' } : {}),
         disabled: !value,
         run: () => {
-          copy(label, value);
+          copy(
+            label,
+            value,
+            key === 'resumeCommand' && identity.codexUnsure
+              ? CODEX_UNSURE_NOTE
+              : undefined,
+          );
           closeMenu();
         },
       };
