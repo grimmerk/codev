@@ -2,51 +2,107 @@
  * The current git branch of each project folder, for the Projects and
  * Sessions rows (the `load-project-branches` IPC handler).
  *
+ * It is asked for with every focus of the window, for up to 150 folders. So
+ * the branch is read where git keeps it, in the repository's `HEAD`: no
+ * program is started. Git itself is asked only where the files do not tell (a
+ * bare repository, another format of refs), a few at a time.
+ *
  * git runs through `execFile` with the folder as one argument, never through
  * a shell: a folder name is data, and one containing `"`, `$(…)` or a
- * backtick must reach git unchanged rather than be run (#275). Behaviour is
- * otherwise what the shell form did: the same git arguments, stderr ignored,
- * and an empty result for a folder that is not a repository or is detached
- * (`HEAD`). A git that does not answer in time changes nothing: the branch
- * read before is still the best there is.
+ * backtick must reach git unchanged rather than be run (#275). A folder that
+ * is not a repository or is detached has no branch. A git that does not
+ * answer in time changes nothing: the branch read before is still the best
+ * there is, and it is asked again with the next focus.
  */
 import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 
-import { answerOf, patience } from '../cli/patience';
+import { gitDirsByFiles } from '../cli/memory-dir';
+import { answerOf } from '../cli/patience';
+
+/** Not longer on a busy Mac: what was read before stays on screen, and the next focus asks again. */
+const LIMIT_MS = 2000;
+const GITS_AT_ONCE = 4;
+
+/**
+ * The branch as `HEAD` names it, '' for none; undefined where only git can
+ * tell. project-branches.test.ts holds it to git's answer.
+ */
+export const branchByFiles = (dir: string): string | undefined => {
+  // A volume can be a server that does not answer, and the app would wait with it.
+  if (dir.startsWith('/Volumes/')) return undefined;
+  try {
+    if (!fs.statSync(dir).isDirectory()) return '';
+  } catch {
+    return '';
+  }
+  const git = gitDirsByFiles(dir);
+  if (!git) return git === null ? '' : undefined;
+  const head = fs.readFileSync(path.join(git.own, 'HEAD'), 'utf-8').trim();
+  if (/^[0-9a-f]{40,64}$/.test(head)) return '';
+  const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+  // The other format of refs keeps this name there for older programs.
+  return branch === '.invalid' ? undefined : branch;
+};
 
 const lastBranch = new Map<string, string>();
+const asking = new Map<string, Promise<string>>();
+let running = 0;
+const waiting: (() => void)[] = [];
 
-/** stdout of `git -C <dir> branch --show-current`, '' when git says there is none. */
-export const readCurrentBranch = (dir: string, limitMs = patience(2000)): Promise<string> =>
-  new Promise((resolve) => {
-    execFile(
-      'git',
-      ['-C', dir, 'branch', '--show-current'],
-      { encoding: 'utf-8', timeout: limitMs },
-      (e, out) => {
-        const answer = answerOf(e, out);
-        if (answer !== null) lastBranch.set(dir, answer);
-        resolve(answer ?? lastBranch.get(dir) ?? '');
-      },
-    );
-  });
+/** `git -C <dir> branch --show-current`, '' when git says there is none; one at a time for a folder, a few in all. */
+export const askGitForBranch = (
+  dir: string,
+  limitMs = LIMIT_MS,
+): Promise<string> => {
+  const ask = async (): Promise<string> => {
+    if (running >= GITS_AT_ONCE)
+      await new Promise<void>((go) => waiting.push(go));
+    else running++;
+    try {
+      const answer = await new Promise<string | null>((resolve) => {
+        execFile(
+          'git',
+          ['-C', dir, 'branch', '--show-current'],
+          { encoding: 'utf-8', timeout: limitMs },
+          (e, out) => resolve(answerOf(e, out)),
+        );
+      });
+      if (answer !== null) lastBranch.set(dir, answer.trim());
+      return lastBranch.get(dir) ?? '';
+    } finally {
+      // Its place goes to the next one that waits.
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
+  const now = asking.get(dir) ?? ask().finally(() => asking.delete(dir));
+  asking.set(dir, now);
+  return now;
+};
 
 /** Folder → branch, for the folders that have a named branch checked out. */
 export const loadProjectBranches = async (
   paths: string[],
 ): Promise<Record<string, string>> => {
   const results: Record<string, string> = {};
-  await Promise.all(
-    paths.map(async (p: string) => {
-      try {
-        const branch = (await readCurrentBranch(p)).trim();
-        if (branch && branch !== 'HEAD') {
-          results[p] = branch;
-        }
-      } catch {
-        // A folder that fails is left out, as before.
-      }
-    }),
-  );
+  const asked: Promise<void>[] = [];
+  const keep = (dir: string, branch: string) => {
+    if (branch && branch !== 'HEAD') results[dir] = branch;
+  };
+  for (const dir of paths) {
+    try {
+      const branch = branchByFiles(dir);
+      if (branch !== undefined) keep(dir, branch);
+      else asked.push(askGitForBranch(dir).then((b) => keep(dir, b)));
+    } catch {
+      // A folder that fails is left out, as before.
+    }
+    // The app has other things to do between two folders.
+    await new Promise((next) => setImmediate(next));
+  }
+  await Promise.all(asked);
   return results;
 };

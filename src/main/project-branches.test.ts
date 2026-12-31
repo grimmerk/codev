@@ -3,7 +3,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadProjectBranches, readCurrentBranch } from './project-branches';
+import {
+  askGitForBranch,
+  branchByFiles,
+  loadProjectBranches,
+} from './project-branches';
 
 // A real repository in a folder whose name holds a double quote, a command
 // substitution and a backtick. Run through a shell (the form before #275),
@@ -81,24 +85,158 @@ describe('loadProjectBranches', () => {
     expect(res).toEqual({});
   });
 
-  it('a git that does not answer leaves the branch as it was read before', async () => {
-    const bin = path.join(root, 'bin');
-    fs.mkdirSync(bin);
-    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
+  /** `git` is this script for as long as `run` takes; each start is a line in the returned log. */
+  const withGit = async (
+    does: string,
+    run: (say: (does: string) => void) => Promise<void>,
+  ): Promise<string[]> => {
+    const bin = fs.mkdtempSync(path.join(root, 'bin-'));
+    const log = path.join(bin, 'log');
+    const say = (what: string) =>
+      fs.writeFileSync(
+        path.join(bin, 'git'),
+        `#!/bin/bash\necho "start $2" >> '${log}'\n${what}\n`,
+        { mode: 0o755 },
+      );
     const saved = process.env.PATH;
     process.env.PATH = bin;
     try {
-      fakeGit('exec /bin/sleep 20');
-      expect(await readCurrentBranch('/w/shop', 200)).toBe('');
-      fakeGit('echo feat-cart');
-      expect(await readCurrentBranch('/w/shop', 30_000)).toBe('feat-cart\n');
-      fakeGit('exec /bin/sleep 20');
-      expect(await readCurrentBranch('/w/shop', 200)).toBe('feat-cart\n');
-      // It did answer: detached now, so there is none.
-      fakeGit('exit 0');
-      expect(await readCurrentBranch('/w/shop', 30_000)).toBe('');
+      say(does);
+      await run(say);
     } finally {
       process.env.PATH = saved;
     }
+    return fs.existsSync(log)
+      ? fs.readFileSync(log, 'utf-8').trim().split('\n')
+      : [];
+  };
+  const commit = (dir: string) =>
+    git(
+      dir,
+      '-c',
+      'user.email=test@example.invalid',
+      '-c',
+      'user.name=test',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'init',
+    );
+
+  it('says what git says, and says nothing where only git can tell', async () => {
+    const shop = path.join(root, 'shop');
+    fs.mkdirSync(path.join(shop, 'src', 'cart'), { recursive: true });
+    git(shop, 'init', '-q', '-b', 'main');
+    const unborn = path.join(root, 'unborn');
+    fs.mkdirSync(unborn);
+    git(unborn, 'init', '-q', '-b', 'feat/購物車');
+    commit(shop);
+    const tree = path.join(root, 'shop-tree');
+    git(shop, 'worktree', 'add', '-q', '-b', 'fix/tree', tree);
+    const bisect = path.join(root, 'shop-detached');
+    git(shop, 'worktree', 'add', '-q', '--detach', bisect);
+    const file = path.join(shop, 'a.txt');
+    fs.writeFileSync(file, 'x');
+    const said = (dir: string) => {
+      try {
+        return execFileSync('git', ['-C', dir, 'branch', '--show-current'], {
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+      } catch {
+        return '';
+      }
+    };
+    const dirs = [
+      repo,
+      shop,
+      path.join(shop, 'src', 'cart'),
+      unborn,
+      tree,
+      bisect,
+      file,
+      path.join(shop, 'gone'),
+      root,
+    ];
+    for (const dir of dirs) expect(branchByFiles(dir), dir).toBe(said(dir));
+    expect(dirs.map(said).filter(Boolean)).toHaveLength(5);
+    const bare = path.join(root, 'bare.git');
+    git(root, 'init', '-q', '--bare', '-b', 'trunk', bare);
+    const reftable = path.join(root, 'reftable');
+    fs.cpSync(shop, reftable, { recursive: true });
+    fs.writeFileSync(
+      path.join(reftable, '.git', 'HEAD'),
+      'ref: refs/heads/.invalid\n',
+    );
+    expect([bare, reftable, '/Volumes/server/shop'].map(branchByFiles)).toEqual(
+      [undefined, undefined, undefined],
+    );
+    expect(await loadProjectBranches([bare, shop])).toEqual({
+      [bare]: 'trunk',
+      [shop]: 'main',
+    });
+  }, 60_000);
+
+  it('starts no git for a repository, however often the window gets the focus, and sees a switch of the branch', async () => {
+    const dirs = Array.from({ length: 30 }, (_, n) =>
+      path.join(root, `many-${n}`),
+    );
+    for (const dir of dirs) fs.cpSync(repo, dir, { recursive: true });
+    const starts = await withGit('echo wrong', async () => {
+      for (let focus = 0; focus < 3; focus++)
+        expect(Object.values(await loadProjectBranches(dirs))).toEqual(
+          dirs.map(() => 'feat-literal-path'),
+        );
+      fs.writeFileSync(
+        path.join(dirs[7], '.git', 'HEAD'),
+        'ref: refs/heads/feat-cart\n',
+      );
+      expect((await loadProjectBranches(dirs))[dirs[7]]).toBe('feat-cart');
+    });
+    expect(starts).toEqual([]);
+  });
+
+  it('where it must ask git: a few at a time, and one for a folder however often it is asked', async () => {
+    const bares = Array.from({ length: 12 }, (_, n) =>
+      path.join(root, `bare-${n}`),
+    );
+    git(root, 'init', '-q', '--bare', '-b', 'trunk', bares[0]);
+    for (const dir of bares.slice(1))
+      fs.cpSync(bares[0], dir, { recursive: true });
+    // It says when it ends, too: just before its place is free.
+    const lines = await withGit(
+      '/bin/sleep 0.1; echo trunk; echo end >> "${0%/*}/log"',
+      async () => {
+        for (const round of [
+          loadProjectBranches(bares),
+          loadProjectBranches(bares),
+          loadProjectBranches(bares),
+        ]) {
+          expect(Object.values(await round)).toEqual(bares.map(() => 'trunk'));
+        }
+      },
+    );
+    expect(lines.filter((l) => l !== 'end')).toHaveLength(12);
+    let most = 0;
+    lines.reduce((n, l) => {
+      const now = n + (l === 'end' ? -1 : 1);
+      most = Math.max(most, now);
+      return now;
+    }, 0);
+    expect(most).toBe(4);
+  }, 60_000);
+
+  it('a git that does not answer leaves the branch as it was read before', async () => {
+    await withGit('exec /bin/sleep 20', async (say) => {
+      expect(await askGitForBranch('/w/shop', 200)).toBe('');
+      say('echo feat-cart');
+      expect(await askGitForBranch('/w/shop', 30_000)).toBe('feat-cart');
+      say('exec /bin/sleep 20');
+      expect(await askGitForBranch('/w/shop', 200)).toBe('feat-cart');
+      // It did answer: detached now, so there is none.
+      say('exit 0');
+      expect(await askGitForBranch('/w/shop', 30_000)).toBe('');
+    });
   }, 60_000);
 });
