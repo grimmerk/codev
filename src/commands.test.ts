@@ -550,10 +550,11 @@ describe('recently used', () => {
 describe('commands that came later', () => {
   const LATER = COMMANDS.filter((c) => c.ownWords);
   const old = COMMANDS.filter((c) => !c.ownWords);
+  // With every feature on that adds a command of its own.
   const states = [
-    state(),
-    state({ selected: null }),
-    state({ tab: 'projects', selected: null }),
+    state({ rexLive: true }),
+    state({ rexLive: true, selected: null }),
+    state({ rexLive: true, tab: 'projects', selected: null }),
   ];
   const first = (defs: typeof COMMANDS, s: CommandState, q: string) =>
     rankCommands(defs, s, q, [])[0]?.def.id;
@@ -577,6 +578,7 @@ describe('commands that came later', () => {
 
   it('are these; the next one needs words of its own too', () => {
     expect(LATER.map((c) => c.id)).toEqual([
+      'session.terminalHere',
       'sessions.decide',
       'sessions.away',
       'sessions.room',

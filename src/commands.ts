@@ -299,6 +299,7 @@ export const COMMANDS: CommandDef[] = [
     title: 'Show its terminal here',
     description: 'The selected session’s Rex pane, live in the Term tab. Nothing is typed until you say so',
     keywords: ['rex', 'live', 'watch', 'pane', 'screen'],
+    ownWords: ['rex', 'terminal here'],
     shortcut: '⇧⌘O',
     offered: (state) => !!state.rexLive,
     when: (state) => needsSelection(state) ?? state.selected?.whyNotLive ?? null,
