@@ -126,6 +126,7 @@ const make = (ts: ReturnType<typeof fakeTailscale>, bin: string | null = BIN) =>
       listSessions: async () => [],
       readSession: async () => null,
       reply: async () => ({ ok: false, via: 'none', message: '' }),
+      answer: async () => ({ ok: false, via: 'over' as const, message: '' }),
       replyAvailable: () => false,
     },
   }));
@@ -601,6 +602,7 @@ describe('remote access controller', () => {
           listSessions: async () => [],
           readSession: async () => null,
           reply: async () => ({ ok: false, via: 'none', message: '' }),
+      answer: async () => ({ ok: false, via: 'over' as const, message: '' }),
           replyAvailable: () => false,
         },
       }));

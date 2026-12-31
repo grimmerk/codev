@@ -19,12 +19,17 @@ import type { ClaudeSession } from '../claude-session-utility';
 import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
 import { readTurnState } from '../session-turn-service';
 import { createRemoteAccessController, EnableOptions } from './controller';
+import type { SessionAsks } from '../session-asks';
+import { answerFromPhone, RemoteAnswer, RemoteAnswerResult } from './answer-adapter';
 import { createKeptReport } from './kept-report';
-import { createPhoneReader } from './phone-items';
+import { createPhoneReader, phoneAsk, phoneCall, withoutAsked } from './phone-items';
 import { featureUse } from '../main/ipc/feature-use';
 import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
 import type { RemoteTranscript } from './server';
 import { buildRemoteRows, remoteStatus, RemoteStatuses } from './session-rows';
+
+/** The open questions; main.ts has the broker behind them. */
+let sessionAsks: SessionAsks | null = null;
 
 const LIST_LIMIT = 60;
 // Measured with 50 live sessions: one `ps` join is ~1 s, so a phone polling
@@ -154,14 +159,18 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   const status =
     remoteStatus(await readStatuses(), id, isLive) ??
     (turn?.state === 'running' ? 'working' : turn?.state === 'waiting' ? 'needs-attention' : null);
+  const waits = isLive !== false && sessionAsks ? await sessionAsks.of(id, identity.transcriptPath ?? undefined) : null;
+  const now = status === 'working' && turn?.state === 'running' ? turn : null;
   return {
     title: identity.title || known?.firstUserMessage || id,
     project: known?.projectName || project,
     account: known?.accountIsAnchor ? '' : known?.accountLabel || proc?.accountLabel || '',
     live: isLive,
     status,
-    workingSince: status === 'working' && turn?.state === 'running' ? turn.startedAt : null,
-    items,
+    turn: now && { startedAt: now.startedAt, tools: now.tools, ...(now.call ? { call: phoneCall(now.call) } : {}) },
+    ask: waits?.ask ? phoneAsk(waits.ask) : null,
+    why: status === 'needs-attention' ? (waits?.why ?? '') : '',
+    items: withoutAsked(items, waits?.ask ?? null),
     hasMore,
     expired,
   };
@@ -185,11 +194,20 @@ const reply = async (id: string, text: string, confirm: RemoteReplyConfirm, type
   return result;
 };
 
+const answer = async (a: RemoteAnswer): Promise<RemoteAnswerResult> => {
+  if (!sessionAsks) return { ok: false, via: 'over', message: 'Nothing was sent.' };
+  const result = answerFromPhone(sessionAsks, a);
+  if (result.via !== 'confirm-answer') console.log(`[permission] answer from the phone page: ${result.via}`);
+  if (result.ok) featureUse.count('answer.phone');
+  return result;
+};
+
 export const remoteAccess = createRemoteAccessController({
   server: {
     listSessions,
     readSession,
     reply,
+    answer,
     replyAvailable: () => REPLY_AVAILABLE,
   },
 });
@@ -201,8 +219,9 @@ export const remoteAccess = createRemoteAccessController({
 export const shutdownRemoteAccess = (): void => remoteAccess.shutdownSync();
 
 /** Register the Settings IPC and bring an enabled setup back up. Call once at startup. */
-export const initRemoteAccess = (deps: { statuses: () => RemoteStatuses }): void => {
+export const initRemoteAccess = (deps: { statuses: () => RemoteStatuses; asks: SessionAsks }): void => {
   shownStatuses = deps.statuses;
+  sessionAsks = deps.asks;
   ipcMain.handle('remote-access-get-state', () => remoteAccess.getState());
   ipcMain.handle('remote-access-enable', (_event, opts: unknown) => {
     const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;

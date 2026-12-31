@@ -44,6 +44,7 @@ const setup = async (over: Partial<RemoteServerDeps> = {}) => {
       hasMore: false,
     })),
     reply: vi.fn(async () => ({ ok: true, via: 'test', message: 'delivered' })),
+    answer: vi.fn(async () => ({ ok: true, via: 'sent' as const, message: 'Sent.' })),
     replyAvailable: () => true,
     ...over,
   };
@@ -159,7 +160,7 @@ describe('remote server', () => {
 
   it('validates the session id, and answers a known key with a few bytes', async () => {
     const base: RemoteTranscript = {
-      title: 't', project: 'p', account: '', live: true, status: null, workingSince: null, hasMore: false,
+      title: 't', project: 'p', account: '', live: true, status: null, turn: null, ask: null, why: '', hasMore: false,
       items: [{ id: '0:0', kind: 'progress', text: 'reading' }],
     };
     let answer = base;
@@ -179,6 +180,49 @@ describe('remote server', () => {
       expect(changed.unchanged).toBeUndefined();
       expect(changed.key).not.toBe(first.key);
     }
+  });
+
+  describe('POST /api/answer', () => {
+    const good = { id: ID, request: 'a'.repeat(32), nonce: 'b'.repeat(32), choices: [{ picked: [0], text: '' }] };
+    const post = (port: number, body: unknown, headers: Record<string, string> = {}, paired = true) =>
+      call(port, '/api/answer', { method: 'POST', paired, headers: { 'content-type': 'application/json', 'x-codev-remote': '1', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+
+    it('only from a paired device and its own page', async () => {
+      const { deps, port } = await setup();
+      const statuses = [
+        await post(port, good, {}, false),
+        await post(port, good, { 'tailscale-user-login': 'x@example.com' }),
+        await post(port, good, { 'x-codev-remote': '' }),
+        await post(port, good, { origin: 'https://evil.example' }),
+        await post(port, good, { 'content-type': 'text/plain' }),
+      ].map((r) => r.status);
+      expect(statuses).toEqual([401, 403, 403, 403, 415]);
+      expect(deps.answer).not.toHaveBeenCalled();
+    });
+
+    it('passes on the choices, the key of the second tap, and nothing else', async () => {
+      const { deps, port } = await setup();
+      expect((await post(port, { ...good, behavior: 'allow' })).status).toBe(200);
+      expect(deps.answer).toHaveBeenLastCalledWith(good);
+      await post(port, { ...good, confirm: 'c'.repeat(32) });
+      expect(deps.answer).toHaveBeenLastCalledWith({ ...good, confirm: 'c'.repeat(32) });
+    });
+
+    it('refuses another shape', async () => {
+      const { deps, port } = await setup();
+      for (const body of ['{', '[]', 'null', { ...good, id: 'x' }, { ...good, request: 'x' }, { ...good, nonce: undefined }, { ...good, choices: 'all' }, { ...good, confirm: true }]) {
+        expect((await post(port, body)).status).toBe(400);
+      }
+      expect((await post(port, { ...good, choices: ['x'.repeat(70_000)] })).status).toBe(413);
+      expect(deps.answer).not.toHaveBeenCalled();
+    });
+
+    it('a refusal is a 409, and answers share the limit of the replies', async () => {
+      const { port } = await setup({ answer: vi.fn(async () => ({ ok: false, via: 'over' as const, message: 'Nothing was sent.' })) });
+      expect((await post(port, good)).status).toBe(409);
+      for (let i = 1; i < REPLY_LIMIT.count; i++) await postReply(port, { id: ID, text: 'hi' });
+      expect((await post(port, good)).status).toBe(429);
+    });
   });
 
   it('404s an unknown session', async () => {

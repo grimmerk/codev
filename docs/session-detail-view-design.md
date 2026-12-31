@@ -35,7 +35,9 @@ closes the view.
   calls. They are `thinking` blocks of a record with `thinkingDisplay: "updates"`.
 - **A question with options** (AskUserQuestion): header, options, descriptions; after the
   answer a ✓ on each chosen option, and typed text when the user wrote their own. See
-  "When a question is in the transcript" below. Showing only: it is answered in the session.
+  "When a question is in the transcript" below. While it is open and CodeV was asked about
+  it, it stands at the end as a card and is answered there: "Answering an open question"
+  below.
 - **Slash commands** as one line (`❯ /effort max`), their output under it.
 - **Messages from someone else** — a plugin, another session or a sub-agent, a finished
   background task, a scheduled prompt — as one folded grey line with the sender named.
@@ -61,8 +63,10 @@ this view and `codev session view` both use it and choose what to draw.
 Two quiet lines, the same words in this view, the side panel, the phone page and
 `codev session view` (`src/cli/turn-lines.ts`):
 
-- **`Working · 1m 20s · Bash yarn test`** above the reply box: how long the turn has run,
-  and its newest tool call or progress message. (The terminal's own word, "Infusing…", is
+- **`Working · 1m 20s · 14 tools · Bash 0:42 · yarn test`** above the reply box: how long
+  the turn has run, how many tools it has used, and the call that runs now with its own
+  time. Of several at once it names the newest. Between two calls it says the newest
+  progress message, or `after Bash yarn test`. (The terminal's own word, "Infusing…", is
   made up on screen and is in no file.)
 - **`Worked for 6 s · done 18:40`** at the end of each turn, with the date when it was not
   today. From the transcript's `turn_duration` record. One prompt can have several,
@@ -80,6 +84,31 @@ nobody has checked that they keep that field right; `codev session view` does no
 hook's file and says nothing for them. When nothing says, there is no line and nothing
 is guessed. The dot follows the registration as well since 2026-12-31, and the phone page
 shows what the dot shows (`docs/session-status-hooks-design.md`, "One rule for the state").
+
+**The tools** (`createTurnReader` in `src/cli/session-turn.ts`) are counted in the same pass
+over the file that finds the start of the turn, so the number is right also for a turn that
+is longer than what the view has loaded. A call runs until its result is in the file. Text
+that only quotes a tool call, and the calls of a sub-agent, do not count.
+
+**How late is it?** Measured on 2026-12-31 with a throwaway session (Claude Code 2.1.358)
+whose commands wrote down when they began:
+
+| | In the file | On screen, at most |
+|---|---|---|
+| The call itself (`tool_use`), which is a row in the list | 2.9 and 3.0 s after the command began; when the command was faster (2 s), as it ended | + 1.5 s (the poll) |
+| The `call-started` line, which the last line reads | 0.1 to 0.2 s before the command began | 1.5 s |
+
+So new tool calls do appear by themselves, but Claude Code writes the call itself up to three
+seconds late. For about 60% of the calls (535 of 869 in twelve recent transcripts), Bash among them,
+it first writes a short `call-started` line at once, with the tool, its input and the time.
+The last line uses it, and needs no faster poll. Where there is none, the call itself counts,
+with its own time.
+
+**What it costs.** Nothing is asked more often than before, and nothing is read when the file
+has not grown: 0.03 ms per look (median). The first look at a file: 0.64 ms (it was 0.47), at
+most 46 ms (31), over 53 of the largest and of other real transcripts, each cut so that a turn
+runs at its end. In all 53 the number of tools was the same as that from parsing the whole
+turn.
 
 **The newest step** is the last tool call or progress message; what others write into the
 turn meanwhile is skipped.
@@ -104,9 +133,23 @@ written after the answer. A `PermissionRequest` hook alone does not change that.
 | `PermissionRequest` only (what CodeV installs) | no, not in 20 s |
 | none | no, not in 90 s; it is written with the answer |
 
-So on a Mac with no such hook the view shows the question only after it was answered; the
-row's orange "needs attention" is then the only sign. Both hook events do receive the
-whole question in their input, so a CodeV hook could supply it (not built).
+So on a Mac with no such hook, and with CodeV's own answering turned off, the view shows the
+question only after it was answered. With it on (next section) the question comes from the
+hook, whether it is in the transcript or not.
+
+### Answering an open question
+
+With Settings → Sessions → **Answer permission prompts from the pill** on, Claude Code hands
+its question to CodeV and waits. The view then shows it as a card at the end of the
+conversation, with its options, a field for an own answer to each question, how long CodeV
+can still answer, and one **Send**. The record of the same question in the transcript is not
+drawn a second time. Keys, late answers and what is sent:
+[pill-permission-approval-design.md](pill-permission-approval-design.md) § 4b.
+
+Whoever is at the end of the conversation sees the card come; whoever reads further up, or
+has text selected, gets a button "↓ Claude asks a question" instead of a jump. When the
+session waits for something that cannot be answered here, a line above the reply box says why
+and offers **To its terminal**.
 
 ## Reading a transcript of any size
 

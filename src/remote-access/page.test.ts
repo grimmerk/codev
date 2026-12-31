@@ -5,7 +5,7 @@
  * createElement, textContent, hidden, value, disabled and event listeners.
  */
 import * as vm from 'vm';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PAGE_HTML, PAGE_JS } from './page';
 
@@ -25,6 +25,10 @@ class FakeEl {
   dataset: Record<string, string> = {};
   style: Record<string, string> = {};
   children: FakeEl[] = [];
+  attrs: Record<string, string> = {};
+  setAttribute(name: string, value: string): void {
+    this.attrs[name] = value;
+  }
   private listeners: Record<string, ((e: unknown) => void)[]> = {};
   addEventListener(type: string, fn: (e: unknown) => void): void {
     (this.listeners[type] ??= []).push(fn);
@@ -83,7 +87,7 @@ const loadPage = (
     if (opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
       posts.push({ path, body });
-      ({ status, data } = answer(body));
+      ({ status, data } = await answer(body)); // may be a promise: the Mac takes its time
       await hold.post;
     } else if (path.startsWith('/api/session?')) {
       gets.push(path);
@@ -96,7 +100,9 @@ const loadPage = (
     return { status, json: async () => data };
   };
   const winListeners: Record<string, (() => void)[]> = {};
+  const copied: string[] = [];
   const ctx = {
+    navigator: { clipboard: { writeText: async (t: string) => void copied.push(t) } },
     document: {
       getElementById: $,
       createElement: () => new FakeEl(),
@@ -122,6 +128,7 @@ const loadPage = (
   const settle = () => new Promise((r) => setImmediate(r));
   return {
     $,
+    copied,
     posts,
     gets,
     session,
@@ -420,20 +427,23 @@ describe('the conversation', () => {
     // A run at the end is what it is doing now: the newest call is named.
     Object.assign(p.session, { key: 'k2', items: [user, run(3)] });
     await p.poll();
-    expect(p.$('now').textContent).toBe('Working · Bash step 3');
+    expect(p.$('now').textContent).toBe('Working · after Bash step 3');
   });
 
   it('says how long the turn has run and what it does, and when a finished one was done', async () => {
     const user = { id: '1', kind: 'user', timestamp: '', text: 'go' };
     const call = { id: '2', kind: 'tools', count: 1, summary: 'Bash', calls: ['Bash yarn test'] };
-    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'working', workingSince: Date.now() - 80_000, items: [user, call] });
+    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'working', turn: { startedAt: Date.now() - 80_000, tools: 14, call: { name: 'Bash', what: 'yarn test', since: Date.now() - 42_000 } }, items: [user, call] });
     await p.settle();
-    expect(p.$('now').textContent).toBe('Working · 1m 20s · Bash yarn test');
+    expect(p.$('now').textContent).toBe('Working · 1m 20s · 14 tools · Bash 0:42 · yarn test');
+    Object.assign(p.session, { key: 'k1b', turn: { startedAt: Date.now() - 80_000, tools: 14 } });
+    await p.poll();
+    expect(p.$('now').textContent).toBe('Working · 1m 20s · 14 tools · after Bash yarn test');
     const now = new Date();
     const hm = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const end = (id: string, at: Date) => ({ id, kind: 'turn', duration: '6 s', timestamp: at.toISOString() });
     const old = new Date(now.getTime() - 5 * 86_400_000);
-    Object.assign(p.session, { key: 'k2', status: 'idle', workingSince: null, items: [user, end('3', old), { ...user, id: '5' }, end('4', now)] });
+    Object.assign(p.session, { key: 'k2', status: 'idle', turn: null, items: [user, end('3', old), { ...user, id: '5' }, end('4', now)] });
     await p.poll();
     const drawn = p.$('msgs').children.map((c) => c.all);
     expect(drawn[3]).toBe(`Worked for 6 s · done ${hm}`);
@@ -442,11 +452,11 @@ describe('the conversation', () => {
   });
 
   it('an open question shows its options; an answered one shows the choice', async () => {
-    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'needs-attention', items: [question('open', false)] });
+    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'needs-attention', why: 'CodeV was not asked.', items: [question('open', false)] });
     await p.settle();
     expect(p.$('msgs').children[0].all).toContain('Claude asks');
     expect(p.$('msgs').children[0].all).toContain('1. Plum | tart');
-    expect(p.$('now').textContent).toBe('Waiting for your answer in the session.');
+    expect(p.$('now').textContent).toBe('Waiting for you at a prompt in the session. CodeV was not asked.');
     Object.assign(p.session, { status: 'idle', key: 'k2', items: [question('answered', true)] });
     await p.poll();
     expect(p.$('msgs').children[0].all).toContain('✓ Plum');
@@ -511,5 +521,336 @@ describe('remote page: the list', () => {
     p.session.rows = [row('a', null), row('b', null)];
     await p.poll();
     expect(p.$('sub').textContent).toBe('not known what runs');
+  });
+});
+
+describe('remote page: an open question is answered there, with a second tap', () => {
+  const ASK = {
+    id: 'a'.repeat(32),
+    nonce: 'b'.repeat(32),
+    questions: [
+      { header: 'Color', question: 'Which color?', multiSelect: false, hasPreviews: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Blue', description: '' }] },
+      { header: '', question: 'Which fruits?', multiSelect: true, hasPreviews: false, options: [{ label: 'Apple', description: '' }, { label: 'Pear', description: '' }] },
+    ],
+  };
+  const NEXT = { ...ASK, id: 'c'.repeat(32), nonce: 'd'.repeat(32), questions: [ASK.questions[0]] };
+  const KEY = 'e'.repeat(32);
+  const CONFIRM = { status: 409, data: { ok: false, via: 'confirm-answer', message: 'Send this answer?\nWhich color?\n\u2192 Blue', key: KEY } };
+  const DONE = { status: 200, data: { ok: true, via: 'sent', message: 'Sent.' } };
+  const OVER = { status: 409, data: { ok: false, via: 'over', message: 'Nothing was sent. It was answered in the terminal.' } };
+
+  let now = 1_800_000_000_000;
+  afterEach(() => void vi.restoreAllMocks());
+
+  const open = async (answer: (body: Record<string, unknown>) => { status: number; data: unknown }, session: Record<string, unknown> = {}) => {
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const p = loadPage(answer, { status: 'needs-attention', ask: ASK, ...session });
+    await p.settle();
+    now += 1000; // a card that has just come takes no tap
+    const all = (e: FakeEl): FakeEl[] => [e, ...e.children.flatMap(all)];
+    const within = (id: string) => (cls: string) => all(p.$(id)).filter((e) => e.className.split(' ').includes(cls));
+    const find = within('ask');
+    const tap = async (e: FakeEl) => {
+      e.fire('click');
+      await p.settle();
+      await p.settle();
+    };
+    return {
+      ...p,
+      find,
+      said: within('askSaid'),
+      tap,
+      opt: (n: number) => tap(find('opt')[n]),
+      write: (n: number, text: string) => {
+        find('own')[n].value = text;
+        find('own')[n].fire('input');
+      },
+      send: () => tap(find('askSend')[0]),
+      /** Later than a double tap. */
+      yes: () => {
+        now += 1000;
+        return tap(find('askYes')[0]);
+      },
+      yesAtOnce: () => tap(find('askYes')[0]),
+    };
+  };
+
+  it('sends the numbers of the options and the own text; the first tap only asks', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    expect(p.$('ask').hidden).toBe(false);
+    expect(p.$('now').hidden).toBe(true);
+    expect(p.$('ask').all).toContain('Which color?');
+    await p.opt(0);
+    await p.opt(1); // another choice takes its place
+    await p.opt(3);
+    p.write(1, 'and a plum');
+    expect(p.find('opt').map((e) => e.attrs['aria-checked'])).toEqual(['false', 'true', 'false', 'true']);
+    await p.send();
+    expect(p.posts).toHaveLength(1);
+    expect(p.posts[0]).toEqual({ path: '/api/answer', body: { id: SID, request: ASK.id, nonce: ASK.nonce, choices: [{ picked: [1], text: '' }, { picked: [1], text: 'and a plum' }] } });
+    expect(p.find('askConfirm')[0].hidden).toBe(false);
+    expect(p.find('askConfirm')[0].all).toContain('Send this answer?');
+    await p.yes();
+    expect(p.posts[1].body).toEqual({ ...p.posts[0].body, confirm: KEY });
+    expect(p.$('ask').hidden).toBe(true);
+    expect(p.$('askSaid').all).toBe('✓ Sent.');
+    // Nothing is left to tap.
+    await p.yes();
+    await p.send();
+    expect(p.posts).toHaveLength(2);
+  });
+
+  it('a double tap on Send is one first tap, never the second', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const p = await open((body) => (body.confirm ? DONE : (new Promise((r) => (release = r)) as never)));
+    await p.opt(0);
+    const send = p.find('askSend')[0];
+    send.fire('click');
+    send.fire('click');
+    release(CONFIRM);
+    await p.settle();
+    await p.settle();
+    expect(p.posts).toHaveLength(1);
+    expect(p.posts[0].body).not.toHaveProperty('confirm');
+  });
+
+  it('the second tap of a slow double tap lands on the confirmation, and does not confirm', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    now += 250;
+    await p.yesAtOnce();
+    expect(p.posts).toHaveLength(1);
+    await p.yes();
+    expect(p.posts).toHaveLength(2);
+  });
+
+  it('a poll from before the answer does not bring the question back', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    Object.assign(p.session, { key: 'k-late' });
+    await p.poll();
+    expect(p.$('ask').hidden).toBe(true);
+    Object.assign(p.session, { key: 'k-after', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').all).toBe('✓ Sent.');
+  });
+
+  it('the answer of the Mac was lost: it does not claim that nothing was sent', async () => {
+    const p = await open((body) => {
+      if (body.confirm) throw new Error('network');
+      return CONFIRM;
+    });
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    expect(p.find('askNote')[0].textContent).toContain('No answer from the Mac');
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').all).toContain('Your answer may have arrived');
+  });
+
+  it('the answer of the Mac was lost, and Send is tapped again: it still does not claim that nothing was sent', async () => {
+    let lost = true;
+    const p = await open((body) => {
+      if (!body.confirm) return lost ? CONFIRM : { status: 409, data: { ok: false, via: 'over', message: 'Nothing was sent. It was answered from CodeV.' } };
+      lost = false;
+      throw new Error('network');
+    });
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    await p.send();
+    expect(p.$('askSaid').all).toContain('Your answer may have arrived');
+    expect(p.$('askSaid').all).not.toContain('Nothing was sent');
+  });
+
+  it('another choice, or Cancel, takes the confirmation back', async () => {
+    const p = await open(() => CONFIRM);
+    await p.opt(1);
+    await p.send();
+    await p.opt(0);
+    expect([p.find('askConfirm')[0].hidden, p.find('askSend')[0].hidden]).toEqual([true, false]);
+    await p.yes();
+    expect(p.posts).toHaveLength(1);
+    await p.send();
+    expect(p.posts[1].body).not.toHaveProperty('confirm');
+    await p.tap(p.find('askNo')[0]);
+    await p.yes();
+    expect(p.posts).toHaveLength(2);
+  });
+
+  it('answered elsewhere between the taps: says so, and the card goes', async () => {
+    const p = await open((body) => (body.confirm ? OVER : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    expect(p.$('ask').hidden).toBe(true);
+    expect(p.$('askSaid').all).toBe('Nothing was sent. It was answered in the terminal.');
+  });
+
+  it('a poll keeps the choices and an open confirmation; the next question starts empty and takes no tap at first', async () => {
+    const p = await open(() => CONFIRM);
+    await p.opt(1);
+    p.write(1, 'plum');
+    await p.send();
+    const card = p.find('opt')[0];
+    Object.assign(p.session, { key: 'k2' });
+    await p.poll();
+    expect(p.find('opt')[0]).toBe(card);
+    expect(p.find('askConfirm')[0].hidden).toBe(false);
+    Object.assign(p.session, { key: 'k3', ask: NEXT });
+    await p.poll();
+    expect(p.find('askConfirm')[0].hidden).toBe(true);
+    expect(p.find('own').map((e) => e.value)).toEqual(['']);
+    // Meant for the question before.
+    await p.opt(0);
+    await p.send();
+    expect(p.find('opt').map((e) => e.attrs['aria-checked'])).toEqual(['false', 'false']);
+    expect(p.posts).toHaveLength(1);
+    now += 1000;
+    await p.opt(0);
+    await p.send();
+    expect(p.posts[1].body).toMatchObject({ request: NEXT.id, nonce: NEXT.nonce, choices: [{ picked: [0], text: '' }] });
+  });
+
+  it('gone without a tap: the card goes and says that nothing was sent', async () => {
+    const p = await open(() => CONFIRM);
+    await p.opt(1);
+    Object.assign(p.session, { key: 'k2', ask: null, status: 'working', turn: null });
+    await p.poll();
+    expect(p.$('ask').hidden).toBe(true);
+    expect(p.$('askSaid').all).toContain('Nothing was sent from here');
+    expect(p.posts).toHaveLength(0);
+  });
+
+  it('another session shows its own question only; back again, the choices are still there', async () => {
+    const p = await open(() => CONFIRM);
+    await p.opt(1);
+    Object.assign(p.session, { ask: null });
+    p.go(SID2);
+    expect(p.$('ask').hidden).toBe(true);
+    await p.settle();
+    Object.assign(p.session, { ask: ASK });
+    p.go(SID);
+    await p.settle();
+    now += 1000;
+    expect(p.find('opt').map((e) => e.attrs['aria-checked'])).toEqual(['false', 'true', 'false', 'false']);
+    await p.send();
+    expect(p.posts[0].body.id).toBe(SID);
+  });
+
+  it('the next question takes the place of one that was begun: it says so, and gives the words back', async () => {
+    const p = await open(() => CONFIRM);
+    await p.opt(1);
+    p.write(1, 'a plum, and');
+    Object.assign(p.session, { key: 'k2', ask: NEXT });
+    await p.poll();
+    expect(p.$('ask').hidden).toBe(false);
+    expect(p.find('q')[0].textContent).toContain('Which color?');
+    expect(p.$('askSaid').hidden).toBe(false);
+    expect(p.$('askSaid').all).toContain('Nothing was sent from here');
+    expect(p.$('askSaid').all).toContain('a plum, and');
+    await p.tap(p.said('keptCopy')[0]);
+    expect(p.copied).toEqual(['a plum, and']);
+    expect(p.said('keptCopy')[0].textContent).toContain('Copied');
+    await p.tap(p.said('keptDone')[0]);
+    expect(p.$('askSaid').hidden).toBe(true);
+  });
+
+  it('a refusal stays above the next question, which a poll brought before it', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const p = await open((body) => (body.confirm ? (new Promise((r) => (answer = r)) as never) : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    now += 1000;
+    p.find('askYes')[0].fire('click');
+    await p.settle();
+    Object.assign(p.session, { key: 'k2', ask: NEXT });
+    await p.poll();
+    expect(p.$('askSaid').hidden).toBe(true); // nobody knows yet
+    answer(OVER);
+    await p.settle();
+    await p.settle();
+    expect(p.$('askSaid').all).toBe('Nothing was sent. It was answered in the terminal.');
+    expect(p.$('ask').hidden).toBe(false);
+    await p.poll();
+    expect(p.$('askSaid').all).toContain('answered in the terminal');
+  });
+
+  it('a first tap on its way while the question goes: no confirmation for a question that is gone, but a word', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const p = await open(() => new Promise((r) => (answer = r)) as never);
+    await p.opt(1);
+    await p.send();
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    answer(CONFIRM);
+    await p.settle();
+    await p.settle();
+    expect(p.$('ask').hidden).toBe(true);
+    expect(p.$('askSaid').all).toContain('Nothing was sent from here');
+  });
+
+  it.each([['back in the session before the answer comes', true], ['away until after it came', false]])('sent, and gone: %s', async (_how, early) => {
+    let answer: (v: unknown) => void = () => undefined;
+    const p = await open((body) => (body.confirm ? (new Promise((r) => (answer = r)) as never) : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    now += 1000;
+    p.find('askYes')[0].fire('click');
+    await p.settle();
+    p.go();
+    await p.settle();
+    if (early) {
+      p.go(SID);
+      await p.settle();
+      expect(p.$('ask').all).toContain('Your answer is on its way');
+      now += 1000;
+      await p.send(); // cannot be sent a second time meanwhile
+    }
+    expect(p.posts).toHaveLength(2);
+    answer(DONE);
+    await p.settle();
+    await p.settle();
+    if (!early) p.go(SID); // with a poll from before the answer
+    await p.settle();
+    expect(p.$('ask').hidden).toBe(true);
+    expect(p.$('askSaid').all).toBe('✓ Sent.');
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').all).toBe('✓ Sent.');
+    // Read, and gone with the visit.
+    p.go(SID2);
+    await p.settle();
+    expect(p.$('askSaid').hidden).toBe(true);
+  });
+
+  it('a question that ended while another session was open: back again, the words are there', async () => {
+    const p = await open(() => CONFIRM);
+    p.write(1, 'half a sentence');
+    Object.assign(p.session, { ask: null });
+    p.go(SID2);
+    await p.settle();
+    expect(p.$('askSaid').hidden).toBe(true);
+    p.go(SID);
+    await p.settle();
+    expect(p.$('askSaid').all).toContain('half a sentence');
+    // Not lost by another visit before they were copied.
+    p.go(SID2);
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    expect(p.$('askSaid').all).toContain('half a sentence');
+  });
+
+  it('an unfinished answer keeps the card and says what is missing', async () => {
+    const p = await open(() => ({ status: 409, data: { ok: false, via: 'incomplete', message: 'Not sent: every question needs an answer.' } }));
+    await p.opt(1);
+    await p.send();
+    expect(p.$('ask').hidden).toBe(false);
+    expect(p.find('askNote')[0].textContent).toContain('every question needs an answer');
   });
 });

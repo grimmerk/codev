@@ -60,6 +60,7 @@ Files:
 | `src/remote-access/tailscale.ts` | `tailscale` CLI calls and the pure decisions around them ([§6](#6-tailscale-serve-handling)) |
 | `src/remote-access/config.ts` | `~/.config/codev/remote-access.json`, mode 0600 |
 | `src/remote-access/reply-adapter.ts` | The one place the reply box calls: maps the request to `deliverReply` ([Replying](#replying)) |
+| `src/remote-access/answer-adapter.ts` | An open question answered: the two taps ([Answering a question](#answering-a-question)) |
 | `src/RemoteAccessSettings.tsx` | Settings → Remote |
 
 Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), the statuses as the window shows them (`withTermStatus` in `main.ts`), `getSessionIdentity` and `readTranscriptPage` (the reader of the `⌘O` conversation view, made small by `src/remote-access/phone-items.ts`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
@@ -75,7 +76,9 @@ To an authenticated request only:
 | `GET /api/session?id=&limit=&have=` | The last `limit` (60, ≤ 400) items of one session ([Conversation items](#conversation-items)) and a `key` for them; `{unchanged: true}` when `have` is that key |
 | `POST /api/reply` | Hands `{id, text, confirm?, state?}` to the reply adapter; `confirm` is absent, `"busy"` with `state` (the `confirmKey` CodeV answered with) or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
-Not exposed: tool results, tool inputs beyond the one-line summary, file contents, diffs, thinking, project paths (a file or search tool shows only the file's name or the pattern; a shell command, another tool's summary or a message can still contain a path), transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
+| `POST /api/answer` | Answers the open question of a session: `{id, request, nonce, choices, confirm?}`. Without `confirm` it sends nothing and says what it would send ([Answering a question](#answering-a-question)); JSON only, 64 KB body, the same limit of 10 per minute as replies |
+
+Not exposed: tool results, tool inputs beyond the one-line summary, file contents, diffs, thinking, project paths (a file or search tool shows only the file's name or the pattern; a shell command, another tool's summary or a message can still contain a path), transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. There are two actions, both below: a reply, which types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions; and the answer to a question with options that a session waits with, always after a second tap. A permission prompt (Allow / Deny) cannot be answered from the page.
 
 ### Conversation items
 
@@ -86,17 +89,28 @@ What a record means is decided once for every view, in `src/cli/transcript-recor
 | Message (also one typed while Claude was working, marked so) | text, clipped to 8,000 characters |
 | Progress message | quiet text, up to 1,000 characters |
 | Tool calls in a row | one line, "7 tool calls · Bash ×4, Edit ×3"; tap for the newest 30, one line each (tool name and the command, file name or pattern, 160 characters) |
-| Question with options | header, question, options with descriptions, and the ✓ once answered. Showing only |
+| Question with options | header, question, options with descriptions, and the ✓ once answered. While it is open and CodeV was asked, it stands below the conversation and can be answered there ([Answering a question](#answering-a-question)) |
 | Slash command and its output | the command (up to 1,000 characters), and the output's first line |
 | Plugin, other session, background task, schedule | the sender and one line of 160 characters; the whole message stays on the Mac |
 | Recap | up to 1,000 characters |
 | End of a turn | "Worked for 6 s · done 18:40", in the phone's own time zone |
 
-Under the items the page says "Working · 1m 20s · <the newest call or progress message>" while a turn runs (what decides that: `docs/session-detail-view-design.md`, "While a turn runs, and after it"; the seconds count on the phone), or that the session waits for you. An open question is in the transcript only when a `PreToolUse` hook runs in that session (measured, same document, "When a question is in the transcript"); without one the page says only that the session waits for a permission prompt or a question.
+Under the items the page says "Working · 1m 20s · 14 tools · Bash 0:42 · yarn test" while a turn runs (what decides that: `docs/session-detail-view-design.md`, "While a turn runs, and after it"; the seconds count on the phone), or that the session waits for you at a prompt and why the page cannot answer it (the setting is off, it is a permission prompt, …).
 
 **The state is the window's.** The list and the conversation view show what the dot of that session shows in the window, by one rule (`remoteStatus`; `docs/session-status-hooks-design.md`, "One rule for the state"). The list of processes is shared for 8 s, and while it is young nobody waits for the next one. Older than a minute, after a night or when `ps` keeps giving no answer, it is no answer any more: the page waits for a new one, and without one it says that it is not known what runs. A session begun since would otherwise read as "not running", its open prompt left out.
 
 **The poll.** Every 4 s the page asks with the `key` it has. The key is a hash of the whole answer, so any new item, a status change or a grown tool run changes it, and an unchanged session answers 59 bytes. The file is not read when its size and time have not changed. Measured on 2026-12-23 on the ten largest real transcripts (152 to 276 MB), 60 items: 5 to 34 ms per read when the file grew (7 to 48 ms with a build running beside it), under 0.1 ms when it did not, 5 to 38 KB sent. At most the last 16 MB is read. The page redraws only the items that changed, so a text selection and an opened tool run survive a poll.
+
+### Answering a question
+
+With Settings → Sessions → **Answer permission prompts from the pill** on, Claude Code hands an open question to CodeV (`AskUserQuestion`; [pill-permission-approval-design.md](pill-permission-approval-design.md) § 4b). The page then shows it below the conversation: the options as buttons, a field for an own answer to each question, and **Send**. `GET /api/session` gives the question with its request id and nonce; the page sends back the numbers of the options, never their text, so a label that was cut for the wire changes nothing.
+
+| Tap | Request | Answer |
+|---|---|---|
+| **Send** | `{id, request, nonce, choices}` | 409 `confirm-answer`: the answer in words, built on the Mac from the question's own options, and a key for exactly this answer. Nothing was sent |
+| **Send this answer** | the same and `confirm: <key>` | 200 `sent`; or 409 `over` with the reason, when it was answered somewhere else, the session ended or the time was up |
+
+Another choice, a text that was edited, Cancel, or another question takes the confirmation away. The Mac looks at the session again at both taps. A poll leaves a card alone as long as the same question is open, so choices and the confirmation survive it; the card of the next question starts empty and takes no tap for 0.6 s. All checks of § 5 come first: only a paired device gets that far.
 
 ### Replying
 
@@ -212,6 +226,8 @@ For a development run against a separate config file: `CODEV_REMOTE_ACCESS_CONFI
 ## 8. Limits and follow-ups
 
 - **Reading a session** reads at most the last 16 MB of its transcript per request (a phone polls every 4 s); older messages are not reachable from the page — "Load older" stops there. Session metadata by id is cached for 20 s.
+- **Permission prompts** cannot be allowed or denied from the page; what that needs is in [pill-permission-approval-design.md](pill-permission-approval-design.md) § 7.
+- **An answer to a question** was tried with the real server, broker and hook script and a headless browser, not yet from a real phone.
 - **Reply** has the limits of `deliverReply`: a session in VS Code, Claude Desktop, tmux or a terminal CodeV does not know cannot be typed into, and the page says why. What is already typed in the session's prompt box is sent with the reply. Not verified end to end from a phone against a real session; the delivery paths themselves were verified in the real terminal apps for the conversation view, and the page's two-tap flow by running the page script against a fake DOM (`page.test.ts`).
 - No QR code: no QR library is in the dependencies; Settings shows the link with a copy button.
 - Polling, not push: every 4 s while the page is visible, one request at a time. A backgrounded phone tab stops polling and refreshes when it comes back.

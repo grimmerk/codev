@@ -568,6 +568,19 @@ interface IElectronAPI {
     sessionId: string,
     file: string,
   ) => Promise<import('./cli/session-turn').TurnState | null>;
+  /** The question the session waits with, for the view that shows `transcript`; `shown`: the one on screen (session-asks.ts). */
+  sessionAsk: (sessionId: string, transcript: string, shown?: string) => Promise<import('./session-asks').SessionAsk | null>;
+  /** Answer it. Applied once, and only while exactly this question is open. */
+  answerSessionAsk: (
+    sessionId: string,
+    id: string,
+    nonce: string,
+    choices: import('./pill-question').Choice[],
+  ) => Promise<import('./session-asks').AnswerResult>;
+  /** Switch to the running session; false when it was not found. */
+  openAskingSession: (sessionId: string) => Promise<boolean>;
+  /** A question was opened, answered or ended, in any session. Returns the way to stop listening. */
+  onSessionAsksChanged: (callback: () => void) => () => void;
   /** One more use of a feature; nothing happens unless the person turned counting on (feature-use.ts). */
   countUse: (name: import('./feature-use').Feature) => void;
   getFeatureUse: () => Promise<boolean>;

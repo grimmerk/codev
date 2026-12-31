@@ -103,7 +103,7 @@ import { holdsFile, readMachine } from './resources';
 import { readSessionFacts } from './session-facts';
 import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
-import { createTurnStartReader, turnState } from './session-turn';
+import { createTurnReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd, readStartEntrypoint } from './session-transcript';
 import {
   cdAndResume,
@@ -1663,11 +1663,13 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             materializeForView(s.archived as ArchivedTranscript, (deps.archiveRoot ?? archiveRoot)());
           const messages = readLastMessages(file, last);
           const turn = s.live
-            ? turnState([s.live], null, () => createTurnStartReader()(file))
+            ? turnState([s.live], null, () => createTurnReader()(file))
             : null;
           const working = turn?.state === 'running' && {
             since: new Date(turn.startedAt).toISOString(),
             step: newestStep(readTranscriptPage(file, { maxItems: 40, maxBytes: 4 * 1024 * 1024 }).items),
+            ...(turn.tools !== undefined ? { tools: turn.tools } : {}),
+            ...(turn.call ? { call: { ...turn.call, since: new Date(turn.call.since).toISOString() } } : {}),
           };
           emit(
             {
@@ -1698,7 +1700,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               }
               if (turn?.state === 'running' && working) {
                 out('');
-                out(workingLine((deps.now ?? Date.now)() - turn.startedAt, working.step));
+                out(workingLine(turn, working.step, (deps.now ?? Date.now)()));
               }
             },
           );

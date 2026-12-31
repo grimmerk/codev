@@ -85,7 +85,8 @@ export const useKeyboardLayers = (ctx: UseKeyboardLayersContext) => {
     const top = layers[layers.length - 1];
     if (!top || top.contains(document.activeElement)) return;
     const target =
-      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
+      // Never the own-text field of an open question: a reply would become its answer.
+      top.querySelector<HTMLElement>('textarea:not([disabled]):not([data-ask-own])') ??
       top.querySelector<HTMLElement>('input:not([disabled])') ??
       top.querySelector<HTMLElement>('[tabindex="0"]') ??
       top;

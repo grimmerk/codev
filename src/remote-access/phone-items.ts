@@ -9,9 +9,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { isSameAsk } from '../answer-question/ask-choices';
+import type { RunningCall } from '../cli/session-turn';
 import { chosenOptions } from '../cli/transcript-record';
 import { formatDuration, withoutRepeatedEnds } from '../cli/turn-lines';
 import { readTranscriptPage, ToolResultInfo, TranscriptItem } from '../cli/transcript-pages';
+import type { OpenAsk } from '../session-asks';
 
 export interface PhoneQuestion {
   header: string;
@@ -53,14 +56,41 @@ const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0,
 
 const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-/** One line for a call, without the folder a file or search tool worked in. */
-const toolLine = (t: Extract<TranscriptItem, { kind: 'tool' }>): string => {
-  let what = t.summary;
-  if (FILE_TOOLS.has(t.name)) what = path.basename(what);
+/** What a call does, without the folder a file or search tool worked in. */
+const whatOf = (name: string, summary: string): string => {
+  if (FILE_TOOLS.has(name)) return path.basename(summary);
   // toolSummary writes a search as "<pattern>  in <folder>".
-  else if (t.name === 'Grep' && what.includes('  in ')) what = what.slice(0, what.lastIndexOf('  in '));
-  return line(`${t.name} ${what}`);
+  if (name === 'Grep' && summary.includes('  in ')) return summary.slice(0, summary.lastIndexOf('  in '));
+  return summary;
 };
+const toolLine = (t: Extract<TranscriptItem, { kind: 'tool' }>): string => line(`${t.name} ${whatOf(t.name, t.summary)}`);
+
+/** The call that runs now, for the page's last line. Pure. */
+export const phoneCall = (call: RunningCall): RunningCall => ({ ...call, what: line(whatOf(call.name, call.what)) });
+
+/** An open question the page can answer: by the numbers of its options, so that a cut text changes nothing. */
+export interface PhoneAsk {
+  id: string;
+  nonce: string;
+  questions: { header: string; question: string; multiSelect: boolean; options: { label: string; description: string }[]; hasPreviews: boolean }[];
+}
+
+/** Pure. */
+export const phoneAsk = (ask: OpenAsk): PhoneAsk => ({
+  id: ask.id,
+  nonce: ask.nonce,
+  questions: ask.questions.map((q) => ({
+    header: line(q.header),
+    question: clip(q.question, 2000),
+    multiSelect: q.multiSelect,
+    options: q.options.map((o) => ({ label: line(o.label), description: clip(o.description, 500) })),
+    hasPreviews: q.hasPreviews,
+  })),
+});
+
+/** The items without the question that stands below them with its choices. Pure. */
+export const withoutAsked = (items: PhoneItem[], ask: OpenAsk | null): PhoneItem[] =>
+  ask ? items.filter((i) => !(i.kind === 'question' && i.state === 'open' && isSameAsk(i.questions, ask))) : items;
 
 /** "Bash ×4, Read": the tools of a run, most used first. */
 const runSummary = (names: string[]): string => {

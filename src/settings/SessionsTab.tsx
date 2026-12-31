@@ -353,7 +353,7 @@ export const SessionsTab = ({
       <div style={{ ...rowStyle, opacity: notchPill ? 1 : 0.5 }}>
         <span
           style={labelStyle}
-          title="Installs a PermissionRequest hook in each account's settings.json. The pill then shows a permission prompt — the session, the tool and its input — with Allow and Deny. Nothing is approved without a click: after 110 s, or when you answer in the terminal, the terminal prompt decides as usual."
+          title="Installs a PermissionRequest hook in each account's settings.json. The pill then shows a permission prompt — the session, the tool and its input — with Allow and Deny. Nothing is approved without a click: after 110 s, or when you answer in the terminal, the terminal prompt decides as usual. A question with options can then also be answered in the conversation view (⌘O), the side panel and the remote page."
         >
           Answer permission prompts from the pill
         </span>
@@ -410,7 +410,7 @@ export const SessionsTab = ({
       </div>
       <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
         {notchPill
-          ? 'Allow / Deny on the pill, for background sessions too. No click within 110 s: the terminal asks as usual.'
+          ? 'Allow / Deny on the pill, for background sessions too. No click within 110 s: the terminal asks as usual. Questions with options: also in ⌘O, the side panel and the remote page.'
           : 'Needs the notch pill on.'}
         {pillPermissionError ? ` Could not apply: ${pillPermissionError}` : ''}
       </div>

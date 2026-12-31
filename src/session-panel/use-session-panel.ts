@@ -4,6 +4,7 @@
  * places `SessionPanel` (SessionPanel.tsx) beside the list; the rules are in
  * panel-layout.ts and panel-selection.ts, both pure.
  */
+import { holderOf, keyboardGoal } from '../answer-question/keyboard';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
@@ -252,11 +253,11 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
       return;
     }
     // The arrows walk the list from an empty reply box (they do nothing in
-    // it), and after a click that selected text in the panel, which leaves
-    // the focus on the page.
-    const nowhere = t === document.body || (inPanel && (t as HTMLTextAreaElement).value === '');
+    // it), from the messages a question left the keys on, and after a click
+    // that selected text in the panel, which leaves the focus on the page.
+    const leads = (t === document.body || inPanel) && keyboardGoal('panel', holderOf(t), { what: 'arrow in the panel' }) === 'sessions';
     const plain = !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing;
-    if (visible && nowhere && plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    if (visible && leads && plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       take();
       const box = opts.searchBoxRef.current;
       box?.focus();

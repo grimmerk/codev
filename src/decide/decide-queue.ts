@@ -7,6 +7,9 @@ import type { TranscriptItem } from '../cli/transcript-pages';
 import { offsetOf } from '../session-panel/panel-view';
 import { itemKey, WaitingItem } from '../waiting-view/waiting-view';
 
+/** Why a card takes no typed reply. */
+export const AT_PROMPT = 'It waits at a prompt: answer that in its terminal';
+
 /**
  * - `sending`: the reply is on its way, and the next card came already;
  * - `later`: for another round;
