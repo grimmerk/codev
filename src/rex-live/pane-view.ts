@@ -15,7 +15,8 @@
  * in the other it belongs. So a paint counts only when nothing was written
  * from the question until a moment after the answer (`QUIET_MS`); then it is
  * exact. A program that writes without a pause gets a paint that may be off
- * by a few characters, and later, at growing distances, another try.
+ * by a few characters, and another try as soon as it pauses, or at growing
+ * distances while it does not.
  */
 import type { RexControl, RexEvent } from './rex-connection';
 import { paintFromTail, sizeOf, StreamPiece } from './rex-wire';
@@ -58,7 +59,10 @@ export interface PaneDeps {
 /** After the answer to `format`, this long without output makes the paint exact. */
 export const QUIET_MS = 15;
 const TRIES = 6;
-/** An inexact picture is painted again after this long, then after twice as long, and so on up to the second. */
+/**
+ * An inexact picture is painted again when nothing was written for the first of these; while the program goes on, after
+ * that time, then twice as long, and so on up to the second.
+ */
 export const REPAINT_MS = [250, 8000] as const;
 /** Output is handed on at most this often; the first after a pause at once. */
 export const BATCH_MS = 8;
@@ -99,6 +103,7 @@ export const openPane = async (
   let exact = false;
   let cancelRepaint: (() => void) | null = null;
   let repaintMs: number = REPAINT_MS[0];
+  let cancelQuiet: (() => void) | null = null;
 
   // --- to the view, a few milliseconds together ---
   let batch: PaneMessage[] = [];
@@ -128,6 +133,7 @@ export const openPane = async (
     resting = false;
     flush();
     const next = () => {
+      if (closed) return;
       if (!batch.length) {
         resting = true;
         return;
@@ -148,6 +154,7 @@ export const openPane = async (
     if (closed) return;
     closed = true;
     cancelRepaint?.();
+    cancelQuiet?.();
     stream?.close();
     connection?.control.close();
   };
@@ -168,7 +175,10 @@ export const openPane = async (
       if (held) held.push({ at: count, piece });
       else show(piece);
     }
-    if (!held && !exact) repaintSoon();
+    if (!held && !exact) {
+      repaintSoon();
+      repaintWhenQuiet();
+    }
   };
 
   const onEvent = (event: RexEvent) => {
@@ -241,14 +251,32 @@ export const openPane = async (
         break;
       }
     } catch (e) {
-      // The picture stays as it was, and what came meanwhile is shown.
+      // The picture stays as it was, what came meanwhile is shown, and it is tried again later.
+      exact = false;
       release(0);
-      throw e;
-    } finally {
       painting = false;
+      repaintSoon();
+      throw e;
     }
-    if (exact) repaintMs = REPAINT_MS[0];
-    else repaintSoon();
+    painting = false;
+    if (exact) {
+      repaintMs = REPAINT_MS[0];
+      return;
+    }
+    repaintSoon();
+    repaintWhenQuiet();
+  };
+  /** The end of the output is where a question stands: it must not wait for the longer distances. */
+  const repaintWhenQuiet = () => {
+    if (closed) return;
+    cancelQuiet?.();
+    cancelQuiet = deps.after(REPAINT_MS[0], () => {
+      cancelQuiet = null;
+      if (exact || painting) return;
+      cancelRepaint?.();
+      cancelRepaint = null;
+      paint().catch(() => undefined);
+    });
   };
   const repaintSoon = () => {
     if (cancelRepaint || painting || closed) return;

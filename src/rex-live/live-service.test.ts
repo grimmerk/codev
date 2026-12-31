@@ -18,7 +18,7 @@ const NONCE = 77n;
 const snapshot = Buffer.from([...Buffer.from('GHOSTSNP\x01\x00', 'latin1'), 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /** Two panes, `api tests` and `docs`, on a socket: enough of a Rex server for the service. */
-const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean } = {}) => {
+const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean; onProcess?: () => Promise<void> } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rexl-'));
   // A space, as in the real path under "Application Support".
   fs.mkdirSync(path.join(dir, 'a b'));
@@ -68,7 +68,10 @@ const fakeRex = async (opts: { snapshot?: Buffer; refuseHello?: boolean } = {}) 
             continue;
           }
           calls.push({ method: m.method, payload: m.payload });
-          send(socket, { type: 'response', id: m.id, payload: answer(m.method, m.payload) });
+          const payload = answer(m.method, m.payload);
+          const late = m.method.endsWith('.process') ? opts.onProcess?.() : undefined;
+          if (late) late.then(() => send(socket, { type: 'response', id: m.id, payload }));
+          else send(socket, { type: 'response', id: m.id, payload });
         }
       }
     });
@@ -181,6 +184,21 @@ describe('the live view of a Rex pane', () => {
     rex.event(id('session', 1), 'session_view_changed', { revision: 9 });
     await until(() => sent[1].some((m) => m.kind === 'is'));
     expect(sent[1].find((m) => m.kind === 'is')).toEqual({ kind: 'is', name: 'renamed', session: null });
+  });
+
+  it('a program that changes while the pane is being opened is told too', async () => {
+    let calls = 0;
+    const opts: Parameters<typeof fakeRex>[0] = {};
+    const { rex, service, sent, at } = await setup(opts);
+    opts.onProcess = async () => {
+      if (++calls > 1) return;
+      rex.foreground[id('block', 1)] = 999;
+      rex.event(id('session', 1), 'session_view_changed', { revision: 9 });
+      await new Promise((r) => setTimeout(r, 40));
+    };
+    expect(await service.open(1, { address: at(1) })).toMatchObject({ claude: { title: 'fix login' } });
+    await until(() => !!sent[1]?.some((m) => m.kind === 'is'));
+    expect(sent[1].find((m) => m.kind === 'is')).toMatchObject({ session: null });
   });
 
   it('what CodeV does not know is a sentence: a session elsewhere, another form, a server that will not talk, none at all', async () => {

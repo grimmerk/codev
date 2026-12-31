@@ -13,7 +13,7 @@ export const RexLiveSetting: FC<{
     <div style={rowStyle}>
       <span
         style={labelStyle}
-        title="Shows a terminal of Rex, live, in CodeV's Term tab: from a session's right-click menu, with ⇧⌘O, or from the list at the top of the tab. You can type into it after a click or ↩. Rex's own window keeps its size and its place. Sessions in other terminals cannot be shown this way. It uses a part of Rex that has no published description, so a new version of Rex can end it."
+        title="Shows a terminal of Rex, live, in CodeV's Term tab: from a session's right-click menu, with ⇧⌘O, or from the list at the top of the tab. You can type into it after a click or ⌘↩. Rex's own window keeps its size and its place. Sessions in other terminals cannot be shown this way. It uses a part of Rex that has no published description, so a new version of Rex can end it."
       >
         Rex terminals in the Term tab (experimental)
       </span>

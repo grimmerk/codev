@@ -106,12 +106,15 @@ export const createLiveService = (deps: LiveServiceDeps) => {
 
       let is: { name: string; claude: PaneSession | null } | null = null;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let changedBefore = false;
       const lookAgain = () => {
-        if (timer || gone()) return;
+        // Not known yet what it is: the answer on its way may be from before the change.
+        if (!is) changedBefore = true;
+        if (!is || timer || gone()) return;
         timer = setTimeout(async () => {
           timer = null;
           const now = await identify().catch((): null => null);
-          if (!now || gone() || !is || (now.name === is.name && now.claude?.sessionId === is.claude?.sessionId && now.claude?.title === is.claude?.title)) return;
+          if (!now || gone() || (now.name === is.name && now.claude?.sessionId === is.claude?.sessionId && now.claude?.title === is.claude?.title)) return;
           is = now;
           deps.send(id, [{ kind: 'is', name: now.name, session: now.claude }]);
         }, deps.settleMs ?? 300);
@@ -153,6 +156,7 @@ export const createLiveService = (deps: LiveServiceDeps) => {
       const found = await identify();
       if (!found || gone()) return { ok: false, message: 'closed' };
       is = found;
+      if (changedBefore) lookAgain();
       return { ok: true, name: found.name, claude: found.claude, address };
     } catch (e) {
       if (!gone()) close();

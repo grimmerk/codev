@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { fontFor, MAX_FONT } from './fit';
 import { KeyPress, planKey } from './keys';
-import { createTypingGuard, GuardKey, SETTLE_MS, STRAY_MS } from './typing-guard';
+import { createTypingGuard, GuardKey, SETTLE_MS, watchKey } from './typing-guard';
 
 const press = (key: string, over: Partial<GuardKey> = {}): GuardKey => ({
   key,
@@ -21,70 +21,45 @@ describe('when keys may go into the pane', () => {
     return { guard: createTypingGuard(() => t), wait: (ms: number) => (t += ms) };
   };
 
-  it('nothing is sent while watching', () => {
+  it('nothing is sent while watching, and no key of a shell begins typing', () => {
     const { guard } = setup();
-    expect(guard.allows(press('y'))).toBe(false);
-    expect(guard.watch(press('y'))).toBe('stray');
-    expect(guard.typing()).toBe(false);
+    for (const e of [press('y'), press('Enter'), press('1'), press('Escape'), press('Enter', { shiftKey: true }), press('c', { ctrlKey: true })]) {
+      expect(guard.allows(e)).toBe(false);
+      expect(watchKey(e)).toBe('stray');
+    }
   });
 
-  it('a command typed for another shell does not end in typing here', () => {
-    const { guard, wait } = setup();
-    guard.watch(press('l'));
-    wait(300);
-    guard.watch(press('s'));
-    wait(300);
-    expect(guard.watch(press('Enter'))).toBe('stray');
-    wait(300);
-    expect(guard.watch(press('Enter'))).toBe('stray');
-    wait(STRAY_MS);
-    expect(guard.watch(press('Enter'))).toBe('start');
+  it('⌘↩ begins it, one that is still held from elsewhere does not', () => {
+    expect(watchKey(press('Enter', { metaKey: true }))).toBe('start');
+    expect(watchKey(press('Enter', { metaKey: true, repeat: true }))).toBe('stray');
+    expect(watchKey(press('Enter', { metaKey: true, shiftKey: true }))).toBe('pass');
   });
 
-  it('↩ pressed twice, or held, answers nothing', () => {
-    const { guard, wait } = setup();
-    expect(guard.watch(press('Enter'))).toBe('start');
-    wait(600);
-    expect(guard.allows(press('Enter', { repeat: true }))).toBe(false);
-    // Not let go yet, whatever the clock says.
-    expect(guard.allows(press('Enter'))).toBe(false);
-    guard.keyUp('Enter');
-    expect(guard.allows(press('Enter'))).toBe(true);
+  it("CodeV's own keys pass while watching", () => {
+    for (const e of [press('2', { metaKey: true }), press('Tab', { ctrlKey: true }), press('Shift')]) expect(watchKey(e)).toBe('pass');
   });
 
-  it('a quick second ↩ is dropped, after a click too', () => {
+  it('a ↩ that comes along with the beginning is dropped; a later one goes', () => {
     const { guard, wait } = setup();
-    guard.watch(press('Enter'));
-    guard.keyUp('Enter');
+    guard.start();
     wait(SETTLE_MS - 1);
     expect(guard.allows(press('Enter'))).toBe(false);
-    guard.stop();
-    guard.start();
-    expect(guard.allows(press('Enter'))).toBe(false);
-    wait(SETTLE_MS);
+    wait(1);
     expect(guard.allows(press('Enter'))).toBe(true);
   });
 
   it('a key that was already down when typing began does not run on into the pane', () => {
-    const { guard } = setup();
+    const { guard, wait } = setup();
     guard.start();
+    // The ⌘ is let go first, and ↩ goes on repeating without it.
+    wait(SETTLE_MS * 3);
+    expect(guard.allows(press('Enter', { repeat: true }))).toBe(false);
     expect(guard.allows(press('y', { repeat: true }))).toBe(false);
     expect(guard.allows(press('y'))).toBe(true);
     expect(guard.allows(press('y', { repeat: true }))).toBe(true);
-  });
-
-  it("CodeV's own keys pass while watching, and a modified ↩ starts nothing", () => {
-    const { guard } = setup();
-    expect(guard.watch(press('2', { metaKey: true }))).toBe('pass');
-    expect(guard.watch(press('Tab', { ctrlKey: true }))).toBe('pass');
-    expect(guard.watch(press('Shift'))).toBe('pass');
-    expect(guard.watch(press('Enter', { shiftKey: true }))).toBe('stray');
-  });
-
-  it('a ↩ still held from the list it was pressed in starts nothing', () => {
-    const { guard } = setup();
-    expect(guard.watch(press('Enter', { repeat: true }))).toBe('stray');
-    expect(guard.typing()).toBe(false);
+    guard.stop();
+    guard.start();
+    expect(guard.allows(press('y', { repeat: true }))).toBe(false);
   });
 
   it('after a stop nothing goes', () => {

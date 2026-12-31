@@ -28,7 +28,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
       { keys: '↩', label: 'Switch to it (or resume)' },
       { keys: '⌘↩ / ⌘Click', label: 'Claude Desktop Session: Resume in a Terminal' },
       { keys: '⌘O', label: 'Conversation + Reply' },
-      { keys: '⇧⌘O', label: 'Its Terminal, Live in the Term Tab (sessions in Rex; off until turned on in Settings → Sessions)' },
+      { keys: '⇧⌘O', label: 'Its Terminal, Live in the Term Tab; There ⌘↩ or a Click Types, ⌘. Stops (sessions in Rex; off until turned on in Settings → Sessions)' },
       { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
       { keys: 'd', label: 'In “Waiting for You”: Put the Question Away (row picked with ↑↓)' },

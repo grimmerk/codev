@@ -26,7 +26,7 @@ With the setting on, a bar stands at the top of the Term tab: a list with *CodeV
 | `⇧⌘O` on a session, its right-click menu, or `>` *Show its terminal here* | That session's pane |
 | The list in the Term tab | Any pane, also a plain shell |
 
-The pane opens **watching**: you see it move, and nothing you press is sent. A click into it, or `↩`, begins **typing**; the bar and the frame turn turquoise and name the session. `⌘.` ends it, and so does leaving the window or the tab.
+The pane opens **watching**: you see it move, and nothing you press is sent. A click into it, or `⌘↩`, begins **typing**; the bar and the frame turn turquoise and name the session. `⌘.` ends it, and so does leaving the window or the tab.
 
 The pane keeps the size it has in Rex. CodeV chooses the letters so that all of it fits; `⌘+` and `⌘−` make them larger, and then the picture scrolls. `⟳` draws it anew.
 
@@ -83,7 +83,7 @@ Diagram 1: one pane, from Rex to the screen and back.
  ⑦ text, key, paste (view 7) ──► view 7 still open? ─────────────────► into this block, by its id
 ```
 
-**⑤ and ④ must fit together.** They come on two connections, and neither says where in the other it belongs. If a program writes in between, those bytes are in the picture *and* in the stream, or in neither. So a picture counts only when nothing was written from the question until 15 ms after the answer; otherwise it is asked for again, up to six times. A program that never pauses gets a picture that may be off by a few letters, and another try after 0.25 s, 0.5 s, and so on up to 8 s. The same happens after a change of size, because two terminals wrap old lines each in their own way.
+**⑤ and ④ must fit together.** They come on two connections, and neither says where in the other it belongs. If a program writes in between, those bytes are in the picture *and* in the stream, or in neither. So a picture counts only when nothing was written from the question until 15 ms after the answer; otherwise it is asked for again, up to six times. A program that never pauses gets a picture that may be off by a few letters, and another try after 0.25 s, 0.5 s, and so on up to 8 s, but always 0.25 s after the last output: that is where a question stands. The same happens after a change of size, because two terminals wrap old lines each in their own way, and when a full-screen program ends, because the picture had only that program and not what lies under it.
 
 **The picture is mute.** xterm.js runs with its input switched off: a program that asks its terminal a question ("which colours?", "where is the cursor?") gets the answer from Rex, and must not get a second one from here. Requests for the mouse are not passed to xterm.js either, so that text can be selected and the wheel scrolls.
 
@@ -98,8 +98,8 @@ A pane of Rex is a running session, often with a question on it that one key ans
 | Danger | Rule |
 | --- | --- |
 | The view is open, you think of something else and type | It opens watching. Keys are dropped, and the bar says so |
-| You type a command for CodeV's own shell and press `↩` | A `↩` within two seconds of another key does not begin typing |
-| `↩` pressed twice, or held | The `↩` that begins typing is not sent; no `↩` goes until it was let go and half a second has passed |
+| You take the pane for CodeV's own shell, press `↩` for a new line and type | `↩` begins nothing, and no other key you would press in a shell does; `⌘↩` is none |
+| `↩` pressed along with the click or the `⌘↩`, or a key held down meanwhile | No `↩` goes for half a second, and the repeats of a key that was already down do not go |
 | You leave, come back, and type | Leaving the window or the tab ends typing |
 | The session ends and another program is in the pane | Typing ends, the name changes |
 | A click to select text | Moving the mouse selects; only a click without moving begins typing. No click and no wheel is passed to the program |

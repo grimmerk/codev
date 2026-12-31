@@ -8,7 +8,7 @@ const pane = { session: 'session:s', block: 'block:b' };
 const out = (s: string): StreamPiece => ({ kind: 'output', bytes: Buffer.from(s) });
 
 /** A pane whose program writes when the test says so; `format` answers with what was written up to then. */
-const setup = async (opts: { duringFormat?: (n: number) => void } = {}) => {
+const setup = async (opts: { duringFormat?: (n: number) => void; fails?: () => boolean } = {}) => {
   let screen = '';
   let formats = 0;
   const calls: [string, any][] = [];
@@ -29,6 +29,7 @@ const setup = async (opts: { duringFormat?: (n: number) => void } = {}) => {
     if (method.endsWith('.format')) {
       const content = screen;
       opts.duringFormat?.(++formats);
+      if (opts.fails?.()) throw new Error('no answer');
       await new Promise((r) => setTimeout(r, 3));
       return { content };
     }
@@ -128,6 +129,48 @@ describe('a pane', () => {
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(p.calls.length).toBe(asked);
+  });
+
+  it('closed while output still waits, it leaves no timer behind', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    const view = await p.opening;
+    p.write('a');
+    // With a new size a new picture is due as well.
+    p.pieces([out('b'), { kind: 'size', cols: 100, rows: 30 }]);
+    view.close();
+    await vi.advanceTimersByTimeAsync(BATCH_MS * 3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a picture that failed is tried again, without a word from the program', async () => {
+    let broken = false;
+    const p = await setup({ fails: () => broken });
+    await vi.advanceTimersByTimeAsync(100);
+    await p.opening;
+    broken = true;
+    for (let i = 0; i < 6; i++) p.write('y'.repeat(MAX_BATCH / 2));
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[0] * 3);
+    broken = false;
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[1] * 2);
+    expect(p.shown()).toBe(p.screen());
+  });
+
+  it('after a long run of output the right picture is there soon after its end', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    await p.opening;
+    // 20 seconds without a pause: too much at a time, so that no picture is exact.
+    for (let i = 0; i < 2000; i++) {
+      p.write('z'.repeat(MAX_BATCH + 1));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    // While it runs, hardly any picture is asked for: seven rounds of at most six tries, not one every 250 ms.
+    expect(p.calls.filter(([m]) => m.endsWith('.format')).length).toBeLessThan(50);
+    p.write('Do you want to proceed?');
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[0] + 150);
+    expect(p.shown().slice(-40)).toBe(p.screen().slice(-40));
+    expect(p.messages[p.messages.length - 1].kind).toBe('paint');
   });
 
   it('more output than can be read is left out, and its end is painted', async () => {

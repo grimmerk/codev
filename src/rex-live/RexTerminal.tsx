@@ -16,7 +16,7 @@ import { followView, newViewId } from './live-client';
 import type { LiveMessage, OpenAnswer, OpenTarget, PaneSession } from './live-service';
 import type { RexPaneAddress } from '../terminals/rex';
 import type { PaneInput } from './pane-view';
-import { createTypingGuard } from './typing-guard';
+import { createTypingGuard, watchKey } from './typing-guard';
 
 const FONT_FAMILY = '"Meslo LG S for Powerline", "MesloLGS NF", "Hack Nerd Font", Menlo, Monaco, "Courier New", monospace';
 /** xterm.js would report the mouse to the program, and stop scrolling and selecting. */
@@ -64,6 +64,8 @@ export const RexTerminal: FC<{
   const viewRef = useRef(0);
   const guardRef = useRef(createTypingGuard(() => performance.now()));
   const zoomRef = useRef(0);
+  /** A picture from Rex is being drawn: what changes now is its doing. */
+  const drawingRef = useRef(false);
   const [state, setState] = useState<State>({ kind: 'opening' });
   const [is, setIs] = useState<ShownPane | null>(null);
   const [typing, setTyping] = useState(false);
@@ -161,6 +163,10 @@ export const RexTerminal: FC<{
         return term.buffer.active.type === 'normal';
       });
       term.onCursorMove(placeField);
+      // A full-screen program ended. If it was there before this view, what lies under it was never in a picture.
+      term.buffer.onBufferChange((now) => {
+        if (now.type === 'normal' && !drawingRef.current) window.electronAPI.rexLiveRedraw(viewRef.current);
+      });
       termRef.current = term;
       return term;
     },
@@ -182,10 +188,12 @@ export const RexTerminal: FC<{
           // Both in the order of the output that is still being read, like the text itself.
           term.write('', () => {
             back = term.buffer.active.baseY - term.buffer.active.viewportY;
+            drawingRef.current = true;
           });
           term.write('\x1bc', () => term.resize(m.cols, m.rows));
           // Synchronized output: one picture, not the lines running by.
           term.write(`\x1b[?2026h${m.text}\x1b[?2026l`, () => {
+            drawingRef.current = false;
             if (back > 0) term.scrollLines(-back);
             fitSoon();
             placeField();
@@ -269,10 +277,11 @@ export const RexTerminal: FC<{
 
   useEffect(() => {
     if (active) fieldRef.current?.focus({ preventScroll: true });
-    // Coming back is not typing: a click or ↩ says so again.
+    // Coming back is not typing: a click or ⌘↩ says so again.
     window.addEventListener('blur', stopTyping);
     return () => window.removeEventListener('blur', stopTyping);
-  }, [active, stopTyping]);
+    // `attempt`: the button that was pressed has the focus, and is another button now.
+  }, [active, attempt, stopTyping]);
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.cursorInactiveStyle = typing ? 'block' : 'outline';
@@ -323,11 +332,11 @@ export const RexTerminal: FC<{
       return;
     }
     if (!guard.typing()) {
-      const verdict = stateRef.current.kind === 'live' ? guard.watch(pick(e)) : e.metaKey || (e.ctrlKey && e.key === 'Tab') ? 'pass' : 'stray';
+      const verdict = watchKey(pick(e));
       if (verdict === 'pass') return;
       e.preventDefault();
       if (verdict === 'start') startTyping();
-      else if (stateRef.current.kind === 'live') say(`Nothing was sent. To type into “${title}”, click it, or press ↩ after a moment.`);
+      else if (stateRef.current.kind === 'live') say(`Nothing was sent. To type into “${title}”, click it or press ⌘↩.`);
       return;
     }
     if (plan.kind === 'app') return;
@@ -377,7 +386,7 @@ export const RexTerminal: FC<{
               ? 'Connecting to Rex …'
               : typing
                 ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b> · ⌘. stops</>
-                : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ↩ to type</>)}
+                : <><b style={{ color: TEXT.primary }}>{title}</b> · click it or press ⌘↩ to type</>)}
       </span>
       {typing && (
         <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
@@ -438,7 +447,6 @@ export const RexTerminal: FC<{
           spellCheck={false}
           rows={1}
           onKeyDown={onKeyDown}
-          onKeyUp={(e) => guardRef.current.keyUp(e.key)}
           onBlur={(e) => {
             // To the list or a button. The picture takes the focus for a moment at each click, and gives it back.
             if (e.relatedTarget !== termRef.current?.textarea) stopTyping();
