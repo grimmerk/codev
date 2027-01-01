@@ -699,6 +699,15 @@ describe('remote page: an open question is answered there, with a second tap', (
     expect(p.$('askSaid').all).not.toContain('Nothing was sent');
   });
 
+  it('the answer of the Mac was lost, and the next Send is refused for a minute: the first may have arrived', async () => {
+    const p = await open((body) => (body.confirm ? { status: 502, data: {} } : p.posts.length === 1 ? CONFIRM : { status: 429, data: { error: 'too many answers; wait a minute' } }));
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    await p.send();
+    expect(p.find('askNote')[0].textContent).toBe('This one was not sent: too many answers; wait a minute. But the first one may have arrived: look at the session before you send again.');
+  });
+
   it('another choice, or Cancel, takes the confirmation back', async () => {
     const p = await open(() => CONFIRM);
     await p.opt(1);

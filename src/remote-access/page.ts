@@ -502,7 +502,10 @@ export const PAGE_JS = `
       // The Mac still has the question, and a poll had not: ask again what is open.
       if (a.left) { a.left = false; unsay(a); state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
       if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.words = d.message.split('\\n').slice(1).join('\\n'); a.card.ask(d.message); }
-      else a.card.note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
+      else {
+        var why = d.message || (a.unsure ? 'This one was not sent: ' : 'Not sent: ') + (d.error || 'HTTP ' + r.status);
+        a.card.note.textContent = a.unsure ? why.replace(/[.]$/, '') + '. ' + FIRST_MAYBE : why;
+      }
     }).catch(function (e) { if (waits) lost(e && e.message || String(e)); });
   }
 
@@ -511,6 +514,7 @@ export const PAGE_JS = `
   var GONE = 'The question was answered somewhere else, or the session went on. Nothing was sent from here.';
 
   var UNSURE = 'Your answer may have arrived: look at the session before you send again.';
+  var FIRST_MAYBE = 'But the first one may have arrived: look at the session before you send again.';
 
   // The Mac has taken the answer, or refused it for good. Nothing else ends a question for this page.
   function over(a, text, sent) {
