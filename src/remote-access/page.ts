@@ -184,7 +184,7 @@ export const PAGE_JS = `
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
   // missed: replies whose bad answer came after the person had left: { id, title, said }. They stay until their session is opened.
-  // lost: by session id, the last reply whose answer has not come: { text, attempt: its name }.
+  // lost: by session id, the last reply whose answer has not come, or that had arrived and is asked about: { text, attempt: its name }.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -490,8 +490,9 @@ export const PAGE_JS = `
     state.busy = true; setReplyState();
     // The same words after a request that failed: the same reply, or a second "ok"? Only the person knows. So the tap
     // brings the name of the first try, and CodeV sends the words if it never got that one, and asks if it did (once.ts).
-    // Nothing confirmed goes with it. Each session has its own, a reply elsewhere does not end it.
-    var tried = state.lost[id], again = !!tried && tried.text === text;
+    // Nothing confirmed goes with it. Each session has its own, a reply elsewhere does not end it. Once CodeV has asked,
+    // only 'again' makes a new reply of the words: Cancel, or another tap on Send, does not.
+    var tried = state.lost[id], again = confirm !== 'again' && !!tried && tried.text === text;
     if (!again) tried = state.lost[id] = { text: text, attempt: newAttempt() };
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var title = $('title').textContent;
@@ -508,7 +509,7 @@ export const PAGE_JS = `
       // nothing about an earlier try; words it cannot take at all (400, 413) never arrived. Anything else is an error on the way.
       var refused = r.status === 400 || r.status === 413 || (!again && r.status > 400 && r.status < 500);
       if (typeof d.ok !== 'boolean' && !refused) throw { answered: d.error || 'HTTP ' + r.status };
-      delete state.lost[id];
+      if (d.via !== 'confirm-again') delete state.lost[id];
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }
@@ -614,7 +615,8 @@ export const PAGE_JS = `
       sendReply(p.text, p.confirm, p.state);
     });
     $('replyCancel').addEventListener('click', function () {
-      clearPending(); $('replyNote').textContent = 'Not sent.';
+      var again = state.pending && state.pending.confirm === 'again';
+      clearPending(); $('replyNote').textContent = again ? 'Not sent a second time.' : 'Not sent.';
     });
     window.addEventListener('hashchange', route);
     document.addEventListener('visibilitychange', function () {

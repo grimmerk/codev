@@ -409,6 +409,36 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     expect(p.$('replyNote').textContent).toMatch(/^Sent/);
   });
 
+  it('asked whether to send it once more: only that button does, not Cancel and not another tap on Send', async () => {
+    const ARRIVED = { status: 409, data: { ok: false, via: 'confirm-again', message: 'The first try had arrived.' } };
+    const p = loadPage((body) => {
+      if (p.posts.length === 1) throw new TypeError('Load failed');
+      return body.retry ? ARRIVED : SENT;
+    });
+    await p.settle();
+    p.type('ok');
+    for (let n = 0; n < 3; n++) {
+      await p.submit();
+      await p.settle();
+    }
+    p.$('replyCancel').fire('click');
+    expect([p.$('replyNote').textContent, p.$('replyText').value]).toEqual(['Not sent a second time.', 'ok']);
+    p.go(SID2);
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    await p.submit();
+    await p.settle();
+    expect(p.posts.map((x) => x.body.retry)).toEqual([undefined, true, true, true]);
+    expect(new Set(p.attempts).size).toBe(1);
+    expect(p.$('replyRisk').textContent).toBe('The first try had arrived.');
+    await p.confirm();
+    await p.settle();
+    expect(p.posts[4].body).not.toHaveProperty('retry');
+    expect(p.attempts[4]).not.toBe(p.attempts[0]);
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
+  });
+
   it('half an answer is not certain; words that CodeV cannot take never arrived', async () => {
     const answers = [{ status: 200, data: {} }, { status: 400, data: { error: 'reply too long' } }];
     const p = loadPage(() => answers.shift()!);
