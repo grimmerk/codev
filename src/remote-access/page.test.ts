@@ -75,13 +75,16 @@ const loadPage = (
   }
   const docListeners: Record<string, (() => void)[]> = {};
   const posts: Post[] = [];
+  /** The name of each try, apart from what it says. */
+  const attempts: unknown[] = [];
   const gets: string[] = [];
   let poll = () => {};
   const fetch = async (path: string, opts: { method?: string; body?: string }) => {
     let status = 200;
     let data: unknown = {};
     if (opts.method === 'POST') {
-      const body = JSON.parse(opts.body || '{}');
+      const { attempt, ...body } = JSON.parse(opts.body || '{}');
+      attempts.push(attempt);
       posts.push({ path, body });
       ({ status, data } = answer(body));
       await hold.post;
@@ -111,6 +114,8 @@ const loadPage = (
     clearTimeout: () => undefined,
     setInterval: (fn: () => void) => ((poll = fn), 0),
     Date,
+    Uint8Array,
+    crypto,
     JSON,
     Math,
     Promise,
@@ -123,6 +128,7 @@ const loadPage = (
   return {
     $,
     posts,
+    attempts,
     gets,
     session,
     poll: async () => {
@@ -181,6 +187,22 @@ describe('remote page: says whether the reply is the person\'s own words', () =>
     p.type('thanks');
     await p.submit();
     expect(p.posts[2].body.typed).toBe(true);
+  });
+
+  it('keeps what is typed while a reply is on its way', async () => {
+    let done: () => void;
+    const p = loadPage(() => SENT, {}, { post: new Promise((r) => (done = r)) });
+    await p.settle();
+    p.type('one');
+    await p.submit();
+    p.type('two, meanwhile');
+    done!();
+    await p.settle();
+    await p.settle();
+    expect(p.$('replyText').value).toBe('two, meanwhile');
+    await p.submit();
+    expect(p.posts.map((x) => x.body.text)).toEqual(['one', 'two, meanwhile']);
+    expect(p.$('replyText').value).toBe('');
   });
 
   it('also when it came in while another reply was on its way, and the person went on', async () => {
@@ -266,6 +288,168 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.submit();
     await p.submit();
     expect(p.posts.map((x) => x.body.confirm)).toEqual([undefined, undefined]);
+  });
+
+  it('a request that breaks may have arrived: the same words again are the same try, others are not', async () => {
+    let broken = true;
+    const p = loadPage(() => {
+      if (broken) throw new TypeError('Load failed');
+      return SENT;
+    });
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not certain.*may have arrived/);
+    expect(p.$('replyText').value).toBe('do it');
+    await p.submit();
+    await p.settle();
+    p.type('do it now');
+    await p.submit();
+    await p.settle();
+    broken = false;
+    await p.submit();
+    await p.settle();
+    p.type('do it now');
+    await p.submit();
+    const [a, b, c, d, e] = p.attempts;
+    expect([a, c, d, e].every((name) => /^[0-9a-f]{32}$/.test(String(name)))).toBe(true);
+    expect([b, d]).toEqual([a, c]);
+    // The answer came: the same words are a new reply.
+    expect(new Set([a, c, e]).size).toBe(3);
+  });
+
+  it.each([
+    ['too many replies', { status: 429, data: { error: 'too many replies; wait a minute' } }, 'too many replies'],
+    ['an error of the proxy', { status: 502, data: {} }, 'HTTP 502'],
+  ])('a try that broke, and then %s: still the same try, and not called "not sent"', async (_what, refusal, word) => {
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => refusal,
+      () => SENT,
+      () => refusal,
+      () => SENT,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('do it');
+    for (let i = 0; i < 2; i++) {
+      await p.submit();
+      await p.settle();
+      expect(p.$('replyNote').textContent).toMatch(/^Not certain.*may have arrived/);
+    }
+    expect(p.$('replyNote').textContent).toContain(word);
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
+    const [a, b, c] = p.attempts;
+    expect([b, c]).toEqual([a, a]);
+    // Nothing was lost before: CodeV's own refusal is certain, the proxy's is not.
+    p.type('and this');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(refusal.status === 429 ? /^Not sent/ : /^Not certain/);
+  });
+
+  it('a try that broke, tapped again: named as such, nothing confirmed goes with it, also after a reply to another session', async () => {
+    const answers: (() => unknown)[] = [
+      () => BUSY,
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => SENT,
+      () => BUSY,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('ok');
+    await p.submit();
+    await p.confirm();
+    await p.settle();
+    expect(p.posts[1].body).toMatchObject({ confirm: 'busy' });
+    p.go(SID2);
+    await p.settle();
+    p.type('and you');
+    await p.submit();
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    await p.submit();
+    expect(p.posts[3].body).toMatchObject({ text: 'ok', retry: true });
+    expect(p.posts[3].body).not.toHaveProperty('confirm');
+    expect(p.attempts[3]).toBe(p.attempts[1]);
+    for (const n of [0, 1, 2]) expect(p.posts[n].body).not.toHaveProperty('retry');
+  });
+
+  it('the first try had arrived: it asks and keeps the text, never says Sent; once more is a new reply', async () => {
+    const ARRIVED = { status: 409, data: { ok: false, via: 'confirm-again', message: 'The first try had arrived.' } };
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => ARRIVED,
+      () => SENT,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('ok');
+    await p.submit();
+    await p.settle();
+    await p.submit();
+    await p.settle();
+    expect([p.$('replyNote').textContent, p.$('replyText').value]).toEqual(['Not sent yet.', 'ok']);
+    expect([p.$('replyRisk').textContent, p.$('replyConfirmBtn').textContent]).toEqual(['The first try had arrived.', 'Send it once more']);
+    await p.confirm();
+    await p.settle();
+    expect(p.posts[2].body).not.toHaveProperty('confirm');
+    expect(p.posts[2].body).not.toHaveProperty('retry');
+    expect(p.attempts[2]).not.toBe(p.attempts[0]);
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
+  });
+
+  it('asked whether to send it once more: only that button does, not Cancel and not another tap on Send', async () => {
+    const ARRIVED = { status: 409, data: { ok: false, via: 'confirm-again', message: 'The first try had arrived.' } };
+    const p = loadPage((body) => {
+      if (p.posts.length === 1) throw new TypeError('Load failed');
+      return body.retry ? ARRIVED : SENT;
+    });
+    await p.settle();
+    p.type('ok');
+    for (let n = 0; n < 3; n++) {
+      await p.submit();
+      await p.settle();
+    }
+    p.$('replyCancel').fire('click');
+    expect([p.$('replyNote').textContent, p.$('replyText').value]).toEqual(['Not sent a second time.', 'ok']);
+    p.go(SID2);
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    await p.submit();
+    await p.settle();
+    expect(p.posts.map((x) => x.body.retry)).toEqual([undefined, true, true, true]);
+    expect(new Set(p.attempts).size).toBe(1);
+    expect(p.$('replyRisk').textContent).toBe('The first try had arrived.');
+    await p.confirm();
+    await p.settle();
+    expect(p.posts[4].body).not.toHaveProperty('retry');
+    expect(p.attempts[4]).not.toBe(p.attempts[0]);
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
+  });
+
+  it('half an answer is not certain; words that CodeV cannot take never arrived', async () => {
+    const answers = [{ status: 200, data: {} }, { status: 400, data: { error: 'reply too long' } }];
+    const p = loadPage(() => answers.shift()!);
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not certain: HTTP 200/);
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not sent: reply too long/);
   });
 
   it('Cancel hides the confirmation and sends nothing', async () => {
@@ -364,6 +548,46 @@ describe('remote page: a draft belongs to the session it was typed in', () => {
     p.go(SID);
     await p.settle();
     expect(p.$('replyText').value).toBe('');
+  });
+
+  it('a refusal that comes after leaving its session is said, there and when it is opened again', async () => {
+    let done: () => void;
+    const p = loadPage(() => BUSY, {}, { post: new Promise((r) => (done = r)) });
+    await p.settle();
+    p.type('answer for the first');
+    await p.submit();
+    p.go(SID2);
+    await p.settle();
+    p.type('for the second');
+    done!();
+    await p.settle();
+    await p.settle();
+    // Not in the box of the session on screen, nor as its confirmation.
+    expect(p.$('missed').hidden).toBe(false);
+    expect(p.$('missed').all).toMatch(/“t” — Not sent: The session is working/);
+    expect([p.$('replyNote').textContent, p.$('replyConfirm').hidden, p.$('replyText').value]).toEqual(['', true, 'for the second']);
+    p.go(SID);
+    await p.settle();
+    expect(p.$('missed').hidden).toBe(true);
+    expect(p.$('replyNote').textContent).toMatch(/^Not sent: The session is working/);
+    expect(p.$('replyText').value).toBe('answer for the first');
+  });
+
+  it('one that breaks after leaving its session is not said to be another’s', async () => {
+    let fail: (e: Error) => void;
+    const p = loadPage(() => SENT, {}, { post: new Promise((_, no) => (fail = no)) });
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    p.go();
+    await p.settle();
+    fail!(new TypeError('Load failed'));
+    await p.settle();
+    await p.settle();
+    expect(p.$('missed').all).toMatch(/Not certain: the connection broke/);
+    p.go(SID2);
+    await p.settle();
+    expect([p.$('replyNote').textContent, p.$('missed').hidden]).toEqual(['', false]);
   });
 
   it('nothing can be sent before the opened session has loaded', async () => {

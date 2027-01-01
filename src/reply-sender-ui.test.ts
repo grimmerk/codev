@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { replyDrafts, sendsInFlight } from './reply-drafts';
 import { isOtherField, refusedAwayNote } from './reply-sender';
-import { QuickReply, useReplySender } from './reply-sender-ui';
+import { QuickReply, ReplyOutcomeLine, useReplySender } from './reply-sender-ui';
 import { fakeEvent, theElement } from './switcher/test-elements';
 import { renderHook } from './test-utils/render-hook';
 import { writtenText } from './written-text';
@@ -114,50 +114,45 @@ describe('text that came into the box at once', () => {
 
 describe('a forgotten draft that went along', () => {
   const setup = async (onNoteAway = vi.fn()) => {
-    const seen: ((extra: string | null) => void)[] = [];
-    const replyWentAlong = vi.fn(() => new Promise((r) => seen.push(r)));
-    vi.stubGlobal('window', { electronAPI: { deliverReply, replyWentAlong } });
     const h = await renderHook((t: ReturnType<typeof target>) => useReplySender(t, vi.fn(), onNoteAway), target());
-    const send = async (text: string, result: object = { ok: true, typed: true, via: 'ghostty', message: 'Sent' }) => {
+    const send = async (text: string, wentAlong?: string) => {
       await h.run(() => void h.current.send(text));
-      await h.run(() => answer(result));
+      await h.run(() => answer({ ok: true, typed: true, via: 'ghostty', message: 'Sent', ...(wentAlong ? { wentAlong } : {}) }));
     };
-    return { h, seen, send, replyWentAlong, onNoteAway };
+    return { h, send, onNoteAway };
   };
 
   it('is said under the answer, until the next reply', async () => {
-    const { h, seen, send } = await setup();
-    await send('yes');
-    expect(h.current.note).toBeNull();
-    await h.run(() => seen[0]('wait, first'));
+    const { h, send, onNoteAway } = await setup();
+    await send('yes', 'wait, first');
     expect(h.current.note).toMatch(/went along.*“wait, first”/);
     await send('and no');
     expect(h.current.note).toBeNull();
-    await h.run(() => seen[1](''));
-    expect(h.current.note).toBeNull();
+    expect(onNoteAway).not.toHaveBeenCalled();
   });
 
-  it('is asked for only when the reply was typed into a terminal', async () => {
-    const { send, replyWentAlong } = await setup();
-    await send('yes', { ok: true, via: 'background-resume', message: 'Sent' });
-    await send('yes', { ok: false, via: 'pasted-not-sent', message: 'No' });
-    expect(replyWentAlong).not.toHaveBeenCalled();
-  });
-
-  it('goes to the host when the box is gone, or speaks of a later reply', async () => {
-    // Both within one millisecond, as a fast machine sends them here.
-    vi.spyOn(Date, 'now').mockReturnValue(1000);
-    const { h, seen, send, onNoteAway } = await setup();
-    await send('yes');
-    await send('and no');
-    await h.run(() => seen[0]('the first draft'));
-    expect(h.current.note).toBeNull();
-    expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the first draft'));
+  it('goes to the host when the box is gone', async () => {
+    const { h, onNoteAway } = await setup();
+    await h.run(() => void h.current.send('yes'));
     await h.unmount();
-    seen[1]('the second draft');
-    await Promise.resolve();
-    expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the second draft'));
-    vi.restoreAllMocks();
+    answer({ ok: true, typed: true, via: 'ghostty', message: 'Sent', wentAlong: 'the first draft' });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the first draft'));
+  });
+});
+
+describe('a reply that the session has not shown', () => {
+  const lost = { ok: false, via: 'not-seen', maybeDelivered: true as const, message: 'Typed into Ghostty, but the session has not shown it.' };
+
+  it('stays in its draft, and is neither ✓ nor "not sent"', async () => {
+    replyDrafts.set('s', 'go on');
+    const h = await box();
+    await h.run(() => void h.current.send('go on'));
+    await h.run(() => answer(lost));
+    expect(h.current.outcome).toMatchObject(lost);
+    expect(replyDrafts.get('s')).toBe('go on');
+    expect(JSON.stringify(ReplyOutcomeLine({ outcome: lost }))).toContain('⚠ ');
+    expect(refusedAwayNote('checkout', lost)).toMatch(/^Your reply to “checkout”: Typed into.*still in its reply box/);
   });
 });
 
@@ -206,7 +201,7 @@ describe('a refusal whose reply box is closed', () => {
   });
 
   it('one that may have arrived is not called "not sent"', () => {
-    expect(refusedAwayNote('checkout', { ok: false, via: 'background-unconfirmed', message: 'Not confirmed — look before you send it again' })).toBe('Your reply to “checkout”: Not confirmed — look before you send it again. Your text is still in its reply box.');
+    expect(refusedAwayNote('checkout', { ok: false, via: 'background-unconfirmed', maybeDelivered: true, message: 'Not confirmed — look before you send it again' })).toBe('Your reply to “checkout”: Not confirmed — look before you send it again. Your text is still in its reply box.');
     expect(refusedAwayNote('checkout', { ok: false, via: 'error', message: 'No answer after 30 s. The text may have arrived all the same.' })).toMatch(/^Your reply to “checkout”: No answer/);
     expect(refusedAwayNote(undefined, null)).toBe('Your reply to “the session”: The request failed. Your text is still in its reply box.');
     expect(refusedAwayNote('checkout', { ok: true, via: 'x', message: 'Sent' })).toBeNull();

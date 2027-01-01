@@ -54,7 +54,7 @@ export type ForegroundVerdict =
 const isStopped = (stat: string): boolean => /[TZ]/.test(stat);
 
 /** What holds the foreground, for a message: `zsh`, `vim`. */
-const foregroundName = (procs: TtyProc[]): string => {
+export const foregroundName = (procs: TtyProc[]): string => {
   const fg = procs.find((p) => p.pgid === p.tpgid && p.tpgid > 0);
   if (!fg) return '';
   const base = fg.comm.split('/').pop() || fg.comm;

@@ -116,7 +116,7 @@ export const SessionPanel: FC<{
       { sessionId: to.sessionId, title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8), message, unsure, ...(note ? { note } : {}) },
     ]);
   const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
-    if (!result?.ok) keep(to, result?.message ?? 'the request failed', result?.via === 'background-unconfirmed');
+    if (!result?.ok) keep(to, result?.message ?? 'the request failed', !result || !!result.maybeDelivered);
   };
   const dismiss = (sessionId: string) =>
     setUndelivered((list) => (list.some((u) => u.sessionId === sessionId) ? list.filter((u) => u.sessionId !== sessionId) : list));

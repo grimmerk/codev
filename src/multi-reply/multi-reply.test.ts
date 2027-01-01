@@ -34,6 +34,9 @@ describe('the review', () => {
       expect(planLine(rec(1), no('confirm-busy', { confirmKey }))).toMatchObject({ kind: 'no', ticked: false });
     }
     expect(planLine(rec(1), no('confirm-resume'))).toMatchObject({ kind: 'ask', ticked: false, extra: { resumeIfNotRunning: true } });
+    // An uncertain reply that did arrive: not again, or only when it is ticked.
+    expect(planLine(rec(1), no('arrived-before'))).toMatchObject({ kind: 'no', ticked: false });
+    expect(planLine(rec(1), { ...no('confirm-busy'), confirmKey: 'again' })).toMatchObject({ kind: 'ask', ticked: false, extra: { confirmBusy: 'again' } });
     for (const via of ['expired', 'unsupported', 'background-waiting', 'not-foreground', 'error', 'something-new']) {
       expect(planLine(rec(1), no(via))).toMatchObject({ kind: 'no', ticked: false });
     }
@@ -129,13 +132,13 @@ describe('sending', () => {
       resultLine(rec(2), no('pasted-not-sent', { maybeDelivered: true })),
       resultLine(rec(3), no('confirm-busy')),
       resultLine(rec(4), null),
-      resultLine(rec(5), { ok: true, via: 'resume:ghostty', message: 'Resuming' }),
+      resultLine(rec(5), { ok: true, via: 'resume:ghostty', message: 'Resumed' }),
       resultLine(rec(7), no('resume:codev')),
     ];
-    expect(results.map((r) => r.kind)).toEqual(['sent', 'unsure', 'not-sent', 'unsure', 'resuming', 'not-sent']);
+    expect(results.map((r) => r.kind)).toEqual(['sent', 'unsure', 'not-sent', 'unsure', 'sent', 'not-sent']);
     // s6 was in the review, not ticked.
     expect(leftAfter([1, 2, 3, 4, 5, 6].map(rec), results).map((r) => r.sessionId)).toEqual(['s3', 's6']);
-    expect(resultSummary(results, 6)).toBe('Sent to 1 of 6 · 1 resuming in a new tab · 2 to check yourself · 2 not sent');
+    expect(resultSummary(results, 6)).toBe('Sent to 2 of 6 · 2 to check yourself · 2 not sent');
   });
 });
 

@@ -159,13 +159,18 @@ decided in the main process by `deliverReply(target, text)` in
 
 Replies to one session run one at a time, whoever sends them (the Sessions tab, paired
 devices): the next one starts at ① after the one before it has finished, so the second
-sees the state the first left. When a paste was not followed by its Enter (the state or
-the keyboard changed in between, or the Enter failed), its text may still be in the input
-box, and the next reply to that session asks for confirmation (`leftover`) before adding to
-it. This is CodeV's own record of its pastes, not a look at the input box. It is kept in memory
-only, so it is gone after CodeV restarts, and it clears when a later reply from CodeV gets its Enter
-in, or when the Term tab that held the text was closed or restarted. Text sent or deleted by hand in
-the terminal does not clear it: the next reply then asks once without need.
+sees the state the first left. A text that was typed and not seen to arrive (⑤b) may still
+be in the input box, so the next reply to that session first looks in the transcript once
+more. When the text has not arrived, the reply asks for confirmation (`leftover`) before
+adding to it. When it has, late or by an Enter pressed by hand, other words go out as ever.
+**The same words** are the draft that stayed in its box, or a new "ok" to a new question. They
+are taken for that draft, and not sent again, only within five minutes and when nothing has
+happened since: Claude wrote nothing, and the person neither said something else nor
+interrupted. In every other case CodeV asks (`again`, with the time of the arrival) and keeps
+the text: a wrong guess would lose a reply without a word, or send it twice. A look ahead (the
+review of **Reply to several**) says the same and forgets nothing. This record is kept in memory
+only, so it is gone after CodeV restarts. Text deleted by hand in the terminal does not
+clear it: the next reply then asks once without need.
 
 Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
 
@@ -242,6 +247,14 @@ that could be read a moment ago and cannot now counts as an unknown state. Measu
 2.1.358: `/config` and `/model` say `waiting` while they are open, with a new
 `statusUpdatedAt` each, and `idle` when they are closed; `/clear` changes the id.
 
+**After `←`.** One `←` at an empty prompt moves the session to the background, and its tab
+shows the list of agents, with a field that starts a **new** session. The file still names
+the old id and says `idle`; only `parkedJobId` is new. It stays there after `Esc` or `↩` in
+the list too, and rightly: the tab shows the talk again, but as the background session,
+which has another id (measured with 2.1.358). So with that field nothing is typed for the
+old id, whatever the tab shows, and the message names the job. The field is not documented;
+without it (another version), only the look after the Enter would notice.
+
 **One yes, one prompt.** The `confirmKey` of `needs-attention` holds the time since when
 the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
 A yes given for the prompt on screen does not answer the one that took its place.
@@ -260,7 +273,7 @@ write. A prompt that opens in the last moment, after the check, is still not cau
 
 **No answer is not a no.** An AppleScript or `cmux` that takes too long is stopped, and it
 may have typed the text all the same. So the text counts as unsent in the box from just
-before the write until its Enter (or until the script says that it found no tab): the
+before the write until the transcript shows it (or until the script says that it found no tab): the
 message says that the text may have arrived, and the next reply asks first.
 
 **The Term tab can be respawned.** A reply to CodeV's own Term tab is bound to the pty that
@@ -311,6 +324,36 @@ Per terminal:
 | Ghostty | `input text … to term` (a paste; Ghostty brackets it itself) | `send key "enter"` → `\r` | yes |
 | Terminal.app | `do script` of the bracketed paste | `do script` always appends `\r` in the same write | yes |
 | cmux | `cmux send -- <text>` | `cmux send-key enter` | no: `send` turns `\n`, `\r`, `\t` into keys, so text with a newline or a backslash is refused |
+
+⑤b **Sent is what the transcript shows** (`src/reply-arrival.ts`). An Enter that was pressed
+proves nothing. In the transcript view (`⌃O`) the text and the Enter are thrown away, in a
+search or a menu the text stays in the input box, and behind a lone `!` it runs as a shell
+command; neither the registration nor the hooks know any of these. A message that did arrive
+is in the transcript 0.1 to 0.5 s after the Enter, in a running turn as a queued one
+(measured with 2.1.358). So every reply waits for it, 15 s at most, longer on a busy Mac and
+never over a minute, and only then the answer is `ok`:
+
+| The transcript | The answer | The draft |
+|---|---|---|
+| shows the message | sent; with what stood in the input box and went out in front of it (`wentAlong`) | goes |
+| shows it as a shell command | `ran-in-shell` | stays |
+| was read to its end, and has it not | `not-seen`: look at the tab | stays |
+| cannot be read, is nowhere, or has another message since | `cannot-tell`, and why | stays |
+
+None of the last three is called "not sent", and none invites a second sending: the next
+`↩` looks first (above). A slash command often leaves no trace. For one, four seconds are
+enough, and what it did counts as well: another session in the tab (`/clear`) or a dialog
+(`/config`). A reply that ends with a backslash gets a space behind it, since Claude Code
+takes `\` and Enter for a line break.
+
+The same rule holds for a resume (⑥; 45 s, since Claude Code starts first), for a background
+session (`src/background-reply.ts`, which always worked this way, and also makes sure that a
+background process still holds the session: one that ended meanwhile has the message in its
+transcript too, and nobody to answer it, `background-ended`) and for messages that the
+app sends at a set time ([session-send-design.md](session-send-design.md) § 11). All reply
+boxes, **Reply to several**, the cards of decide mode and the phone page get it from the one
+`deliverReply`. `codev session send` in a terminal still says only that the message was
+written to the session's inbox.
 
 ⑥ **Resume with this message.** A session that is not running is resumed in the
 terminal set in Settings → Sessions, with the reply as its first prompt:

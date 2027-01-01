@@ -121,7 +121,7 @@ import {
 } from './foreground-session';
 import { appAncestorPid, parseProcessTable } from './process-tree';
 import { sharedProcessListing } from './cli/session-self';
-import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
+import { createPendingNotice, noteSwitchNotice, setSwitchKilledListener } from './switch-notice';
 import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import { startSwitchTiming } from './switch-timing-log';
 import { onSecondLaunch } from './cli-launch';
@@ -151,14 +151,14 @@ import { scheduleDir } from './cli/scheduled-send';
 import { pausedFile } from './cli/session-pause-run';
 import { watchStoreFile } from './atomic-json-store';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
-import { foregroundVerdict, readTtyProcs } from './tty-foreground';
-import { createReplyDeps } from './session-reply-deps';
+import { createReplyDeps, messageArrived } from './session-reply-deps';
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   startTranscriptIndexer,
   stopTranscriptIndexer,
 } from './transcript-index-service';
+import { termBusyMessage, typeAtPrompt } from './term-prompt';
 import { planTermRun, shellSettled, TermRunResult } from './term-run';
 import { SURFACE } from './ui-tokens';
 import {
@@ -1197,7 +1197,8 @@ ipcMain.on('open-folder-selector', async (event) => {
     // POSIX-safe: single-quote the path, escape embedded single quotes
     const escaped = (rest !== null ? rest : folderPath).replace(/'/g, "'\\''");
     const cdPath = rest !== null ? `~'${escaped}'` : `'${escaped}'`;
-    ptyProcess.write(`cd ${cdPath} && clear\n`);
+    const typed = await typeAtPrompt(() => ptyProcess, `cd ${cdPath} && clear`);
+    if (typed.ok === false) noteSwitchNotice(termBusyMessage(typed.by, 'it stays in its folder.'));
   }
 });
 
@@ -1613,6 +1614,7 @@ const trayToggleEvtHandler = async () => {
         return deliverScheduledWith(e, {
           ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account, codexReply),
           ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
+          arrived: messageArrived,
         });
       },
     });
@@ -1726,28 +1728,16 @@ const trayToggleEvtHandler = async () => {
     setTimeout(() => {
       switcherWindow?.webContents.send('switch-to-terminal');
       setTimeout(async () => {
-        const cmd = `cd '${projectPath.replace(/'/g, "'\\''")}' && clear && claude\n`;
+        const cmd = `cd '${projectPath.replace(/'/g, "'\\''")}' && clear && claude`;
         if (!ptyProcess) {
           // PTY not spawned yet — spawn it first, then send command after ready
           await spawnTerminal();
-          setTimeout(() => ptyProcess?.write(cmd), 300);
+          setTimeout(() => ptyProcess?.write(`${cmd}\n`), 300);
           return;
         }
-        // Check if claude is running as child of PTY shell — Ctrl+C to exit first
-        const { execFileSync } = require('child_process');
-        try {
-          // Status 1, which throws, when there is none.
-          const childPid = execFileSync('pgrep', ['-P', String(ptyProcess.pid), '-x', 'claude'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-          if (childPid) {
-            ptyProcess.write('\x03'); // Ctrl+C once
-            setTimeout(() => {
-              ptyProcess?.write('\x03'); // Ctrl+C again to ensure exit
-              setTimeout(() => ptyProcess?.write(cmd), 800);
-            }, 300);
-            return;
-          }
-        } catch {}
-        ptyProcess.write(cmd);
+        // Whatever runs there stays: a session can be in the middle of its work.
+        const typed = await typeAtPrompt(() => ptyProcess, cmd);
+        if (typed.ok === false) noteSwitchNotice(termBusyMessage(typed.by, 'no new session was started there. End it first, or choose another terminal (Settings → Sessions).'));
       }, 100);
     }, 50);
   });
@@ -3789,10 +3779,8 @@ setReplyDeps(
   createReplyDeps({
     ...codevPtyAccess(() => ptyProcess),
     runInCodevPty: async (command: string) => {
-      // Never interrupt a claude already running in the Term tab (the
-      // new-session launcher Ctrl-C's it; a reply must not).
-      const looked = ptyProcess;
-      const name = looked?.ptsName;
+      // A claude that was suspended there (Ctrl-Z) would get in the way as well.
+      const name = ptyProcess?.ptsName;
       if (typeof name === 'string' && name) {
         try {
           const { execFileSync } = require('child_process');
@@ -3803,17 +3791,10 @@ setReplyDeps(
         } catch {
           // pgrep exits 1 when nothing matches
         }
-        // And type only at the shell's own prompt: the command line goes to
-        // the tab's foreground process, which may be an editor, a REPL, ssh
-        // or a claude pgrep does not know by name (tty-foreground.ts).
-        try {
-          const shellPid = looked.pid;
-          if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
-        } catch {
-          return false;
-        }
-        // Respawned during the check: what was checked is not what is there.
-        if (ptyProcess && ptyProcess !== looked) return false;
+        if (!(await typeAtPrompt(() => ptyProcess, command)).ok) return false;
+        showSwitcherWindow('run-in-terminal-tab');
+        switcherWindow?.webContents.send('switch-to-terminal');
+        return true;
       }
       showSwitcherWindow('run-in-terminal-tab');
       switcherWindow?.webContents.send('switch-to-terminal');

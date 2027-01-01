@@ -43,6 +43,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
     cmux: async () => '',
     drivenInput: async () => ({ message: 'no such terminal' }),
     hasTranscript: async () => true,
+    arrival: async () => ({ kind: 'arrived', before: '' }),
     resume: async (req) => {
       calls.push(`resume:${JSON.stringify(req)}`);
       return { ok: true, via: 'resume:iterm2', message: 'Resumed.' };

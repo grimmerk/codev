@@ -35,6 +35,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
   </div>
   <span id="conn" title="Last refresh"></span>
 </header>
+<div id="missed" class="note" role="alert" hidden></div>
 <main id="listView">
   <div id="searchWrap"><input id="q" type="search" placeholder="Search title, prompt, project" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
   <section id="attention" hidden>
@@ -125,6 +126,7 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .chip { border:1px solid var(--border); border-radius:6px; padding:0 5px; }
 .st-working { color:var(--working); } .st-idle { color:var(--idle); } .st-needs-attention { color:var(--attn); font-weight:600; }
 .note { color:var(--dim); font-size:13px; padding:8px 12px; margin:0; }
+.missed { display:block; color:var(--danger); text-decoration:none; overflow-wrap:anywhere; }
 .older { display:block; margin:10px auto; }
 #msgs { padding:8px 10px 16px; display:flex; flex-direction:column; gap:8px; }
 .msg { max-width:92%; padding:8px 11px; border-radius:12px; white-space:pre-wrap; word-break:break-word; font-size:14px; }
@@ -173,7 +175,7 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, lost: {}, missed: [], drawn: {}, open: {}, visit: 0 };
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -181,11 +183,13 @@ export const PAGE_JS = `
   // every session, so leaving a session takes its text out of the box.
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
+  // missed: replies whose bad answer came after the person had left: { id, title, said }. They stay until their session is opened.
+  // lost: by session id, the last reply whose answer has not come, or that had arrived and is asked about: { text, attempt: its name }.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
-  var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume' };
-  var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message' };
+  var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume', 'confirm-again': 'again' };
+  var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message', again: 'Send it once more' };
 
   function api(path, opts) {
     opts = opts || {};
@@ -453,6 +457,9 @@ export const PAGE_JS = `
     $('replyNote').textContent = ''; delete $('replyNote').dataset.kind;
     clearPending();
     setReplyState();
+    var was = state.missed.filter(function (m) { return m.id === id; })[0];
+    if (was) { $('replyNote').dataset.kind = 'result'; $('replyNote').textContent = was.said; }
+    state.missed = state.missed.filter(function (m) { return m !== was; }); drawMissed();
     if (id) {
       autoGrow();
       state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
@@ -476,22 +483,37 @@ export const PAGE_JS = `
   }
 
   // One POST. confirm is undefined on the first tap, 'busy' (with the state it
-  // confirms) or 'resume' on the second.
+  // confirms) or 'resume' on the second; 'again' is a first tap, of words that had arrived before.
   function sendReply(text, confirm, confirmState) {
     var id = state.id;
     if (!text.trim() || !id || state.busy || state.expired || !state.loaded) return Promise.resolve();
     state.busy = true; setReplyState();
+    // The same words after a request that failed: the same reply, or a second "ok"? Only the person knows. So the tap
+    // brings the name of the first try, and CodeV sends the words if it never got that one, and asks if it did (once.ts).
+    // Nothing confirmed goes with it. Each session has its own, a reply elsewhere does not end it. Once CodeV has asked,
+    // only 'again' makes a new reply of the words: Cancel, or another tap on Send, does not.
+    var tried = state.lost[id], again = confirm !== 'again' && !!tried && tried.text === text;
+    if (!again) tried = state.lost[id] = { text: text, attempt: newAttempt() };
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
+    var title = $('title').textContent;
     var body = { id: id, text: text };
     // Typed throughout: Claude gets it as the person's own words.
     if (!state.pasted[id]) body.typed = true;
-    if (confirm) body.confirm = confirm;
+    if (confirm && confirm !== 'again') body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
+    body.attempt = tried.attempt;
+    if (again) body.retry = true;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
+      // Without 'ok' it is not what became of the reply. CodeV's own refusal (4xx) is certain, but 'wait a minute' says
+      // nothing about an earlier try; words it cannot take at all (400, 413) never arrived. Anything else is an error on the way.
+      var refused = r.status === 400 || r.status === 413 || (!again && r.status > 400 && r.status < 500);
+      if (typeof d.ok !== 'boolean' && !refused) throw { answered: d.error || 'HTTP ' + r.status };
+      if (d.via !== 'confirm-again') delete state.lost[id];
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }
+        if (!d.ok) missed(id, title, (d.maybeDelivered ? 'Not certain: ' : 'Not sent: ') + (d.message || d.error || ''));
         return;
       }
       var ask = !d.ok && CONFIRM_OF[d.via];
@@ -502,10 +524,37 @@ export const PAGE_JS = `
         return;
       }
       clearPending();
-      note.textContent = (d.ok ? 'Sent' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
-      if (d.ok) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
-    }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
+      note.textContent = (d.ok ? 'Sent' : d.maybeDelivered ? 'Not certain' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
+      if (d.ok) {
+        // Only the text that was sent: what was typed since then is the next reply.
+        if ($('replyText').value === text) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; }
+        autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500);
+      }
+    }).catch(function (err) {
+      var said = 'Not certain: ' + (err && err.answered || 'the connection broke (' + (err && err.message || err) + ')') + '. It may have arrived. Send asks CodeV again, and does not send it twice without asking you.';
+      if (id !== state.id) return missed(id, title, said);
+      clearPending(); note.textContent = said;
+    })
       .then(function () { state.busy = false; setReplyState(); });
+  }
+
+  // The words are still in that session's box; the reason is said here, and there when it is opened.
+  function missed(id, title, said) {
+    state.missed = state.missed.filter(function (m) { return m.id !== id; }).concat({ id: id, title: title, said: said });
+    drawMissed();
+  }
+  function drawMissed() {
+    var box = $('missed'); box.textContent = ''; box.hidden = !state.missed.length;
+    state.missed.forEach(function (m) {
+      var line = el('a', 'missed', 'Your reply to \\u201c' + m.title + '\\u201d \\u2014 ' + m.said); line.href = '#s=' + m.id;
+      box.appendChild(line);
+    });
+  }
+
+  function newAttempt() {
+    var bytes = crypto.getRandomValues(new Uint8Array(16)), name = '';
+    for (var i = 0; i < bytes.length; i++) name += (bytes[i] + 256).toString(16).slice(1);
+    return name;
   }
 
   // What the box held at the last edit. Something long that came in with one
@@ -566,7 +615,8 @@ export const PAGE_JS = `
       sendReply(p.text, p.confirm, p.state);
     });
     $('replyCancel').addEventListener('click', function () {
-      clearPending(); $('replyNote').textContent = 'Not sent.';
+      var again = state.pending && state.pending.confirm === 'again';
+      clearPending(); $('replyNote').textContent = again ? 'Not sent a second time.' : 'Not sent.';
     });
     window.addEventListener('hashchange', route);
     document.addEventListener('visibilitychange', function () {

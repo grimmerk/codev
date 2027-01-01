@@ -5,7 +5,7 @@
  *
  * ```
  *  write ─► Review ─► one line per session ─► Send to N ─► one result per session
- *           (preview)  will send · asks · cannot            sent · resuming · check it · not sent
+ *           (preview)  will send · asks · cannot            sent · check it · not sent
  * ```
  *
  * There is no second way to send: every text goes through `deliverReply`
@@ -135,20 +135,18 @@ const lineOf = (receiver: Receiver, answer: ReplyResult): PlanLine => {
 /**
  * What happened to one session's text:
  * - `sent`;
- * - `resuming`: a tab that resumes it with the text was opened; whether
- *   Claude Code took it shows there;
  * - `unsure`: it may be there already (pasted but not submitted, or handed
  *   over and not seen). Offering it again could deliver it twice;
  * - `not-sent`: nothing reached the session.
  */
 export interface ResultLine {
   receiver: Receiver;
-  kind: 'sent' | 'resuming' | 'unsure' | 'not-sent';
+  kind: 'sent' | 'unsure' | 'not-sent';
   message: string;
 }
 
 export const resultLine = (receiver: Receiver, r: ReplyResult | null): ResultLine => {
-  if (r?.ok) return { receiver, kind: r.via.startsWith('resume:') ? 'resuming' : 'sent', message: r.message };
+  if (r?.ok) return { receiver, kind: 'sent', message: r.message };
   // The request itself failed: the text may have gone in before that.
   if (!r) return { receiver, kind: 'unsure', message: 'No answer from CodeV; check the session before sending again.' };
   return { receiver, kind: r.maybeDelivered ? 'unsure' : 'not-sent', message: r.message };
@@ -200,7 +198,6 @@ export const resultSummary = (results: readonly ResultLine[], total: number): st
   const n = (k: ResultLine['kind']) => results.filter((r) => r.kind === k).length;
   return [
     `Sent to ${n('sent')} of ${total}`,
-    n('resuming') ? `${n('resuming')} resuming in a new tab` : '',
     n('unsure') ? `${n('unsure')} to check yourself` : '',
     n('not-sent') ? `${n('not-sent')} not sent` : '',
     results.length < total ? 'sending…' : '',
