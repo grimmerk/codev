@@ -487,6 +487,8 @@ export const PAGE_JS = `
     var timer = setTimeout(function () { if (waits) lost(''); }, ANSWER_MS);
     return api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {}, late = !waits;
+      // An error on the way, or half an answer: nobody here knows what the Mac did. Its own refusal (4xx) says it.
+      if (!late && typeof d.ok !== 'boolean' && !(r.status >= 400 && r.status < 500)) return lost('HTTP ' + r.status);
       if (!late) { free(); a.card.note.textContent = ''; }
       // Late, but it says what is true: an uncertain word is taken back. A later tap may have settled it already.
       if (a.done) return;

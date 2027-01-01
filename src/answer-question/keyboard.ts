@@ -56,7 +56,7 @@ export type Happened =
   | { what: 'panel clicked' }
   /** ↑ or ↓ in the side panel. */
   | { what: 'arrow in the panel' }
-  /** A letter in the side panel, the first key after another app was in front. Not when the person had left an own text. */
+  /** A letter in the side panel, as the first key after another app was in front. Not when the person had left an own text. */
   | { what: 'letter after another app' };
 
 const isOf = (holder: Holder, ...some: Holder[]): boolean => some.includes(holder);
@@ -104,9 +104,9 @@ export const keyboardGoal = (view: View, holder: Holder, event: Happened): Goal 
     case 'arrow in the panel':
       return isOf(holder, 'nowhere', 'messages', 'empty reply') ? 'sessions' : 'stay';
     case 'letter after another app':
-      // It does nothing on an option or on the messages, so it was not meant for the question: it begins a search, as
-      // everywhere in the window. ↩, ⌘↩ and the numbers still do not get there.
-      return view === 'panel' && isOf(holder, 'card', 'messages') ? 'sessions' : 'stay';
+      // The question went while the person was away, and a letter was never for it: it begins a search, as everywhere in
+      // the window. Not from an open question: an own answer may be meant, and its ⌘↩ would open a session from there.
+      return view === 'panel' && holder === 'messages' ? 'sessions' : 'stay';
   }
 };
 

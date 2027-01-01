@@ -45,8 +45,8 @@ const TABLE: [Happened, Holder[], Goal, Goal, Goal][] = [
   [{ what: 'panel clicked' }, ['card', 'own text', 'reply', 'empty reply', 'elsewhere'], 'stay', 'stay', 'stay'],
   [{ what: 'arrow in the panel' }, ['nowhere', 'messages', 'empty reply'], 'sessions', 'sessions', 'sessions'],
   [{ what: 'arrow in the panel' }, ['card', 'own text', 'reply', 'elsewhere'], 'stay', 'stay', 'stay'],
-  [{ what: 'letter after another app' }, ['card', 'messages'], 'stay', 'sessions', 'stay'],
-  [{ what: 'letter after another app' }, ['own text', 'reply', 'empty reply', 'nowhere', 'decide button', 'elsewhere'], 'stay', 'stay', 'stay'],
+  [{ what: 'letter after another app' }, ['messages'], 'stay', 'sessions', 'stay'],
+  [{ what: 'letter after another app' }, ['card', 'own text', 'reply', 'empty reply', 'nowhere', 'decide button', 'elsewhere'], 'stay', 'stay', 'stay'],
 ];
 
 describe('who gets the keyboard', () => {

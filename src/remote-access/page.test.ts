@@ -672,6 +672,18 @@ describe('remote page: an open question is answered there, with a second tap', (
     expect(p.$('askSaid').all).not.toContain('was not sent');
   });
 
+  it.each([['an error of the proxy', 502], ['half an answer', 200]])('%s instead of the answer of the Mac: it may have arrived', async (_what, status) => {
+    const p = await open((body) => (body.confirm ? { status, data: {} } : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    expect(p.find('askNote')[0].textContent).toMatch(/No answer from the Mac: HTTP \d+\. Your answer may have arrived/);
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').all).toContain('Your answer may have arrived');
+    expect(p.$('askSaid').all).not.toContain('Nothing was sent');
+  });
+
   it('the answer of the Mac was lost, and Send is tapped again: it still does not claim that nothing was sent', async () => {
     let lost = true;
     const p = await open((body) => {

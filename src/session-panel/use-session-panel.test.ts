@@ -275,7 +275,7 @@ describe('useSessionPanel', () => {
     for (const e of [draft, ownText, option]) expect(e.preventDefault).not.toHaveBeenCalled();
   });
 
-  it('after another app, a letter on a question or where one left the keys begins a search; a number, ⌘ and an own answer do not', async () => {
+  it('after another app, a letter begins a search where a question left the keys; not on an open one, after another key, or with an own answer begun', async () => {
     const m = await mount({ rows: rows('a'), index: 0 });
     const at = (...marks: string[]) => ({ matches: (s: string) => marks.includes(s), closest: (s: string) => (['[data-session-panel]', ...marks].includes(s) ? {} : null) });
     m.searchBox.current = { focus: vi.fn() };
@@ -296,17 +296,24 @@ describe('useSessionPanel', () => {
     };
     // The window was never left: the key after a question was meant for it.
     expect(await press(messages, 'q')).toBe(0);
-    away(option);
-    for (const from of [option, messages]) {
-      expect(await press(from, 'q')).toBe(1);
-      expect(await press(from, '\u5bb6')).toBe(1);
-      for (const key of ['1', 'Enter', ' ', 'Tab']) expect(await press(from, key)).toBe(0);
-      expect(await press(from, 'c', { metaKey: true })).toBe(0);
+    for (const letter of ['q', 'Q', '\u5bb6']) {
+      away(option);
+      await press(messages, 'Shift', { shiftKey: true });
+      expect(await press(messages, letter)).toBe(1);
     }
-    expect(await press(ownText, 'q')).toBe(0);
+    // Meant for the question: the letters after it are, too.
+    for (const key of ['1', 'Enter', ' ', 'Tab']) {
+      away(option);
+      expect([await press(messages, key), await press(messages, 'q')]).toEqual([0, 0]);
+    }
+    for (const [from, held] of [[option, {}], [ownText, {}], [messages, { metaKey: true }]] as const) {
+      away(option);
+      expect(await press(from, 'q', held)).toBe(0);
+    }
+    away(option);
     // A press in the window: from here on the keys are where the person put them.
     fire('pointerdown');
-    expect(await press(option, 'q')).toBe(0);
+    expect(await press(messages, 'q')).toBe(0);
     // Left in the middle of an own answer, and the question ended meanwhile: the rest of the sentence is no search.
     away(ownText);
     expect(await press(messages, 'q')).toBe(0);

@@ -230,7 +230,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   // One listener, ahead of React's: the keys work from the search box and
   // from the panel, without a branch in the search box's own handler.
   const keysRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
-  /** Another app was in front since the last press of the mouse, and the person had not been writing an own answer. */
+  /** Another app was in front, no key and no press of the mouse came since, and the person had not been writing an own answer. */
   const wasAway = useRef(false);
   keysRef.current = (e) => {
     if (!opts.onSessionsTab) return;
@@ -281,7 +281,11 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   };
   useEffect(() => {
     if (!enabled) return;
-    const onKey = (e: KeyboardEvent) => keysRef.current(e);
+    const onKey = (e: KeyboardEvent) => {
+      keysRef.current(e);
+      // The first key tells what the person is at: after a number or ↩, meant for a question, letters are no search.
+      if (!['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) wasAway.current = false;
+    };
     const onBlur = () => {
       wasAway.current = holderOf(document.activeElement) !== 'own text';
     };
