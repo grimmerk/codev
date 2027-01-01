@@ -319,6 +319,40 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     expect(new Set([a, c, e]).size).toBe(3);
   });
 
+  it.each([
+    ['too many replies', { status: 429, data: { error: 'too many replies; wait a minute' } }, 'too many replies'],
+    ['an error of the proxy', { status: 502, data: {} }, 'HTTP 502'],
+  ])('a try that broke, and then %s: still the same try, and not called "not sent"', async (_what, refusal, word) => {
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => refusal,
+      () => SENT,
+      () => refusal,
+      () => SENT,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('do it');
+    for (let i = 0; i < 2; i++) {
+      await p.submit();
+      await p.settle();
+      expect(p.$('replyNote').textContent).toMatch(/^Not certain.*may have arrived/);
+    }
+    expect(p.$('replyNote').textContent).toContain(word);
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
+    const [a, b, c] = p.attempts;
+    expect([b, c]).toEqual([a, a]);
+    // Nothing was lost before: CodeV's own refusal is certain, the proxy's is not.
+    p.type('and this');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(refusal.status === 429 ? /^Not sent/ : /^Not certain/);
+  });
+
   it('Cancel hides the confirmation and sends nothing', async () => {
     const p = loadPage(() => BUSY);
     await p.settle();

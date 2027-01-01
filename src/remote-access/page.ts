@@ -497,10 +497,13 @@ export const PAGE_JS = `
     if (confirm === 'busy') body.state = confirmState || '';
     // The same words after a request that failed are the same try (once.ts).
     var same = [id, text, confirm || '', body.state || ''].join('\\n');
-    if (!state.lost || state.lost.same !== same) state.lost = { same: same, attempt: newAttempt() };
+    var again = !!state.lost && state.lost.same === same;
+    if (!again) state.lost = { same: same, attempt: newAttempt() };
     body.attempt = state.lost.attempt;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
+      // Not what became of the reply, but 'wait a minute', or an error on the way: it says nothing about a try that got no answer.
+      if (typeof d.ok !== 'boolean' && (again || r.status >= 500)) throw { answered: d.error || 'HTTP ' + r.status };
       state.lost = null;
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
@@ -523,7 +526,7 @@ export const PAGE_JS = `
         autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500);
       }
     }).catch(function (err) {
-      var said = 'Not certain: the connection broke (' + (err && err.message || err) + '). It may have arrived. Send asks CodeV again, and does not send it twice.';
+      var said = 'Not certain: ' + (err && err.answered || 'the connection broke (' + (err && err.message || err) + ')') + '. It may have arrived. Send asks CodeV again, and does not send it twice.';
       if (id !== state.id) return missed(id, title, said);
       clearPending(); note.textContent = said;
     })
