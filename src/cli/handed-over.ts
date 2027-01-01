@@ -24,7 +24,7 @@ const MARKDOWN_LINK = /\[([^\]\n]*)\]\(\s*<?([^)\n>]+?)>?(?:\s+"[^"\n]*")?\s*\)/
 const CODE = /`([^`\n]+)`/g;
 const QUOTED = /(["'])((?:~\/|\/)[^"'\n]+)\1/g;
 /** Up to a space, or a sign that closes a sentence or a bracket; `\ ` is a space in a command. */
-const BARE = /(?<![\w/.~:@\\-])(?:~\/|\/(?=[^\s/]))(?:\\ |[^\s`"'<>|*，。、；：（）「」『』【】《》)\]])*/g;
+const BARE = /(?<![\w/.~:@\\>…*}-])(?:~\/|\/(?=[^\s/]))(?:\\ |[^\s`"'<>|*，。、；：（）「」『』【】《》)\]])*/g;
 
 const LOCAL_PAGE = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:[/?#]|$)/;
 const MADE_PAGE = /^https:\/\/claude\.ai\/(?:code\/)?(?:public\/)?artifacts?\/[\w-]+/;
@@ -57,6 +57,7 @@ const pathOf = (text: string): string | null => {
 const MAX_ABOUT = 60;
 /** What is longer is data, not a line of a reply, and the rules here would take minutes for it. */
 const MAX_LINE = 2000;
+const MAX_IN_LINE = 40;
 
 /** Words without what they name and without Markdown. */
 const wordsOf = (line: string): string => {
@@ -153,11 +154,12 @@ export const namedIn = (text: string): Named[] => {
       const named = path(pathOf(bare.replace(/\\ /g, ' ')));
       return named && { named };
     });
-    for (const { named, label, at, length } of here.sort((a, b) => a.at - b.at)) {
+    for (const { named, label, at, length } of here.sort((a, b) => a.at - b.at).slice(0, MAX_IN_LINE)) {
       const had = found.get(named.target);
+      if (had?.about) continue;
       const about = cutWords(label || (fence ? '' : wordsAround(line, at, length)) || above);
       if (!had) found.set(named.target, { ...named, about });
-      else if (!had.about) had.about = about;
+      else had.about = about;
     }
     const words = fence ? '' : wordsOf(line);
     if (words) above = words;

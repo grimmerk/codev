@@ -75,21 +75,21 @@ describe('the work of a session', () => {
       queued(4, notice('b2', 'killed', 'Background command "Count" was stopped because the system is running low on memory')),
     );
     expect(shown(log)).toEqual([
-      ['b2', 'stopped', '', 'memory was low'],
+      ['b2', 'stopped', 'Count', 'memory was low'],
       ['a2', 'stopped', 'Sort the list', 'by Claude'],
       ['a1', 'failed', 'Draw the map', 'Out of credit'],
-      ['b1', 'failed', '', 'exit code 3'],
+      ['b1', 'failed', 'Run the "api" tests', 'exit code 3'],
     ]);
   });
 
   it('takes the words of a description for no reason', () => {
     const log = logOf(command(0, 'b1'), queued(1, notice('b1', 'completed', 'Background command "See why x" failed with exit code 1" completed (exit code 0)')));
-    expect(shown(log)).toEqual([['b1', 'finished', '', '']]);
+    expect(shown(log)).toEqual([['b1', 'finished', 'See why x" failed with exit code 1', '']]);
   });
 
   it('ends a command at the call that stopped it: no notice comes', () => {
     const stop = (min: number, error?: true) => result(min, 's', { message: 'Successfully stopped task: b1', task_id: 'b1', task_type: 'local_bash', command: 'sleep 9' }, error);
-    expect(shown(logOf(command(0, 'b1'), stop(3)))).toEqual([['b1', 'stopped', '', 'by Claude']]);
+    expect(shown(logOf(command(0, 'b1'), stop(3)))).toEqual([['b1', 'stopped', 'sleep 9', 'by Claude']]);
     expect(shown(logOf(command(0, 'b1'), stop(3, true)))).toEqual([['b1', 'running', '', '']]);
   });
 

@@ -46,7 +46,7 @@ const states = async (r: ReturnType<typeof reader>, steps = false) => (await r.r
 
 describe('reading the day', () => {
   it('goes back one day, past a record that only holds something old', async () => {
-    fs.writeFileSync(file, lines(agent(30, 'a1', 'too old'), agent(20, 'a2', 'x'), { type: 'user', timestamp: iso(19), message: { content: 'x' }, attachment: { timestamp: iso(900) } }, agent(1, 'a3', 'y')));
+    fs.writeFileSync(file, lines(agent(30, 'a1', 'too old'), agent(20, 'a2', 'x'), { attachment: { timestamp: iso(900) }, type: 'user', timestamp: iso(19), message: { content: 'x' } }, agent(1, 'a3', 'y')));
     expect(await states(reader())).toEqual(['a2 running', 'a3 running']);
   });
 
@@ -170,6 +170,8 @@ describe('what was handed over', () => {
       [run, 'show'],
       [path.join(home, 'git', 'maps'), 'open'],
     ]);
+    // Written in two ways it is one thing, as the newer reply has it.
+    expect(handed[0]).toMatchObject({ about: 'Again', at: NOW - 2 * HOUR });
   });
 
   it('has a repository only when it was made in that day', async () => {

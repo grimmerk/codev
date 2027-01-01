@@ -136,6 +136,7 @@ const createLogReader = (maxFirstBytes: number, keep = 8) => {
         const more = readAdded(handle.fd, from.at, facts.size);
         for (let at = 0; at < more.length; ) {
           const nl = more.indexOf(10, at);
+          if (nl < 0) break;
           for (const e of eventsOfLine(more.subarray(at, nl))) addWorkEvent(had.log, e);
           at = nl + 1;
         }

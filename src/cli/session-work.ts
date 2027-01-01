@@ -21,7 +21,7 @@
  * - An agent that `is waiting on its own background work` has the status
  *   `completed` all the same. It is not done.
  *
- * Of 1,314 agents and 2,669 commands all but 17 had an end that could be read;
+ * Of 1,314 agents and 2,670 commands all but 17 had an end that could be read;
  * those 17 were open when their session's process ended.
  *
  * Pure: no fs. `session-work-service.ts` reads the files.
@@ -67,7 +67,7 @@ export type WorkEvent =
   | { type: 'call'; use: string; what: string }
   | { type: 'start'; kind: 'agent' | 'command'; id: string; use: string; what: string; at: number; output: string | null }
   | { type: 'again'; id: string; use: string; at: number }
-  | { type: 'stop'; id: string; at: number }
+  | { type: 'stop'; id: string; what: string; at: number }
   | { type: 'end'; ids: string[]; use: string; at: number; state: 'waiting' | 'finished' | 'failed' | 'stopped'; why: string; kind: 'agent' | 'command'; what: string }
   /** A pull request this session made: a link to it is a result, a link to another one is not. */
   | { type: 'made'; url: string }
@@ -200,7 +200,7 @@ export const workEvents = (record: unknown): WorkEvent[] => {
   } else if (str(u.resumedAgentId)) {
     out.push({ type: 'again', id: u.resumedAgentId, use, at });
   } else if (str(u.task_id) && str(u.task_type) && result?.is_error !== true) {
-    out.push({ type: 'stop', id: u.task_id, at });
+    out.push({ type: 'stop', id: u.task_id, what: oneLine(str(u.command)), at });
   }
   return out;
 };
@@ -262,7 +262,7 @@ export const addWorkEvent = (log: WorkLog, e: WorkEvent): void => {
     }
     case 'stop': {
       const t = log.tasks.get(e.id);
-      if (t) Object.assign(t, { state: 'stopped', endedAt: e.at, why: 'by Claude' });
+      if (t) Object.assign(t, { state: 'stopped', endedAt: e.at, why: 'by Claude', what: t.what || e.what });
       return;
     }
     case 'end':
@@ -273,11 +273,9 @@ export const addWorkEvent = (log: WorkLog, e: WorkEvent): void => {
         const run = t.runs.indexOf(e.use);
         if (run >= 0 && run < t.runs.length - 1) continue;
         if (t.startedAt !== null && e.at < t.startedAt) continue;
-        // Said again: when it ended stays.
+        // Said again, or stopped by a call before: when it ended stays.
         if (t.state === e.state && t.endedAt !== null) continue;
-        // Stopped by a call, which its own notice then only confirms.
-        if (t.state === 'stopped' && t.endedAt !== null && e.state === 'stopped') continue;
-        Object.assign(t, { state: e.state, endedAt: e.at, why: e.why || (e.state === 'stopped' ? t.why : '') });
+        Object.assign(t, { state: e.state, endedAt: e.at, why: e.why, what: t.what || e.what });
       }
   }
 };

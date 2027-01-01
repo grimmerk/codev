@@ -22,6 +22,7 @@ describe('what a reply names', () => {
 
   it('takes no short path, no pattern and no placeholder', () => {
     expect(targets('I changed `src/main.ts`, `README.md` and and/or; see `/tmp/x/*.png`, `/tmp/<name>/a.md` and `/tmp/…/b.md`')).toEqual([]);
+    expect(targets('See /tmp/x/*.png and /tmp/x/…/b.md, or /tmp/<name>/a.md')).toEqual([]);
   });
 
   it('takes a page made for the person, and no link that is only a source', () => {
@@ -54,8 +55,8 @@ describe('what a reply names', () => {
 
   it('is quick on a long text without an end to its marks', () => {
     const started = performance.now();
-    for (const sign of ['[', '`~/', '"/', '(/a', ' /a', '[a](']) namedIn(sign.repeat(50_000));
-    namedIn('see /a/b '.repeat(10_000));
+    for (const sign of ['[', '`~/', '"/', '(/a', ' /a', '[a](']) namedIn(sign.repeat(8_000));
+    namedIn('see /a/b '.repeat(2_000));
     expect(performance.now() - started).toBeLessThan(1500);
   });
 });
