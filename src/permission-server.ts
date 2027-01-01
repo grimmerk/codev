@@ -10,6 +10,8 @@
  *   decision). A connection that closes first ends its request.
  * - While requests are pending, each one's transcript is checked every
  *   second: a new user/assistant record means the terminal answered first.
+ *   So is the process that asked: a killed one leaves its hook waiting.
+ *   `look` does both at once, right before a decision is applied.
  */
 import * as fs from 'fs';
 import * as net from 'net';
@@ -47,6 +49,43 @@ const readRange = (file: string, start: number, end: number): string => {
   }
 };
 
+/** Do two paths name one file? By the file itself: folders can be links. One that is not there is no other's. */
+export const isSameFile = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  try {
+    const [x, y] = [fs.statSync(a), fs.statSync(b)];
+    return x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The processes that can have asked: those of the account whose transcript the
+ * request names. Another account can run a session with the same id, and its
+ * process says nothing about this one. By the path as the asking process wrote
+ * it, else by the real one; none when no account fits, and then nobody is
+ * taken for ended.
+ */
+export const pidsThatAsked = (
+  registrations: readonly { pid: number; sessionId: string; accountDir: string }[],
+  sessionId: string,
+  transcript: string,
+  realpath: (p: string) => string = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return p;
+    }
+  },
+): number[] => {
+  const mine = registrations.filter((r) => r.sessionId === sessionId);
+  if (!transcript) return mine.map((r) => r.pid);
+  const under = (dir: string, file: string) => file.startsWith(path.join(dir, 'projects') + path.sep);
+  const named = mine.filter((r) => under(r.accountDir, transcript));
+  return (named.length ? named : mine.filter((r) => under(realpath(r.accountDir), realpath(transcript)))).map((r) => r.pid);
+};
+
 /**
  * Make `dir` (0700) and check it is a real directory owned by this user, so
  * no other user can have placed or opened it. Throws when it is not.
@@ -65,12 +104,17 @@ export interface PermissionServerDeps {
   socketPath: string;
   broker: PermissionBroker;
   log?: (msg: string) => void;
+  /** The running processes that can have asked; none when it cannot be told. */
+  pidsOf?: (sessionId: string, transcript: string) => number[];
+  isAlive?: (pid: number) => boolean;
 }
 
 export class PermissionServer {
   private server: net.Server | null = null;
   private sockets = new Set<net.Socket>();
   private transcriptOffsets = new Map<string, { path: string; offset: number }>();
+  /** Request → the processes that can have asked it. */
+  private askers = new Map<string, number[]>();
   private poll: ReturnType<typeof setInterval> | null = null;
   /** Start and stop run one at a time, in the order they were asked for. */
   private queue: Promise<void> = Promise.resolve();
@@ -123,7 +167,7 @@ export class PermissionServer {
     }
     server.on('error', (err) => this.deps.log?.(`[permission] server error: ${err}`));
     this.server = server;
-    this.poll = setInterval(() => this.checkTranscripts(), TRANSCRIPT_POLL_MS);
+    this.poll = setInterval(() => this.look(), TRANSCRIPT_POLL_MS);
   }
 
   private async doStop(): Promise<void> {
@@ -135,6 +179,7 @@ export class PermissionServer {
     for (const s of this.sockets) s.destroy();
     this.sockets.clear();
     this.transcriptOffsets.clear();
+    this.askers.clear();
     if (!server) return;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     try {
@@ -152,7 +197,7 @@ export class PermissionServer {
     const finish = (line: string | null) => {
       if (finished) return;
       finished = true;
-      if (requestId) this.transcriptOffsets.delete(requestId);
+      if (requestId) this.forget(requestId);
       if (line !== null) sock.end(line + '\n');
       else sock.end();
     };
@@ -196,17 +241,37 @@ export class PermissionServer {
         this.deps.broker.onTranscript(opened.id, '', whole);
         if (!finished) this.transcriptOffsets.set(opened.id, { path: req.transcriptPath, offset });
       }
+      if (!finished) this.askers.set(opened.id, this.deps.pidsOf?.(req.sessionId, req.transcriptPath) ?? []);
     });
     const gone = () => {
       this.sockets.delete(sock);
       if (requestId && !finished) {
         finished = true;
-        this.transcriptOffsets.delete(requestId);
+        this.forget(requestId);
         this.deps.broker.hookGone(requestId);
       }
     };
     sock.on('close', gone);
     sock.on('error', () => sock.destroy());
+  }
+
+  private forget(id: string): void {
+    this.transcriptOffsets.delete(id);
+    this.askers.delete(id);
+  }
+
+  /**
+   * End every pending request that is over: answered in the terminal, or its
+   * session gone. Every second, and right before a decision is applied: the
+   * answer in the terminal can be younger than the last look.
+   */
+  look(): void {
+    this.checkTranscripts();
+    const { isAlive, broker } = this.deps;
+    if (!isAlive) return;
+    for (const [id, pids] of [...this.askers]) {
+      if (pids.length > 0 && !pids.some(isAlive)) broker.sessionEnded(id);
+    }
   }
 
   private checkTranscripts(): void {

@@ -278,6 +278,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
   sessionTurn: (sessionId: string, file: string) => ipcRenderer.invoke('session-turn', sessionId, file),
+  sessionAsk: (sessionId: string, transcript: string, shown?: string) =>
+    ipcRenderer.invoke('session-ask', sessionId, transcript, shown),
+  answerSessionAsk: (sessionId: string, id: string, nonce: string, choices: unknown) =>
+    ipcRenderer.invoke('answer-session-ask', sessionId, id, nonce, choices),
+  openAskingSession: (sessionId: string) => ipcRenderer.invoke('open-asking-session', sessionId),
+  onSessionAsksChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('session-asks-changed', listener);
+    return () => ipcRenderer.removeListener('session-asks-changed', listener);
+  },
   countUse: (name: string) => ipcRenderer.send('count-use', name),
   getFeatureUse: () => ipcRenderer.invoke('get-feature-use'),
   setFeatureUse: (on: boolean) => ipcRenderer.invoke('set-feature-use', on),

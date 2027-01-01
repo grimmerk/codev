@@ -23,13 +23,30 @@ describe('turn lines', () => {
     expect(turnEndLine(6000, '', now)).toBe('Worked for 6 s');
   });
 
+  it('says how long the turn runs, how many tools it used, and what runs now for how long', () => {
+    const line = (turn: object, step = '') => workingLine({ startedAt: 0, ...turn }, step, 80_000);
+    expect(line({ tools: 14, call: { name: 'Bash', what: 'yarn test', since: 38_000 } }, 'after Read a.ts')).toBe('Working · 1m 20s · 14 tools · Bash 0:42 · yarn test');
+    expect(line({ tools: 1 }, 'after Read a.ts')).toBe('Working · 1m 20s · 1 tool · after Read a.ts');
+    expect(line({ tools: 0 })).toBe('Working · 1m 20s');
+    expect(line({})).toBe('Working · 1m 20s');
+    const long = { startedAt: 0, tools: 2, call: { name: 'Bash', what: '', since: 0 } };
+    expect(workingLine(long, '', 3_725_000)).toBe('Working · 1h 2m · 2 tools · Bash 1:02:05');
+    // Another clock can be behind (the phone's).
+    expect(workingLine({ ...long, startedAt: 5000, call: { ...long.call, since: 5000 } }, '', 0)).toBe('Working · 1 s · 2 tools · Bash 0:00');
+  });
+
+  it('its source works alone, as the phone page embeds it', () => {
+    const alone = new Function('duration', `const f = ${workingLine.toString()}; return f({ startedAt: 0, tools: 3, call: { name: 'Bash', what: 'ls', since: 0 } }, '', 61000, duration);`);
+    expect(alone(() => 'x')).toBe('Working · x · 3 tools · Bash 1:01 · ls');
+  });
+
   it('names the newest step', () => {
-    expect(workingLine(80_000, newestStep([said('a'), call]))).toBe('Working · 1m 20s · Bash yarn test');
+    expect(newestStep([said('a'), call])).toBe('after Bash yarn test');
     const progress = { ...said('b', 'Now the\n  tests.'), interim: true } as TranscriptItem;
     expect(newestStep([call, progress])).toBe('Now the tests.');
     const note: TranscriptItem = { kind: 'note', id: 'n', timestamp: '', label: 'Background task', text: 'done' };
     const midTurn: TranscriptItem = { kind: 'user', id: 'm', timestamp: '', text: 'also', midTurn: true };
-    expect(newestStep([call, note, midTurn])).toBe('Bash yarn test');
+    expect(newestStep([call, note, midTurn])).toBe('after Bash yarn test');
     expect(newestStep([call, said('r', 'The reply.')])).toBe(''); // it stands above
     expect(newestStep([call, { kind: 'user', id: 'p', timestamp: '', text: 'go' }])).toBe('');
   });

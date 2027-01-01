@@ -11,7 +11,7 @@
  * template literal here.
  */
 
-import { formatDuration } from '../cli/turn-lines';
+import { formatDuration, workingLine } from '../cli/turn-lines';
 import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from '../ui-tokens';
 
 export const PAGE_HTML = `<!DOCTYPE html>
@@ -47,6 +47,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
 <main id="detailView" hidden>
   <button id="older" class="older" hidden>Load older messages</button>
   <div id="msgs"></div>
+  <div id="askSaid" role="status" hidden></div>
+  <div id="ask" class="ask open" hidden></div>
   <div id="now" class="now" hidden></div>
   <p id="detailNote" class="note" hidden></p>
 </main>
@@ -147,6 +149,23 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .ask .opt { margin:6px 0 0 6px; }
 .ask .opt .desc { display:block; font-size:12px; color:var(--dim); }
 .ask .opt.chosen .label { color:var(--idle); font-weight:600; }
+#ask { margin:0 10px 12px; }
+.ask button.opt { display:flex; gap:9px; width:100%; margin:8px 0 0; padding:10px 11px; text-align:left; background:var(--field); }
+.ask button.opt.on { border-color:var(--primary); background:var(--user); }
+.ask button.opt .mark { flex:0 0 auto; color:var(--dim); }
+.ask button.opt.on .mark { color:var(--primary); }
+.ask .own { display:block; width:100%; margin-top:8px; font:inherit; font-size:16px; resize:none; padding:8px 10px; border-radius:10px; border:1px solid var(--border); background:var(--field); color:var(--text); }
+.ask .own.on { border-color:var(--primary); }
+.ask .askSend { display:block; width:100%; margin-top:12px; background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
+.ask .askConfirm { margin-top:10px; padding:8px 10px; border:1px solid var(--attn); border-radius:10px; background:rgba(255,159,10,.10); }
+.ask .askConfirm p { margin:0 0 8px; white-space:pre-wrap; }
+.ask .askYes { background:var(--attn); border-color:var(--attn); color:${SURFACE.list}; font-weight:600; }
+.ask .askNote:empty { display:none; }
+#askSaid { margin:0 10px 10px; font-size:13px; color:var(--dim); }
+#askSaid .outcome { white-space:pre-wrap; word-break:break-word; }
+#askSaid .kept { margin-top:6px; padding:8px 11px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
+#askSaid .words { white-space:pre-wrap; word-break:break-word; max-height:30vh; overflow-y:auto; margin:4px 0 8px; -webkit-user-select:text; user-select:text; }
+button:focus-visible, textarea:focus-visible, summary:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .line.turn { font-size:12px; color:var(--dim); }
 .now { padding:0 14px 12px; font-size:13px; }
 .now.working { color:var(--working); animation:pulse 1.4s infinite; }
@@ -173,7 +192,12 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0,
+    ask: null, asked: {}, said: [], asks: 0, seen: 0 };
+  // asked: every question this page has shown, by its id: what was chosen, whether a tap is on its way, whether it is
+  // done (the Mac said so), whether the last poll had it (left: it had not). ask: the one whose card is on the page. A card is built once and stays while its question is open, so a poll
+  // loses neither a choice nor the keyboard; what is known of a question does not go with its card.
+  // said: what came of a question, by its id, shown above the card until the session is left.
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -339,22 +363,236 @@ export const PAGE_JS = `
     return el('div', 'line ' + i.kind, mark + i.text);
   }
 
+  // A card takes nothing for this long after it came: a tap meant for the question before it.
+  var SETTLE_MS = 600;
+
+  // The open question, with its options as buttons, an own text for each, and one Send.
+  // What a choice means is decided on the Mac, from the numbers (src/pill-question.ts).
+  function buildAsk(ask) {
+    var box = $('ask'); box.textContent = ''; while (box.children.length) box.removeChild(box.children[0]);
+    var a = state.asked[ask.id] || (state.asked[ask.id] = { id: ask.id, nonce: ask.nonce, session: state.id, began: false, done: false,
+      posting: false, unsure: false, choices: ask.questions.map(function () { return { picked: [], text: '' }; }) });
+    // Of this card only, not of the question: a confirmation does not outlive the visit.
+    a.at = Date.now(); a.key = ''; a.askedAt = 0;
+    var redraw = [];
+    function settled() { return Date.now() - a.at > SETTLE_MS; }
+    function changed() {
+      a.began = true;
+      withdraw();
+      note.textContent = '';
+      redraw.forEach(function (f) { f(); });
+    }
+    function withdraw() { a.key = ''; confirm.hidden = true; send.hidden = false; }
+    box.appendChild(el('div', 'state', 'Claude asks'));
+    ask.questions.forEach(function (q, n) {
+      box.appendChild(el('div', 'q', (q.header ? q.header + ' \\u00b7 ' : '') + q.question + (q.multiSelect ? ' (choose one or more)' : '')));
+      var group = el('div', 'opts');
+      group.setAttribute('role', q.multiSelect ? 'group' : 'radiogroup');
+      group.setAttribute('aria-label', q.question);
+      box.appendChild(group);
+      q.options.forEach(function (o, i) {
+        var b = el('button', 'opt');
+        b.type = 'button';
+        b.setAttribute('role', q.multiSelect ? 'checkbox' : 'radio');
+        var mark = el('span', 'mark'); b.appendChild(mark);
+        var words = el('span', 'words'); b.appendChild(words);
+        words.appendChild(el('span', 'label', o.label));
+        if (o.description) words.appendChild(el('span', 'desc', o.description));
+        b.addEventListener('click', function () {
+          // Not state.busy: a reply on its way, also one to another session, sends nothing that a choice here could change.
+          if (a.posting || !settled()) return;
+          var c = a.choices[n], had = c.picked.indexOf(i) >= 0;
+          var rest = c.picked.filter(function (x) { return x !== i; });
+          c.picked = q.multiSelect ? (had ? rest : rest.concat(i).sort()) : (had ? [] : [i]);
+          changed();
+        });
+        redraw.push(function () {
+          var on = a.choices[n].picked.indexOf(i) >= 0;
+          b.className = 'opt' + (on ? ' on' : '');
+          b.setAttribute('aria-checked', String(on));
+          mark.textContent = q.multiSelect ? (on ? '\\u2611' : '\\u2610') : (on ? '\\u25c9' : '\\u25cb');
+        });
+        group.appendChild(b);
+      });
+      var own = el('textarea', 'own');
+      own.rows = 1; own.maxLength = 4000; own.value = a.choices[n].text;
+      own.placeholder = q.multiSelect ? 'Other: add your own text' : 'Other: write your own answer';
+      own.setAttribute('aria-label', 'Your own answer: ' + q.question);
+      own.addEventListener('input', function () {
+        own.style.height = 'auto'; own.style.height = own.scrollHeight + 'px';
+        a.choices[n].text = own.value;
+        // One answer only: a text takes the place of the option.
+        if (!q.multiSelect && own.value.trim()) a.choices[n].picked = [];
+        changed();
+      });
+      redraw.push(function () { own.className = 'own' + (used(q, a.choices[n]).text.trim() ? ' on' : ''); });
+      box.appendChild(own);
+      if (q.hasPreviews) box.appendChild(el('div', 'desc', 'Its options have previews: only the terminal shows them.'));
+    });
+    function used(q, c) { return !q.multiSelect && c.picked.length ? { picked: c.picked, text: '' } : { picked: c.picked, text: c.text }; }
+    var send = el('button', 'askSend', 'Send');
+    send.type = 'button';
+    var confirm = el('div', 'askConfirm'); confirm.hidden = true;
+    var words = el('p', ''); confirm.appendChild(words);
+    var row = el('div', 'confirmRow'); confirm.appendChild(row);
+    var yes = el('button', 'askYes', 'Send this answer'); yes.type = 'button'; row.appendChild(yes);
+    var no = el('button', 'askNo', 'Cancel'); no.type = 'button'; row.appendChild(no);
+    var note = el('div', 'note askNote'); note.setAttribute('role', 'status');
+    box.appendChild(send); box.appendChild(confirm); box.appendChild(note);
+    a.card = { note: note, withdraw: withdraw, busy: function (on) { send.disabled = yes.disabled = on; },
+      // The button stands where Send was: the second tap of a double tap must not be its answer.
+      ask: function (text) { words.textContent = text; confirm.hidden = false; send.hidden = true; if (confirm.scrollIntoView) confirm.scrollIntoView({ block: 'nearest' }); } };
+    if (a.posting) { a.card.busy(true); note.textContent = onItsWay(a); }
+    else if (a.unsure) note.textContent = UNSURE;
+    // One POST. The first tap has no key and sends nothing: CodeV answers with the words
+    // it would send and a key for them, and only the second tap brings that back.
+    function post(key) {
+      if (a.posting || !settled() || state.ask !== a) return;
+      if (state.busy) { note.textContent = 'Not sent yet: what you sent before is still on its way. Tap again in a moment.'; return; }
+      a.began = true;
+      sendAnswer(a, key, ask.questions.map(function (q, n) { return used(q, a.choices[n]); }));
+    }
+    send.addEventListener('click', function () { post(''); });
+    yes.addEventListener('click', function () { if (a.key && Date.now() - a.askedAt > SETTLE_MS) post(a.key); });
+    no.addEventListener('click', function () { withdraw(); note.textContent = a.unsure ? UNSURE : 'Not sent.'; });
+    redraw.forEach(function (f) { f(); });
+    box.hidden = false;
+    state.ask = a;
+  }
+
+  // Longer than the Mac needs. Without an end one lost answer would keep every Send of the page off.
+  var ANSWER_MS = 15000;
+
+  // What comes back belongs to the question, whatever is on the page by then: its card, another one, another session.
+  function sendAnswer(a, key, choices) {
+    state.busy = a.posting = true; a.sending = !!key; setReplyState();
+    a.card.busy(true); a.card.note.textContent = key ? 'Sending\\u2026' : 'Looking\\u2026';
+    var body = { id: a.session, request: a.id, nonce: a.nonce, choices: choices };
+    if (key) body.confirm = key;
+    if (key) a.tries = (a.tries || 0) + 1;
+    var waits = true, words = a.words;
+    // Once: the page is free again, for whatever is sent next.
+    function free() {
+      waits = false; clearTimeout(timer);
+      state.busy = a.posting = false; a.card.busy(false); setReplyState();
+    }
+    // No answer. Only the second tap sends anything, and that may have arrived; from then on it is not certain.
+    function lost(why) {
+      free();
+      if (key) a.unsure = true;
+      if (a.left) return say(a, a.unsure ? MAYBE : GONE);
+      a.card.withdraw();
+      a.card.note.textContent = 'No answer from the Mac' + (why ? ': ' + why : '') + '. ' + (a.unsure ? UNSURE : 'Nothing was sent.');
+    }
+    var timer = setTimeout(function () { if (waits) lost(''); }, ANSWER_MS);
+    return api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
+      var d = r.data || {}, late = !waits;
+      // An error on the way, or half an answer: nobody here knows what the Mac did. Its own refusal (4xx) says it.
+      if (!late && typeof d.ok !== 'boolean' && !(r.status >= 400 && r.status < 500)) return lost('HTTP ' + r.status);
+      if (!late) { free(); a.card.note.textContent = ''; }
+      // Late, but it says what is true: an uncertain word is taken back. A later tap may have settled it already.
+      if (a.done) return;
+      if (d.ok || d.via === 'over') {
+        // Another answer went out after one that got no reply: this is the one that counted.
+        over(a, d.ok ? '\\u2713 ' + d.message + (a.tries > 1 && words ? '\\nThis answer counted:\\n' + words : '') : a.unsure ? MAYBE : d.message, d.ok);
+        setTimeout(function () { loadDetail('poll'); }, 1000);
+        return;
+      }
+      if (late) return;
+      // The Mac still has the question, and a poll had not: ask again what is open.
+      if (a.left) { a.left = false; unsay(a); state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
+      if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.words = d.message.split('\\n').slice(1).join('\\n'); a.card.ask(d.message); }
+      else {
+        var why = d.message || (a.unsure ? 'This one was not sent: ' : 'Not sent: ') + (d.error || 'HTTP ' + r.status);
+        a.card.note.textContent = a.unsure ? why.replace(/[.]$/, '') + '. ' + FIRST_MAYBE : why;
+      }
+    }).catch(function (e) { if (waits) lost(e && e.message || String(e)); });
+  }
+
+  // After an answer whose confirmation got lost: nobody here knows.
+  var MAYBE = 'The question is not open any more. Your answer may have arrived: look at the conversation above.';
+  var GONE = 'The question was answered somewhere else, or the session went on. Nothing was sent from here.';
+
+  var UNSURE = 'Your answer may have arrived: look at the session before you send again.';
+  var FIRST_MAYBE = 'But the first one may have arrived: look at the session before you send again.';
+
+  // The Mac has taken the answer, or refused it for good. Nothing else ends a question for this page.
+  function over(a, text, sent) {
+    a.done = true;
+    say(a, text, sent);
+  }
+
+  function onItsWay(a) { return a.sending ? 'Your answer is on its way\\u2026' : 'Looking at the question on the Mac\\u2026'; }
+  function unsay(a) { state.said = state.said.filter(function (o) { return o.id !== a.id; }); drawSaid(); }
+
+  // What came of a question stays above the next one, and so do words that were not sent.
+  function say(a, text, sent) {
+    if (state.ask === a) { state.ask = null; $('ask').hidden = true; }
+    var kept = sent ? '' : a.choices.map(function (c) { return c.text.trim(); }).filter(Boolean).join('\\n\\n');
+    // A good word is over with the next one; a refusal is not.
+    state.said = state.said.filter(function (o) { return o.id !== a.id && !(o.sent && o.session === a.session); });
+    state.said.push({ id: a.id, session: a.session, text: text, kept: kept, sent: !!sent, unsure: a.unsure, pending: a.posting });
+    drawSaid();
+  }
+
+  function drawSaid() {
+    var box = $('askSaid'), mine = state.said.filter(function (o) { return o.session === state.id; });
+    box.textContent = ''; while (box.children.length) box.removeChild(box.children[0]);
+    mine.forEach(function (o) {
+      box.appendChild(el('div', 'outcome', o.text));
+      if (!o.kept) return;
+      var kept = el('div', 'kept'); box.appendChild(kept);
+      kept.appendChild(el('div', '', o.pending ? 'What you wrote:' : o.unsure ? 'What you wrote, in case it did not arrive:' : 'What you wrote was not sent:'));
+      var words = el('div', 'words', o.kept); kept.appendChild(words);
+      var row = el('div', 'confirmRow'); kept.appendChild(row);
+      var copy = el('button', 'keptCopy', 'Copy'); copy.type = 'button'; row.appendChild(copy);
+      copy.addEventListener('click', function () {
+        navigator.clipboard.writeText(o.kept).then(function () { copy.textContent = 'Copied \\u2713'; }, function () { copy.textContent = 'Select the text above to copy it'; });
+      });
+      var done = el('button', 'keptDone', 'Done with it'); done.type = 'button'; row.appendChild(done);
+      done.addEventListener('click', function () { state.said = state.said.filter(function (x) { return x !== o; }); drawSaid(); });
+    });
+    box.hidden = !mine.length;
+  }
+
+  function drawAsk(ask) {
+    var known = ask && state.asked[ask.id];
+    // A poll that left the Mac before the answer arrived there still has the question.
+    if (known && known.done) ask = null;
+    // One poll without it proves nothing (the Mac looked at a bad moment): a question that is back is open.
+    else if (known && known.left) {
+      known.left = false;
+      unsay(known);
+    }
+    // Every other question of this session is not there now, also one that went while another session was on the page.
+    Object.keys(state.asked).forEach(function (id) {
+      var a = state.asked[id];
+      if (a.session !== state.id || a.done || a.left || (ask && ask.id === id)) return;
+      a.left = true;
+      var shown = state.ask === a;
+      if (shown) { state.ask = null; $('ask').hidden = true; }
+      // A tap is on its way: its answer, or the end of the wait, says what came of it.
+      if (a.posting) say(a, onItsWay(a));
+      else if (shown || a.began || a.unsure) say(a, a.unsure ? MAYBE : GONE);
+    });
+    if (ask && !(state.ask && state.ask.id === ask.id)) buildAsk(ask);
+  }
+
   // Only what changed is drawn again: a running turn answers every poll, and
   // redrawing it all would drop a text selection and close an opened run.
   var formatDuration = ${formatDuration.toString()};
-  // "Working · 1m 20s · Bash yarn test"; drawn again each second by the timer below.
+  var workingLine = ${workingLine.toString()};
+  // "Working · 1m 20s · 14 tools · Bash 0:42 · yarn test"; drawn again each second by the timer below.
   function drawWorking() {
     var w = state.working;
     if (!w) return;
-    var text = 'Working';
-    if (w.since) text += ' \\u00b7 ' + formatDuration(Math.max(0, Date.now() - w.since));
-    $('now').textContent = text + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
+    $('now').textContent = w.turn ? workingLine(w.turn, w.step, Date.now(), formatDuration) : 'Working' + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
   }
   function newestStep(items) {
     var n = items.length - 1;
     while (n >= 0 && (items[n].kind === 'note' || (items[n].kind === 'user' && items[n].midTurn))) n -= 1;
     var last = items[n];
-    if (last && last.kind === 'tools') return last.calls[last.calls.length - 1];
+    if (last && last.kind === 'tools') return 'after ' + last.calls[last.calls.length - 1];
     return last && last.kind === 'progress' ? last.text : '';
   }
 
@@ -387,15 +625,14 @@ export const PAGE_JS = `
     if (d.account) bits.push(d.account);
     $('sub').textContent = bits.join(' \\u00b7 ');
     drawItems(d.items || []);
-    var asks = (d.items || []).some(function (i) { return i.kind === 'question' && i.state === 'open'; });
+    drawAsk(d.ask);
     var now = $('now');
-    now.hidden = d.status !== 'working' && d.status !== 'needs-attention';
+    now.hidden = !!d.ask || (d.status !== 'working' && d.status !== 'needs-attention');
     now.className = 'now ' + (d.status || '');
-    // A question is only in the transcript while open when a hook makes
-    // Claude Code write it early; without the text, say what is known.
-    state.working = d.status === 'working' ? { since: d.workingSince, step: newestStep(d.items || []) } : null;
+    // What it waits for, when CodeV has the question, stands above with its options.
+    state.working = d.status === 'working' ? { turn: d.turn, step: newestStep(d.items || []) } : null;
     if (state.working) drawWorking();
-    else now.textContent = asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
+    else now.textContent = 'Waiting for you at a prompt in the session. ' + (d.why || '');
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
     note.hidden = (d.items || []).length > 0;
@@ -408,10 +645,14 @@ export const PAGE_JS = `
   function loadDetail(mode) {
     var id = state.id, visit = state.visit, limit = state.limit;
     if (!id) return Promise.resolve();
+    var turn = ++state.asks;
     return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit +
       (mode === 'poll' && state.detailKey ? '&have=' + state.detailKey : '')).then(function (r) {
       // Also an answer asked for before 'Load older': it would take the older items away.
       if (visit !== state.visit || limit !== state.limit) return;
+      // Two can be on their way, and the older one can be the last to arrive: it knows less.
+      if (turn < state.seen) return;
+      state.seen = turn;
       if (r.status === 404) { state.detailKey = ''; $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
       state.error = ''; state.lastOk = Date.now();
@@ -443,6 +684,9 @@ export const PAGE_JS = `
     if (id === state.id) return;
     var box = $('replyText');
     if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
+    // Read, except for words that nobody has copied yet.
+    var left = state.id;
+    state.said = state.said.filter(function (o) { return o.session !== left || o.kept || o.pending; });
     if (id && state.drafts[id]) box.value = state.drafts[id];
     seen = box.value;
     state.id = id; state.visit += 1; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
@@ -455,6 +699,7 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
+      state.ask = null; $('ask').hidden = true; drawSaid();
       state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {

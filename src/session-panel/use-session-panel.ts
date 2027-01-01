@@ -4,6 +4,7 @@
  * places `SessionPanel` (SessionPanel.tsx) beside the list; the rules are in
  * panel-layout.ts and panel-selection.ts, both pure.
  */
+import { holderOf, keyboardGoal } from '../answer-question/keyboard';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
@@ -229,6 +230,8 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   // One listener, ahead of React's: the keys work from the search box and
   // from the panel, without a branch in the search box's own handler.
   const keysRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  /** Another app was in front, no key and no press of the mouse came since, and the person had not been writing an own answer. */
+  const wasAway = useRef(false);
   keysRef.current = (e) => {
     if (!opts.onSessionsTab) return;
     const isToggle = e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p';
@@ -252,15 +255,22 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
       return;
     }
     // The arrows walk the list from an empty reply box (they do nothing in
-    // it), and after a click that selected text in the panel, which leaves
-    // the focus on the page.
-    const nowhere = t === document.body || (inPanel && (t as HTMLTextAreaElement).value === '');
+    // it), from the messages a question left the keys on, and after a click
+    // that selected text in the panel, which leaves the focus on the page.
+    const leads = (t === document.body || inPanel) && keyboardGoal('panel', holderOf(t), { what: 'arrow in the panel' }) === 'sessions';
     const plain = !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing;
-    if (visible && nowhere && plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    if (visible && leads && plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       take();
       const box = opts.searchBoxRef.current;
       box?.focus();
       box?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, bubbles: true, cancelable: true }));
+      return;
+    }
+    const letter = /^\p{L}$/u.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing;
+    if (visible && inPanel && letter && wasAway.current && keyboardGoal('panel', holderOf(t), { what: 'letter after another app' }) === 'sessions') {
+      // Not prevented: the box that has the focus by now gets the letter.
+      e.stopPropagation();
+      opts.searchBoxRef.current?.focus();
       return;
     }
     const plainAlt = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
@@ -271,9 +281,25 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   };
   useEffect(() => {
     if (!enabled) return;
-    const onKey = (e: KeyboardEvent) => keysRef.current(e);
+    const onKey = (e: KeyboardEvent) => {
+      keysRef.current(e);
+      // The first key tells what the person is at: after a number or ↩, meant for a question, letters are no search.
+      if (!['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) wasAway.current = false;
+    };
+    const onBlur = () => {
+      wasAway.current = holderOf(document.activeElement) !== 'own text';
+    };
+    const onPress = () => {
+      wasAway.current = false;
+    };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('pointerdown', onPress, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerdown', onPress, true);
+    };
   }, [enabled]);
 
   return {

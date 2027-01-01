@@ -1,12 +1,12 @@
 /** Whether a session's turn runs, for the app (cli/session-turn.ts has the rule). */
 import { getScannableAccounts } from './accounts';
 import { readAllRegistrations, RegisteredStart } from './cli/session-self';
-import { createTurnStartReader, TurnState, turnState } from './cli/session-turn';
+import { createTurnReader, TurnState, turnState } from './cli/session-turn';
 import { runningCheck } from './live-sessions';
 import { dotStatus } from './session-dot-status';
 import { readStatus } from './session-status-hooks';
 
-const turnStart = createTurnStartReader();
+const readTurn = createTurnReader();
 
 const pidExists = (pid: number): boolean => {
   try {
@@ -41,5 +41,5 @@ export const readTurnState = async (sessionId: string, transcript: string): Prom
   const running = await Promise.all(mine.map(isRunning));
   const entry = readStatus(sessionId);
   const hook = entry ? { working: dotStatus(entry) === 'working', atMs: entry.timestamp * 1000 } : null;
-  return turnState(mine.filter((_, i) => running[i]), hook, () => turnStart(transcript));
+  return turnState(mine.filter((_, i) => running[i]), hook, () => readTurn(transcript));
 };

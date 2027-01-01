@@ -9,6 +9,7 @@
  */
 import { FC, useEffect, useRef, useState } from 'react';
 
+import { holderOf, keyboardGoal } from '../answer-question/keyboard';
 import { engineAfter, ReplyEngine } from '../cli/reply-engine';
 import type { TurnState } from '../cli/session-turn';
 import { countUse } from '../count-use';
@@ -162,10 +163,11 @@ export const SessionPanel: FC<{
           const t = e.target as HTMLElement;
           if (t.closest('textarea, input') || window.getSelection()?.toString()) return;
           // A button here must not leave ↑↓ dead — unless it moved the
-          // focus itself (into the reply box).
+          // focus itself (into the reply box), or it is an open question's.
           setTimeout(() => {
             const a = document.activeElement as HTMLElement | null;
-            if (!a?.closest('textarea, input, [role="dialog"]')) props.focusList();
+            const holder = a?.closest('textarea, input, [role="dialog"], [data-ask-card]') ? holderOf(a) : 'nowhere';
+            if (keyboardGoal('panel', holder, { what: 'panel clicked' }) === 'sessions') props.focusList();
           }, 0);
         }}
         style={{ width: `${width}px`, flexShrink: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: SURFACE.base, color: TEXT.primary }}

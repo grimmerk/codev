@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as pages from '../cli/transcript-pages';
-import { createPhoneReader } from './phone-items';
+import { createPhoneReader, phoneAsk, phoneCall, withoutAsked } from './phone-items';
 
 let dir: string;
 let file: string;
@@ -121,4 +121,36 @@ describe('createPhoneReader', () => {
     write(rec('user', 'early'), ...Array.from({ length: 200 }, () => JSON.stringify({ type: 'progress', pad: 'x'.repeat(200) })), rec('user', 'late'));
     expect(createPhoneReader(2000)(file, 10)).toMatchObject({ hasMore: false, items: [{ text: 'late' }] });
   });
+});
+
+describe('an open question the page can answer', () => {
+  const ask = {
+    id: 'a', nonce: 'b', startedMs: 1, expiresMs: 2,
+    questions: [{ ...questions[0], hasPreviews: false, options: [{ label: 'x'.repeat(500), description: 'tart' }, { label: 'Fig', description: '' }] }],
+  };
+
+  it('stands once: not in the conversation and below it', () => {
+    write(rec('user', 'go', { origin: { kind: 'human' } }), tool('q', 'AskUserQuestion', { questions }));
+    const { items } = read();
+    expect(items.map((i) => i.kind)).toEqual(['user', 'question']);
+    expect(withoutAsked(items, ask).map((i) => i.kind)).toEqual(['user']);
+    expect(withoutAsked(items, null)).toHaveLength(2);
+    expect(withoutAsked(items, { ...ask, questions: [{ ...ask.questions[0], question: 'Another?' }] })).toHaveLength(2);
+    // An answered one stays.
+    write(tool('q', 'AskUserQuestion', { questions }), result('q', 'ok', { questions, answers: { 'Which jam?': 'Fig' } }));
+    expect(withoutAsked(read().items, ask)).toHaveLength(1);
+  });
+
+  it('goes out short; the options keep their number', () => {
+    const { questions: [q], id, nonce } = phoneAsk(ask);
+    expect([id, nonce, q.options.length, q.options[0].label.length]).toEqual(['a', 'b', 2, 160]);
+    expect(Object.keys(phoneAsk(ask))).toEqual(['id', 'nonce', 'questions']);
+  });
+});
+
+it('the running call goes out without the folder it works in', () => {
+  const call = (name: string, what: string) => phoneCall({ name, what, since: 5 });
+  expect(call('Edit', '/home/dev/acme/src/a.ts')).toEqual({ name: 'Edit', what: 'a.ts', since: 5 });
+  expect(call('Grep', 'foo in bar  in /home/dev/acme').what).toBe('foo in bar');
+  expect(call('Bash', 'yarn test').what).toBe('yarn test');
 });

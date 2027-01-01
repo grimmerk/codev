@@ -14,7 +14,9 @@ import { isSessionId } from '../cli/session-identity';
 import { isConfirmKey } from '../session-reply';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
-import type { PhoneItem } from './phone-items';
+import type { TurnState } from '../cli/session-turn';
+import type { RemoteAnswer, RemoteAnswerResult } from './answer-adapter';
+import type { PhoneAsk, PhoneItem } from './phone-items';
 import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
 import type { RemoteSessionRow } from './session-rows';
 
@@ -27,8 +29,12 @@ export interface RemoteTranscript {
   account: string;
   live: boolean | null;
   status: RemoteSessionRow['status'];
-  /** Epoch ms the running turn began; null between turns or when unknown. */
-  workingSince: number | null;
+  /** The running turn; null between turns or when unknown. */
+  turn: Omit<Extract<TurnState, { state: 'running' }>, 'state'> | null;
+  /** The question it waits with, when the page can answer it. */
+  ask: PhoneAsk | null;
+  /** Why the page cannot answer what it waits for; '' when it does not wait. */
+  why: string;
   /** Oldest first, already cut for the wire (phone-items.ts). */
   items: PhoneItem[];
   /** False once nothing earlier can be reached: the start, or the reader's byte limit. */
@@ -51,12 +57,16 @@ export interface RemoteServerDeps {
    */
   /** `typed`: the page says that nothing long came into its box at once. */
   reply: (id: string, text: string, confirm: RemoteReplyConfirm, typed: boolean) => Promise<RemoteReplyResult>;
+  /** Answer an open question; the first tap only says what would be sent (answer-adapter.ts). */
+  answer: (a: RemoteAnswer) => Promise<RemoteAnswerResult>;
   replyAvailable: () => boolean;
   now?: () => number;
   log?: (msg: string) => void;
 }
 
 export const MAX_BODY_BYTES = 16 * 1024;
+/** Four questions with an own text of 4,000 characters each, in any script. */
+export const MAX_ANSWER_BYTES = 64 * 1024;
 export const MAX_REPLY_CHARS = 8000;
 export const DEFAULT_PAGE = 60;
 export const MAX_PAGE = 400;
@@ -74,6 +84,16 @@ export const parseReplyConfirm = (raw: unknown, state?: unknown): RemoteReplyCon
   if (raw === 'busy') return isConfirmKey(state) ? { busy: state } : null;
   if (raw === 'resume') return { resume: true };
   return null;
+};
+
+/** The body of an answer, or null. What the choices mean is checked against the open question itself. Pure. */
+export const parseAnswer = (raw: unknown): RemoteAnswer | null => {
+  const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const isHex = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+  if (!isSessionId(a.id) || !isHex(a.request) || !isHex(a.nonce) || !Array.isArray(a.choices)) return null;
+  const { confirm } = a;
+  if (confirm !== undefined && !isHex(confirm)) return null;
+  return { id: a.id, request: a.request, nonce: a.nonce, choices: a.choices, ...(isHex(confirm) ? { confirm } : {}) };
 };
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -216,6 +236,24 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
         return sendJson(res, 429, { error: 'too many replies; wait a minute' });
       }
       const result = await deps.reply(id, text, confirm, parsed?.typed === true);
+      return sendJson(res, result.ok ? 200 : 409, result);
+    }
+    if (method === 'POST' && p === '/api/answer') {
+      if (!(req.headers['content-type'] || '').toString().startsWith('application/json')) {
+        return sendJson(res, 415, { error: 'expected application/json' });
+      }
+      const body = await readBody(req, MAX_ANSWER_BYTES);
+      if (body === null) return sendJson(res, 413, { error: 'body too large' });
+      let answer: RemoteAnswer | null = null;
+      try {
+        answer = parseAnswer(JSON.parse(body));
+      } catch {
+        // not JSON
+      }
+      if (!answer) return sendJson(res, 400, { error: 'bad answer' });
+      // Replies and answers share one limit: both put words into a session.
+      if (!allowReply(now())) return sendJson(res, 429, { error: 'too many answers; wait a minute' });
+      const result = await deps.answer(answer);
       return sendJson(res, result.ok ? 200 : 409, result);
     }
     return sendJson(res, 404, { error: 'not found' });

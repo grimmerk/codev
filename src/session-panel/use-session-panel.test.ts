@@ -35,6 +35,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 /** The hook with the switcher's side of the deal: the selection it moves. */
 const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
+  const searchBox = { current: null as any };
   const picked = { current: first.index };
   const blocked = { current: false };
   const moves: number[] = [];
@@ -49,7 +50,7 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
     pickedIndexRef: picked,
     scope: p.scope,
     keysBlocked: () => blocked.current,
-    searchBoxRef: { current: null },
+    searchBoxRef: searchBox,
     conversationRef: conversation,
     rowFor: (t) => ({ sessionId: t.sessionId, ...(t.accountLabel ? { accountLabel: t.accountLabel } : {}) }),
     reveal: () => undefined,
@@ -62,6 +63,7 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
     moves,
     conversation,
     said,
+    searchBox,
     /** Render new props, then apply the selection the hook asked for, as the switcher does. */
     to: async (next: Partial<typeof props>) => {
       props = { ...props, ...next };
@@ -255,20 +257,66 @@ describe('useSessionPanel', () => {
     expect(m.h.current.visible).toBe(true);
   });
 
-  it('hands ↓ to the list from an empty reply box, and leaves a draft alone', async () => {
+  it('hands ↓ to the list from an empty reply box and from the messages, not from a draft or an open question', async () => {
     const m = await mount({ rows: rows('a'), index: 0 });
-    const down = (value: string) => ({
+    const down = (value: string | undefined, mark: string, inside: string[] = []) => ({
       key: 'ArrowDown', metaKey: false, shiftKey: false, ctrlKey: false, altKey: false,
-      target: { value, closest: () => ({}) }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      target: { value, matches: (s: string) => s === mark, closest: (s: string) => (['[data-session-panel]', ...inside].includes(s) ? {} : null) }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
     });
-    const empty = down('');
-    const draft = down('half a reply');
+    const empty = down('', '[data-reply-box]');
+    const draft = down('half a reply', '[data-reply-box]');
+    const messages = down(undefined, '[data-messages]');
+    const ownText = down('', '[data-ask-own]', ['[data-ask-card]', '[data-ask-own]']);
+    const option = down(undefined, '[data-ask-option]', ['[data-ask-card]']);
     await m.h.run(() => {
-      fire('keydown', empty);
-      fire('keydown', draft);
+      for (const e of [empty, draft, messages, ownText, option]) fire('keydown', e);
     });
-    expect(empty.preventDefault).toHaveBeenCalled();
-    expect(draft.preventDefault).not.toHaveBeenCalled();
+    for (const e of [empty, messages]) expect(e.preventDefault).toHaveBeenCalled();
+    for (const e of [draft, ownText, option]) expect(e.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('after another app, a letter begins a search where a question left the keys; not on an open one, after another key, or with an own answer begun', async () => {
+    const m = await mount({ rows: rows('a'), index: 0 });
+    const at = (...marks: string[]) => ({ matches: (s: string) => marks.includes(s), closest: (s: string) => (['[data-session-panel]', ...marks].includes(s) ? {} : null) });
+    m.searchBox.current = { focus: vi.fn() };
+    const option = at('[data-ask-card]');
+    const messages = at('[data-messages]');
+    const ownText = at('[data-ask-card]', '[data-ask-own]');
+    const away = (from: object) => {
+      (document as any).activeElement = from;
+      fire('blur');
+    };
+    const press = async (target: object, key: string, held = {}) => {
+      const e = { key, target, metaKey: false, shiftKey: false, ctrlKey: false, altKey: false, isComposing: false, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...held };
+      m.searchBox.current.focus.mockClear();
+      await m.h.run(() => fire('keydown', e));
+      // Prevented, the letter would not be in the search box.
+      expect(e.preventDefault).not.toHaveBeenCalled();
+      return m.searchBox.current.focus.mock.calls.length;
+    };
+    // The window was never left: the key after a question was meant for it.
+    expect(await press(messages, 'q')).toBe(0);
+    for (const letter of ['q', 'Q', '\u5bb6']) {
+      away(option);
+      await press(messages, 'Shift', { shiftKey: true });
+      expect(await press(messages, letter)).toBe(1);
+    }
+    // Meant for the question: the letters after it are, too.
+    for (const key of ['1', 'Enter', ' ', 'Tab']) {
+      away(option);
+      expect([await press(messages, key), await press(messages, 'q')]).toEqual([0, 0]);
+    }
+    for (const [from, held] of [[option, {}], [ownText, {}], [messages, { metaKey: true }]] as const) {
+      away(option);
+      expect(await press(from, 'q', held)).toBe(0);
+    }
+    away(option);
+    // A press in the window: from here on the keys are where the person put them.
+    fire('pointerdown');
+    expect(await press(messages, 'q')).toBe(0);
+    // Left in the middle of an own answer, and the question ended meanwhile: the rest of the sentence is no search.
+    away(ownText);
+    expect(await press(messages, 'q')).toBe(0);
   });
 
   it('gives way in a narrow window, and comes back', async () => {

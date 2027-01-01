@@ -4,6 +4,7 @@
  * reply box are the ⌘O view itself (`SessionConversation`), so there is one
  * renderer, one rule for what a question is and one way to send.
  */
+import { beginsNothing } from '../answer-question/keyboard';
 import { CSSProperties, FC, ReactNode, useEffect, useRef } from 'react';
 
 import { ConversationPanelHost, ConversationTarget, SessionConversation } from '../session-conversation-ui';
@@ -11,7 +12,7 @@ import { isImeKey } from '../reply-sender';
 import { formatRelativeTime } from '../switcher/format';
 import { buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { kindLabel, WaitingItem } from '../waiting-view/waiting-view';
-import { Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
+import { AT_PROMPT, Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
 
 /** What the session's row knows. */
 export interface CardInfo {
@@ -192,7 +193,7 @@ export const DecideView: FC<{
     const root = rootRef.current;
     const isLost = document.activeElement === document.body || !document.activeElement;
     if (!root || !(isLost || root.contains(e.target as Node))) return;
-    if (!e.repeat && !['Enter', 'Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) visit.current.touched = true;
+    if (!e.repeat && !beginsNothing(e.key)) visit.current.touched = true;
     if (isLost) {
       // A button with the focus is gone, or a click let go of it.
       root.focus({ preventScroll: true });
@@ -240,7 +241,7 @@ export const DecideView: FC<{
   const closed = isOver
     ? undefined
     : isPrompt
-      ? 'It waits at a prompt: answer that in its terminal'
+      ? AT_PROMPT
       : twin
         ? `The account “${twin}” has a session with the same id, and CodeV keeps one draft for both: answer this one in its terminal`
         : undefined;
