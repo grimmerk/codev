@@ -184,12 +184,12 @@ export const PAGE_JS = `
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
   // missed: replies whose bad answer came after the person had left: { id, title, said }. They stay until their session is opened.
-  // lost: by session id, the last reply whose answer has not come: its text, what was confirmed, its name and when.
+  // lost: by session id, the last reply whose answer has not come: { text, attempt: its name }.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
-  var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume' };
-  var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message' };
+  var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume', 'confirm-again': 'again' };
+  var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message', again: 'Send it once more' };
 
   function api(path, opts) {
     opts = opts || {};
@@ -482,29 +482,26 @@ export const PAGE_JS = `
     $('replyConfirm').hidden = false;
   }
 
-  // As long as CodeV itself takes the same words for the same reply (session-reply.ts).
-  var SAME_TRY_MS = 5 * 60000;
-
   // One POST. confirm is undefined on the first tap, 'busy' (with the state it
-  // confirms) or 'resume' on the second.
+  // confirms) or 'resume' on the second; 'again' is a first tap, of words that had arrived before.
   function sendReply(text, confirm, confirmState) {
     var id = state.id;
     if (!text.trim() || !id || state.busy || state.expired || !state.loaded) return Promise.resolve();
     state.busy = true; setReplyState();
-    // The same words after a request that failed are the same try (once.ts), with what was confirmed for it: a first
-    // tap without that would be a new one. Each session has its own, a reply elsewhere does not end it. Later on they are
-    // a new reply: taken for the old one, they would get its answer and never be sent.
-    var tried = state.lost[id], again = !!tried && tried.text === text && Date.now() - tried.at < SAME_TRY_MS && (!confirm || (tried.confirm === confirm && tried.state === (confirmState || '')));
-    if (!again) tried = state.lost[id] = { text: text, confirm: confirm, state: confirmState || '', attempt: newAttempt() };
-    confirm = tried.confirm; confirmState = tried.state; tried.at = Date.now();
+    // The same words after a request that failed: the same reply, or a second "ok"? Only the person knows. So the tap
+    // brings the name of the first try, and CodeV sends the words if it never got that one, and asks if it did (once.ts).
+    // Nothing confirmed goes with it. Each session has its own, a reply elsewhere does not end it.
+    var tried = state.lost[id], again = !!tried && tried.text === text;
+    if (!again) tried = state.lost[id] = { text: text, attempt: newAttempt() };
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var title = $('title').textContent;
     var body = { id: id, text: text };
     // Typed throughout: Claude gets it as the person's own words.
     if (!state.pasted[id]) body.typed = true;
-    if (confirm) body.confirm = confirm;
+    if (confirm && confirm !== 'again') body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
     body.attempt = tried.attempt;
+    if (again) body.retry = true;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
       // Without 'ok' it is not what became of the reply. CodeV's own refusal (4xx) is certain, but 'wait a minute' says
@@ -533,7 +530,7 @@ export const PAGE_JS = `
         autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500);
       }
     }).catch(function (err) {
-      var said = 'Not certain: ' + (err && err.answered || 'the connection broke (' + (err && err.message || err) + ')') + '. It may have arrived. Send asks CodeV again, and does not send it twice.';
+      var said = 'Not certain: ' + (err && err.answered || 'the connection broke (' + (err && err.message || err) + ')') + '. It may have arrived. Send asks CodeV again, and does not send it twice without asking you.';
       if (id !== state.id) return missed(id, title, said);
       clearPending(); note.textContent = said;
     })

@@ -118,6 +118,16 @@ const send = (
 const sendJson = (res: http.ServerResponse, status: number, value: unknown): void =>
   send(res, status, JSON.stringify(value), 'application/json; charset=utf-8');
 
+/**
+ * The person taps Send again for words whose first answer got lost, and the
+ * first try did arrive. The same words can be a new "ok" to a new question by
+ * now: called sent, they would be lost without a word. So this asks.
+ */
+const hadArrived = (first: RemoteReplyResult): RemoteReplyResult =>
+  first.ok
+    ? { ok: false, via: 'confirm-again', message: 'The first try had arrived: the session has these words already. If that was this reply, press Cancel. Send the same words once more?' }
+    : first;
+
 const readBody = (req: http.IncomingMessage, limit: number): Promise<string | null> =>
   new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -200,7 +210,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       }
       const body = await readBody(req, MAX_BODY_BYTES);
       if (body === null) return sendJson(res, 413, { error: 'body too large' });
-      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown; typed?: unknown; attempt?: unknown };
+      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown; typed?: unknown; attempt?: unknown; retry?: unknown };
       try {
         parsed = JSON.parse(body);
       } catch {
@@ -217,7 +227,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       if (!allowReply(now())) {
         return sendJson(res, 429, { error: 'too many replies; wait a minute' });
       }
-      const result = await replyOnce(parsed?.attempt, () => deps.reply(id, text, confirm, parsed?.typed === true));
+      const result = await replyOnce(parsed?.attempt, () => deps.reply(id, text, confirm, parsed?.typed === true), parsed?.retry === true ? hadArrived : undefined);
       return sendJson(res, result.ok ? 200 : 409, result);
     }
     return sendJson(res, 404, { error: 'not found' });

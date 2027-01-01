@@ -231,6 +231,25 @@ describe('remote server', () => {
     expect(deps.reply).toHaveBeenCalledTimes(2);
   });
 
+  it('a tap after a lost answer: what had arrived is not called sent, it asks; what never came is sent', async () => {
+    const { deps, port } = await setup();
+    const body = { id: ID, text: 'ok', confirm: 'busy', state: 'working', attempt: 'aaaabbbbccccdddd' };
+    expect((await postReply(port, body)).status).toBe(200);
+    const again = await postReply(port, { id: ID, text: 'ok', attempt: body.attempt, retry: true });
+    expect([again.status, JSON.parse(again.body)]).toMatchObject([409, { ok: false, via: 'confirm-again' }]);
+    expect(deps.reply).toHaveBeenCalledTimes(1);
+    expect((await postReply(port, { id: ID, text: 'ok', attempt: 'eeeeffff00001111', retry: true })).status).toBe(200);
+    expect(deps.reply).toHaveBeenCalledTimes(2);
+  });
+
+  it('a tap after a lost refusal gets that refusal', async () => {
+    const { deps, port } = await setup({ reply: vi.fn(async () => ({ ok: false, via: 'confirm-busy', message: 'busy', confirmKey: 'working' })) });
+    const body = { id: ID, text: 'ok', attempt: 'aaaabbbbccccdddd' };
+    await postReply(port, body);
+    expect(JSON.parse((await postReply(port, { ...body, retry: true })).body)).toMatchObject({ via: 'confirm-busy', confirmKey: 'working' });
+    expect(deps.reply).toHaveBeenCalledTimes(1);
+  });
+
   it('a confirmation still needs the page header, like every POST', async () => {
     const { deps, port } = await setup();
     const r = await call(port, '/api/reply', {

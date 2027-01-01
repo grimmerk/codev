@@ -5,7 +5,7 @@
  * createElement, textContent, hidden, value, disabled and event listeners.
  */
 import * as vm from 'vm';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { PAGE_HTML, PAGE_JS } from './page';
 
@@ -353,43 +353,22 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     expect(p.$('replyNote').textContent).toMatch(refusal.status === 429 ? /^Not sent/ : /^Not certain/);
   });
 
-  it('a confirmed send that broke is asked for again as it was: a first tap would be a second sending', async () => {
+  it('a try that broke, tapped again: named as such, nothing confirmed goes with it, also after a reply to another session', async () => {
     const answers: (() => unknown)[] = [
       () => BUSY,
       () => {
         throw new TypeError('Load failed');
       },
       () => SENT,
-      () => SENT,
+      () => BUSY,
     ];
     const p = loadPage(() => answers.shift()!() as never);
     await p.settle();
-    p.type('do it');
+    p.type('ok');
     await p.submit();
     await p.confirm();
     await p.settle();
-    await p.submit();
-    await p.settle();
-    expect(p.posts[2].body).toEqual(p.posts[1].body);
-    expect(p.posts[2].body).toMatchObject({ confirm: 'busy', state: 'working' });
-    // It is settled: the same words are a new reply, and not confirmed.
-    p.type('do it');
-    await p.submit();
-    expect(p.posts[3].body).not.toHaveProperty('confirm');
-    expect(p.attempts[3]).not.toBe(p.attempts[2]);
-  });
-
-  it('a try that broke is still the same one after a reply to another session, and a new reply minutes later', async () => {
-    let now = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const p = loadPage((body) => {
-      if (body.id === SID) throw new TypeError('Load failed');
-      return SENT;
-    });
-    await p.settle();
-    p.type('do it');
-    await p.submit();
-    await p.settle();
+    expect(p.posts[1].body).toMatchObject({ confirm: 'busy' });
     p.go(SID2);
     await p.settle();
     p.type('and you');
@@ -397,15 +376,37 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.settle();
     p.go(SID);
     await p.settle();
-    now += 4 * 60_000;
+    await p.submit();
+    expect(p.posts[3].body).toMatchObject({ text: 'ok', retry: true });
+    expect(p.posts[3].body).not.toHaveProperty('confirm');
+    expect(p.attempts[3]).toBe(p.attempts[1]);
+    for (const n of [0, 1, 2]) expect(p.posts[n].body).not.toHaveProperty('retry');
+  });
+
+  it('the first try had arrived: it asks and keeps the text, never says Sent; once more is a new reply', async () => {
+    const ARRIVED = { status: 409, data: { ok: false, via: 'confirm-again', message: 'The first try had arrived.' } };
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => ARRIVED,
+      () => SENT,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('ok');
     await p.submit();
     await p.settle();
-    now += 6 * 60_000;
     await p.submit();
-    const [a, , b, c] = p.attempts;
-    expect(p.posts.map((x) => x.body.text)).toEqual(['do it', 'and you', 'do it', 'do it']);
-    expect([b === a, c === a]).toEqual([true, false]);
-    clock.mockRestore();
+    await p.settle();
+    expect([p.$('replyNote').textContent, p.$('replyText').value]).toEqual(['Not sent yet.', 'ok']);
+    expect([p.$('replyRisk').textContent, p.$('replyConfirmBtn').textContent]).toEqual(['The first try had arrived.', 'Send it once more']);
+    await p.confirm();
+    await p.settle();
+    expect(p.posts[2].body).not.toHaveProperty('confirm');
+    expect(p.posts[2].body).not.toHaveProperty('retry');
+    expect(p.attempts[2]).not.toBe(p.attempts[0]);
+    expect(p.$('replyNote').textContent).toMatch(/^Sent/);
   });
 
   it('half an answer is not certain; words that CodeV cannot take never arrived', async () => {
