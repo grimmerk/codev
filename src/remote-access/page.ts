@@ -48,6 +48,10 @@ export const PAGE_HTML = `<!DOCTYPE html>
   <button id="older" class="older" hidden>Load older messages</button>
   <div id="msgs"></div>
   <div id="now" class="now" hidden></div>
+  <details id="work" class="line tools" hidden>
+    <summary id="workSum"></summary>
+    <div id="workRows"></div>
+  </details>
   <p id="detailNote" class="note" hidden></p>
 </main>
 <footer id="replyBar" hidden>
@@ -148,6 +152,11 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .ask .opt .desc { display:block; font-size:12px; color:var(--dim); }
 .ask .opt.chosen .label { color:var(--idle); font-weight:600; }
 .line.turn { font-size:12px; color:var(--dim); }
+#work { padding:0 14px 12px; }
+.work { margin:6px 0; }
+.work.running { color:var(--text); }
+.work .how { display:block; font-size:12px; color:var(--dim); }
+.work a { color:var(--primary); }
 .now { padding:0 14px 12px; font-size:13px; }
 .now.working { color:var(--working); animation:pulse 1.4s infinite; }
 .now.needs-attention { color:var(--attn); font-weight:600; }
@@ -376,6 +385,32 @@ export const PAGE_JS = `
     state.drawn = next;
   }
 
+  function clock(ms) {
+    var at = new Date(ms), today = at.toDateString() === new Date().toDateString();
+    return (today ? '' : at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ') + at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function drawWork(w) {
+    $('work').hidden = !w;
+    if (!w) return;
+    var sum = [];
+    if (w.summary) sum.push('Work: ' + w.summary);
+    if (w.links.length) sum.push(w.links.length + (w.links.length === 1 ? ' link' : ' links') + ' handed over');
+    $('workSum').textContent = sum.join(' \u00b7 ');
+    var box = $('workRows'); box.textContent = '';
+    w.links.forEach(function (l) {
+      if (l.url.indexOf('https://') !== 0) return;
+      var row = el('div', 'work'), a = el('a', '', l.label);
+      a.href = l.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      row.appendChild(a); box.appendChild(row);
+    });
+    w.rows.forEach(function (r) {
+      var row = el('div', 'work' + (r.running ? ' running' : ''), r.what);
+      row.appendChild(el('span', 'how', r.word + (r.at ? ' ' + clock(r.at) : '') + (r.more ? ' \u00b7 ' + r.more : '') + (r.last ? ' \u00b7 ' + r.last : '')));
+      box.appendChild(row);
+    });
+  }
+
   function renderDetail(d, mode) {
     var main = $('detailView');
     var stick = mode === 'first' || nearBottom(main);
@@ -396,6 +431,7 @@ export const PAGE_JS = `
     state.working = d.status === 'working' ? { since: d.workingSince, step: newestStep(d.items || []) } : null;
     if (state.working) drawWorking();
     else now.textContent = asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
+    drawWork(d.work);
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
     note.hidden = (d.items || []).length > 0;
@@ -455,7 +491,7 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
-      state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      state.working = null; drawWork(null); $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {
       $('title').textContent = 'CodeV sessions';

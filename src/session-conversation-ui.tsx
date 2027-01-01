@@ -42,7 +42,10 @@ import { textSelectedIn } from './quote-reply/selection';
 import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
+import { handedByKey, SessionWork } from './session-work/SessionWork';
+import { useSessionWork } from './session-work/use-session-work';
 import type { ReplyResult } from './session-reply';
+import type { HandedItem } from './session-work-service';
 import {
   cutPrompt,
   foldToolRuns,
@@ -854,8 +857,19 @@ export const SessionConversation: FC<{
     countUse(quotes.length > 1 ? 'quote.all' : 'quote.question');
     quote(quotes);
   };
-  // What stands under the list (the Working line, the questions, a growing
-  // reply) takes its height from it: whoever was at the end stays there.
+  // Not on a card of decide mode, which is about one question.
+  const inside = useSessionWork(target.sessionId, path && !fromArchive && !isDeciding ? path : null);
+  const workShown = inside.open.work && inside.now.work.length > 0;
+  useEffect(() => {
+    if (workShown) countUse('work.list');
+  }, [workShown]);
+  const openHanded = async (item: HandedItem) => {
+    countUse('work.open');
+    const did = await window.electronAPI.openHandedOver(path ?? '', item.target).catch(() => 'gone' as const);
+    if (did === 'gone' && alive.current) setNotice('It is not there any more.');
+  };
+  // What stands under the list (the Working line, the work, the questions, a
+  // growing reply) takes its height from it: whoever was at the end stays there.
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -1211,6 +1225,12 @@ export const SessionConversation: FC<{
           if (!reply.includes(`"${nth}"`)) quoteQuestions([nth]);
           return;
         }
+        const handed = inside.open.handed ? handedByKey(inside.now.handed, e) : undefined;
+        if (handed) {
+          e.preventDefault();
+          if (!e.repeat) void openHanded(handed);
+          return;
+        }
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
@@ -1407,6 +1427,8 @@ export const SessionConversation: FC<{
       </div>
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
+
+      {!isDeciding && <SessionWork now={inside.now} open={inside.open} onFold={inside.fold} onOpen={(item) => void openHanded(item)} />}
 
       <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} deciding={isDeciding} />
 

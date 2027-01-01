@@ -19,8 +19,10 @@ import type { ClaudeSession } from '../claude-session-utility';
 import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
 import { readAllStatuses } from '../session-status-hooks';
 import { readTurnState } from '../session-turn-service';
+import { sessionWork } from '../session-work-service';
 import { createRemoteAccessController, EnableOptions } from './controller';
 import { createPhoneReader } from './phone-items';
+import { phoneWork } from './phone-work';
 import { featureUse } from '../main/ipc/feature-use';
 import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
 import type { RemoteTranscript } from './server';
@@ -171,6 +173,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   }
   const turn =
     isLive !== false && identity.transcriptPath ? await readTurnState(id, identity.transcriptPath) : null;
+  const work = identity.transcriptPath ? await sessionWork.read(id, identity.transcriptPath, true).then(phoneWork).catch((): null => null) : null;
   // Claude Code's own word beats the hook's file, which may have missed an event or be off.
   if (turn?.state === 'running') status = 'working';
   else if (turn?.state === 'waiting') status = 'needs-attention';
@@ -184,6 +187,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     workingSince: turn?.state === 'running' ? turn.startedAt : null,
     items,
     hasMore,
+    work,
     expired,
   };
 };

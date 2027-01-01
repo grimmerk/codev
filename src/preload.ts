@@ -283,6 +283,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setFeatureUse: (on: boolean) => ipcRenderer.invoke('set-feature-use', on),
   showFeatureUse: () => ipcRenderer.invoke('show-feature-use'),
   openQuestions: (file: string) => ipcRenderer.invoke('open-questions', file),
+  sessionWork: (sessionId: string, file: string, steps: boolean) => ipcRenderer.invoke('session-work', sessionId, file, steps),
+  openHandedOver: (file: string, target: string) => ipcRenderer.invoke('session-work-open', file, target),
   pathForFile: (file: File) => webUtils.getPathForFile(file),
   saveReplyImage: (bytes: Uint8Array) => ipcRenderer.invoke('save-reply-image', bytes),
   transcriptTail: (file: string, after: number, maxGap?: number) =>
