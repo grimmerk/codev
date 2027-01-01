@@ -162,6 +162,7 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .ask .askYes { background:var(--attn); border-color:var(--attn); color:${SURFACE.list}; font-weight:600; }
 .ask .askNote:empty { display:none; }
 #askSaid { margin:0 10px 10px; font-size:13px; color:var(--dim); }
+#askSaid .outcome { white-space:pre-wrap; word-break:break-word; }
 #askSaid .kept { margin-top:6px; padding:8px 11px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
 #askSaid .words { white-space:pre-wrap; word-break:break-word; max-height:30vh; overflow-y:auto; margin:4px 0 8px; -webkit-user-select:text; user-select:text; }
 button:focus-visible, textarea:focus-visible, summary:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
@@ -398,7 +399,8 @@ export const PAGE_JS = `
         words.appendChild(el('span', 'label', o.label));
         if (o.description) words.appendChild(el('span', 'desc', o.description));
         b.addEventListener('click', function () {
-          if (state.busy || !settled()) return;
+          // Not state.busy: a reply on its way, also one to another session, sends nothing that a choice here could change.
+          if (a.posting || !settled()) return;
           var c = a.choices[n], had = c.picked.indexOf(i) >= 0;
           var rest = c.picked.filter(function (x) { return x !== i; });
           c.picked = q.multiSelect ? (had ? rest : rest.concat(i).sort()) : (had ? [] : [i]);
@@ -445,7 +447,8 @@ export const PAGE_JS = `
     // One POST. The first tap has no key and sends nothing: CodeV answers with the words
     // it would send and a key for them, and only the second tap brings that back.
     function post(key) {
-      if (state.busy || !settled() || state.ask !== a) return;
+      if (a.posting || !settled() || state.ask !== a) return;
+      if (state.busy) { note.textContent = 'Not sent yet: what you sent before is still on its way. Tap again in a moment.'; return; }
       a.began = true;
       sendAnswer(a, key, ask.questions.map(function (q, n) { return used(q, a.choices[n]); }));
     }
@@ -466,7 +469,8 @@ export const PAGE_JS = `
     a.card.busy(true); a.card.note.textContent = key ? 'Sending\\u2026' : 'Looking\\u2026';
     var body = { id: a.session, request: a.id, nonce: a.nonce, choices: choices };
     if (key) body.confirm = key;
-    var waits = true;
+    if (key) a.tries = (a.tries || 0) + 1;
+    var waits = true, words = a.words;
     // Once: the page is free again, for whatever is sent next.
     function free() {
       waits = false; clearTimeout(timer);
@@ -487,14 +491,15 @@ export const PAGE_JS = `
       // Late, but it says what is true: an uncertain word is taken back. A later tap may have settled it already.
       if (a.done) return;
       if (d.ok || d.via === 'over') {
-        over(a, d.ok ? '\\u2713 ' + d.message : a.unsure ? MAYBE : d.message, d.ok);
+        // Another answer went out after one that got no reply: this is the one that counted.
+        over(a, d.ok ? '\\u2713 ' + d.message + (a.tries > 1 && words ? '\\nThis answer counted:\\n' + words : '') : a.unsure ? MAYBE : d.message, d.ok);
         setTimeout(function () { loadDetail('poll'); }, 1000);
         return;
       }
       if (late) return;
       // The Mac still has the question, and a poll had not: ask again what is open.
       if (a.left) { a.left = false; unsay(a); state.detailKey = ''; return a.session === state.id ? loadDetail('poll') : undefined; }
-      if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.card.ask(d.message); }
+      if (d.via === 'confirm-answer' && state.ask === a) { a.askedAt = Date.now(); a.key = d.key; a.words = d.message.split('\\n').slice(1).join('\\n'); a.card.ask(d.message); }
       else a.card.note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
     }).catch(function (e) { if (waits) lost(e && e.message || String(e)); });
   }

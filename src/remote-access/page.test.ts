@@ -599,6 +599,23 @@ describe('remote page: an open question is answered there, with a second tap', (
     expect(p.posts).toHaveLength(2);
   });
 
+  it('a reply is still on its way: an option can be chosen all the same, and Send says why it waits', async () => {
+    let arrived: (v: unknown) => void = () => undefined;
+    const p = await open((body) => ('text' in body ? (new Promise((r) => (arrived = r)) as never) : CONFIRM));
+    p.type('one moment');
+    await p.submit();
+    await p.opt(1);
+    expect(p.find('opt').map((e) => e.attrs['aria-checked'])).toEqual(['false', 'true', 'false', 'false']);
+    await p.send();
+    expect(p.posts.map((x) => x.path)).toEqual(['/api/reply']);
+    expect(p.find('askNote')[0].textContent).toContain('still on its way');
+    arrived({ status: 200, data: { ok: true, via: 'tty' } });
+    await p.settle();
+    await p.settle();
+    await p.send();
+    expect([p.posts[1]?.path, p.find('askConfirm')[0].hidden]).toEqual(['/api/answer', false]);
+  });
+
   it('a double tap on Send is one first tap, never the second', async () => {
     let release: (v: unknown) => void = () => undefined;
     const p = await open((body) => (body.confirm ? DONE : (new Promise((r) => (release = r)) as never)));
@@ -902,6 +919,24 @@ describe('remote page: an open question is answered there, with a second tap', (
       await p.settle();
       await p.settle();
       expect([p.$('replySend').disabled, p.find('askConfirm')[0].hidden]).toEqual([false, false]);
+    });
+
+    it('another answer is sent, and the first had arrived after all: it names the one that counted', async () => {
+      const late: ((v: unknown) => void)[] = [];
+      const other = { status: 409, data: { ...CONFIRM.data, message: 'Send this answer?\nWhich color?\n\u2192 Red' } };
+      const p = await open((body) => (body.confirm ? (new Promise((r) => late.push(r)) as never) : p.posts.length === 1 ? CONFIRM : other));
+      await p.opt(1);
+      await p.send();
+      await p.yes(); // nobody answers
+      await p.after(WAIT);
+      await p.opt(0);
+      await p.send();
+      await p.yes();
+      late[0](DONE);
+      await p.settle();
+      await p.settle();
+      expect(p.$('askSaid').all).toContain('\u2713 Sent.\nThis answer counted:\nWhich color?\n\u2192 Blue');
+      expect(p.$('askSaid').all).not.toContain('Red');
     });
 
     it('once it is not certain it stays so: also after Cancel, and when the next first tap is lost', async () => {

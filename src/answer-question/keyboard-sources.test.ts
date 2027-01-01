@@ -48,6 +48,7 @@ const KNOWN: Record<string, [piece: string, reason: string][]> = {
   'session-panel/use-session-panel.ts': [
     ["closest('[data-session-panel]')) opts.searchBoxRef.current?.focus();", '⇧⌘P hides the panel: the person leaves it, and the list has the keys'],
     ['      box?.focus();', 'goal: sessions, by an arrow'],
+    ['      opts.searchBoxRef.current?.focus();', 'goal: sessions, by a letter after another app'],
   ],
   'decide/DecideView.tsx': [
     ['main.current?.focus()', 'no card is left: a button that opens nothing but another round'],

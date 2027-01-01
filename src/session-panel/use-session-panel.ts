@@ -230,6 +230,8 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   // One listener, ahead of React's: the keys work from the search box and
   // from the panel, without a branch in the search box's own handler.
   const keysRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  /** Another app was in front since the last press of the mouse, and the person had not been writing an own answer. */
+  const wasAway = useRef(false);
   keysRef.current = (e) => {
     if (!opts.onSessionsTab) return;
     const isToggle = e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p';
@@ -264,6 +266,13 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
       box?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, bubbles: true, cancelable: true }));
       return;
     }
+    const letter = /^\p{L}$/u.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing;
+    if (visible && inPanel && letter && wasAway.current && keyboardGoal('panel', holderOf(t), { what: 'letter after another app' }) === 'sessions') {
+      // Not prevented: the box that has the focus by now gets the letter.
+      e.stopPropagation();
+      opts.searchBoxRef.current?.focus();
+      return;
+    }
     const plainAlt = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
     if (!visible || inPanel || !plainAlt || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
     take();
@@ -273,8 +282,20 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => keysRef.current(e);
+    const onBlur = () => {
+      wasAway.current = holderOf(document.activeElement) !== 'own text';
+    };
+    const onPress = () => {
+      wasAway.current = false;
+    };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('pointerdown', onPress, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerdown', onPress, true);
+    };
   }, [enabled]);
 
   return {
