@@ -50,7 +50,7 @@ Over 14 days of real transcripts (Claude Code 2.1.35x, 2027-01-02, totals only):
 | The 17 without | open when their session's process ended; 15 of them waited for their own work |
 | Agents that wrote anything after the notice of their end | 0 of 583 |
 | Copies of one notice | the same text in 2,000 of 2,000; as an `attachment` also the time it came |
-| A first look at one day | median 5 ms, 90 % under 35 ms, 1.2 s for the busiest day (a transcript of 193 MB), in slices |
+| A first look at one day | median 7 ms, 90 % under 60 ms, at most 1.7 s (413 transcripts, a busy Mac), in slices |
 
 A notice names the call of its run in two of three cases. For the others the time decides.
 

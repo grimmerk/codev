@@ -123,8 +123,8 @@ describe('the work of a session', () => {
     const first = notice('a1', 'completed', 'Agent "Fix it" finished');
     const log = logOf(agent(0, 'a1', 'Fix it'), queued(5, first), again(6, 'a1', 'use-again'));
     expect(workItems(log, SESSION, ms(-60))[0]).toMatchObject({ state: 'running', startedAt: ms(6), endedAt: null });
-    // By the call it names, though its time looks newer.
-    const late = logOf(agent(0, 'a1', 'Fix it'), queued(5, first), again(6, 'a1', 'use-again'), read(7, first));
+    // By the call it names, though its time looks newer and it stood in no queue.
+    const late = logOf(agent(0, 'a1', 'Fix it'), again(6, 'a1', 'use-again'), read(7, first));
     expect(shown(late)).toEqual([['a1', 'running', 'Fix it', '']]);
     // By its time, when it names no call that is known.
     const byTime = logOf(agent(0, 'a1', 'Fix it'), again(6, 'a1', 'use-again'), read(7, notice('a1', 'completed', 'Agent "Fix it" finished', 'nobody'), 5));
