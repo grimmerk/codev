@@ -28,9 +28,9 @@ const COLOR: Record<ShownWork['state'], string> = {
 
 const KINDS = { agent: 'agent', command: 'command' } as const;
 
-/** ⌥⌘1 to ⌥⌘9 open the first nine. By the key's place: with ⌥ it types another sign. */
-export const handedByKey = (handed: readonly HandedItem[], e: { metaKey: boolean; altKey: boolean; ctrlKey: boolean; shiftKey: boolean; code: string }): HandedItem | undefined =>
-  e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? handed[Number(e.code.slice(5)) - 1] : undefined;
+/** Which of the results ⌥⌘1 to ⌥⌘9 means, from 0; null for another key. By the key's place: with ⌥ it types another sign. */
+export const handedKey = (e: { metaKey: boolean; altKey: boolean; ctrlKey: boolean; shiftKey: boolean; code: string }): number | null =>
+  e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) - 1 : null;
 
 // A press here must not take the focus out of the reply box.
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();

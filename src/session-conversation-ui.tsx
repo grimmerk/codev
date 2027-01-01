@@ -42,7 +42,7 @@ import { textSelectedIn } from './quote-reply/selection';
 import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
-import { handedByKey, SessionWork } from './session-work/SessionWork';
+import { handedKey, SessionWork } from './session-work/SessionWork';
 import { useSessionWork } from './session-work/use-session-work';
 import type { ReplyResult } from './session-reply';
 import type { HandedItem } from './session-work-service';
@@ -1225,10 +1225,11 @@ export const SessionConversation: FC<{
           if (!reply.includes(`"${nth}"`)) quoteQuestions([nth]);
           return;
         }
-        const handed = inside.open.handed ? handedByKey(inside.now.handed, e) : undefined;
-        if (handed) {
+        const place = inside.open.handed ? handedKey(e) : null;
+        if (place !== null) {
           e.preventDefault();
-          if (!e.repeat) void openHanded(handed);
+          const item = inside.now.handed[place];
+          if (item && !e.repeat) void openHanded(item);
           return;
         }
         if (inPanel) {

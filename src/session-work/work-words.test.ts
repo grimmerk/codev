@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HandedItem, ShownWork } from '../session-work-service';
-import { handedByKey } from './SessionWork';
+import type { ShownWork } from '../session-work-service';
+import { handedKey } from './SessionWork';
 import { lastWords, nameOf, stateWords, tookWords, workCounts } from './work-words';
 
 const day = new Date(2027, 0, 2, 12);
@@ -43,12 +43,10 @@ describe('the words of the work', () => {
   });
 
   it('opens the nth with ⌥⌘ and its number, and with no other key', () => {
-    const handed = ['/a', '/b'].map((target): HandedItem => ({ target, kind: 'path', about: '', at: 1, click: 'open' }));
     const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: 'Digit2' };
-    expect(handedByKey(handed, key)?.target).toBe('/b');
-    expect(handedByKey(handed, { ...key, code: 'Digit3' })).toBeUndefined();
+    expect(handedKey(key)).toBe(1);
     // ⌘2 quotes the second question.
-    expect(handedByKey(handed, { ...key, altKey: false })).toBeUndefined();
-    expect(handedByKey(handed, { ...key, code: 'KeyB' })).toBeUndefined();
+    expect(handedKey({ ...key, altKey: false })).toBeNull();
+    expect(handedKey({ ...key, code: 'Digit0' })).toBeNull();
   });
 });

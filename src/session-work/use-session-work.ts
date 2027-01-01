@@ -59,7 +59,7 @@ export const useSessionWork = (
     open,
     fold: (list) => {
       store(OPEN_KEY[list], open[list] ? '0' : '1');
-      setOpen({ ...open, [list]: !open[list] });
+      setOpen((was) => ({ ...was, [list]: !open[list] }));
     },
   };
 };
