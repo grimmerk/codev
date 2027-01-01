@@ -431,11 +431,11 @@ export const PAGE_JS = `
     state.working = d.status === 'working' ? { since: d.workingSince, step: newestStep(d.items || []) } : null;
     if (state.working) drawWorking();
     else now.textContent = asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
-    drawWork(d.work);
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
     note.hidden = (d.items || []).length > 0;
     note.textContent = 'No conversation text yet.';
+    drawWork(d.work);
     if (mode === 'older') main.scrollTop = prevTop + (main.scrollHeight - prevHeight);
     else if (stick) main.scrollTop = main.scrollHeight;
     setReplyState();
@@ -491,7 +491,8 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
-      state.working = null; drawWork(null); $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      drawWork(null);
       loadDetail('first');
     } else {
       $('title').textContent = 'CodeV sessions';
