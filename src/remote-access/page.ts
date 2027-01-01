@@ -175,7 +175,7 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, lost: null, missed: [], drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, lost: {}, missed: [], drawn: {}, open: {}, visit: 0 };
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -184,7 +184,7 @@ export const PAGE_JS = `
   // pasted: sessions into whose draft something long came at once (noteEdit).
   // Claude Code marks such text, and a reply that may hold it stays marked.
   // missed: replies whose bad answer came after the person had left: { id, title, said }. They stay until their session is opened.
-  // lost: the last reply whose answer has not come: { same: what it was, attempt: its name }.
+  // lost: by session id, the last reply whose answer has not come: its text, what was confirmed, its name and when.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -482,12 +482,21 @@ export const PAGE_JS = `
     $('replyConfirm').hidden = false;
   }
 
+  // As long as CodeV itself takes the same words for the same reply (session-reply.ts).
+  var SAME_TRY_MS = 5 * 60000;
+
   // One POST. confirm is undefined on the first tap, 'busy' (with the state it
   // confirms) or 'resume' on the second.
   function sendReply(text, confirm, confirmState) {
     var id = state.id;
     if (!text.trim() || !id || state.busy || state.expired || !state.loaded) return Promise.resolve();
     state.busy = true; setReplyState();
+    // The same words after a request that failed are the same try (once.ts), with what was confirmed for it: a first
+    // tap without that would be a new one. Each session has its own, a reply elsewhere does not end it. Later on they are
+    // a new reply: taken for the old one, they would get its answer and never be sent.
+    var tried = state.lost[id], again = !!tried && tried.text === text && Date.now() - tried.at < SAME_TRY_MS && (!confirm || (tried.confirm === confirm && tried.state === (confirmState || '')));
+    if (!again) tried = state.lost[id] = { text: text, confirm: confirm, state: confirmState || '', attempt: newAttempt() };
+    confirm = tried.confirm; confirmState = tried.state; tried.at = Date.now();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var title = $('title').textContent;
     var body = { id: id, text: text };
@@ -495,16 +504,14 @@ export const PAGE_JS = `
     if (!state.pasted[id]) body.typed = true;
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
-    // The same words after a request that failed are the same try (once.ts).
-    var same = [id, text, confirm || '', body.state || ''].join('\\n');
-    var again = !!state.lost && state.lost.same === same;
-    if (!again) state.lost = { same: same, attempt: newAttempt() };
-    body.attempt = state.lost.attempt;
+    body.attempt = tried.attempt;
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
-      // Not what became of the reply, but 'wait a minute', or an error on the way: it says nothing about a try that got no answer.
-      if (typeof d.ok !== 'boolean' && (again || r.status >= 500)) throw { answered: d.error || 'HTTP ' + r.status };
-      state.lost = null;
+      // Without 'ok' it is not what became of the reply. CodeV's own refusal (4xx) is certain, but 'wait a minute' says
+      // nothing about an earlier try; words it cannot take at all (400, 413) never arrived. Anything else is an error on the way.
+      var refused = r.status === 400 || r.status === 413 || (!again && r.status > 400 && r.status < 500);
+      if (typeof d.ok !== 'boolean' && !refused) throw { answered: d.error || 'HTTP ' + r.status };
+      delete state.lost[id];
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }

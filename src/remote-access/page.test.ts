@@ -5,7 +5,7 @@
  * createElement, textContent, hidden, value, disabled and event listeners.
  */
 import * as vm from 'vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { PAGE_HTML, PAGE_JS } from './page';
 
@@ -351,6 +351,74 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.submit();
     await p.settle();
     expect(p.$('replyNote').textContent).toMatch(refusal.status === 429 ? /^Not sent/ : /^Not certain/);
+  });
+
+  it('a confirmed send that broke is asked for again as it was: a first tap would be a second sending', async () => {
+    const answers: (() => unknown)[] = [
+      () => BUSY,
+      () => {
+        throw new TypeError('Load failed');
+      },
+      () => SENT,
+      () => SENT,
+    ];
+    const p = loadPage(() => answers.shift()!() as never);
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.confirm();
+    await p.settle();
+    await p.submit();
+    await p.settle();
+    expect(p.posts[2].body).toEqual(p.posts[1].body);
+    expect(p.posts[2].body).toMatchObject({ confirm: 'busy', state: 'working' });
+    // It is settled: the same words are a new reply, and not confirmed.
+    p.type('do it');
+    await p.submit();
+    expect(p.posts[3].body).not.toHaveProperty('confirm');
+    expect(p.attempts[3]).not.toBe(p.attempts[2]);
+  });
+
+  it('a try that broke is still the same one after a reply to another session, and a new reply minutes later', async () => {
+    let now = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const p = loadPage((body) => {
+      if (body.id === SID) throw new TypeError('Load failed');
+      return SENT;
+    });
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.settle();
+    p.go(SID2);
+    await p.settle();
+    p.type('and you');
+    await p.submit();
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    now += 4 * 60_000;
+    await p.submit();
+    await p.settle();
+    now += 6 * 60_000;
+    await p.submit();
+    const [a, , b, c] = p.attempts;
+    expect(p.posts.map((x) => x.body.text)).toEqual(['do it', 'and you', 'do it', 'do it']);
+    expect([b === a, c === a]).toEqual([true, false]);
+    clock.mockRestore();
+  });
+
+  it('half an answer is not certain; words that CodeV cannot take never arrived', async () => {
+    const answers = [{ status: 200, data: {} }, { status: 400, data: { error: 'reply too long' } }];
+    const p = loadPage(() => answers.shift()!);
+    await p.settle();
+    p.type('do it');
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not certain: HTTP 200/);
+    await p.submit();
+    await p.settle();
+    expect(p.$('replyNote').textContent).toMatch(/^Not sent: reply too long/);
   });
 
   it('Cancel hides the confirmation and sends nothing', async () => {
