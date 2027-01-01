@@ -25,15 +25,16 @@ const bash = (min: number, use: string, input: object) => ({
 });
 const command = (min: number, id: string, session?: string) => result(min, `use-${id}`, { stdout: '', stderr: '', backgroundTaskId: id, backgroundOutputPath: out(id, session) });
 const again = (min: number, id: string, use: string) => result(min, use, { success: true, message: `Resuming agent ${id}`, resumedAgentId: id });
-const notice = (id: string, status: string, summary: string, use = `use-${id}`) =>
-  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>${use}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n<result>It said <status>failed</status></result>\n</task-notification>`;
-/** The same notice, as it comes in while the session is busy, and as the session reads it later. */
+const notice = (id: string, status: string, summary: string, use = `use-${id}`, tookMs = 1) =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>${use}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n<result>It said <status>failed</status></result>\n<usage><duration_ms>${tookMs}</duration_ms></usage>\n</task-notification>`;
+/** The same notice, as it comes in while the session is busy, and as the session reads it later: in its turn, or as the start of one. */
 const queued = (min: number, text: string) => ({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(min), content: text });
 const read = (min: number, text: string, cameAt = min) => ({
   type: 'attachment',
   timestamp: iso(min),
   attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: text, timestamp: iso(cameAt) },
 });
+const starts = (min: number, text: string) => ({ type: 'user', timestamp: iso(min), origin: { kind: 'task-notification' }, message: { role: 'user', content: text } });
 const reply = (min: number, text: string, stop_reason = 'end_turn') => ({
   type: 'assistant',
   timestamp: iso(min),
@@ -104,6 +105,20 @@ describe('the work of a session', () => {
     expect(shown(logOf(agent(0, 'a1', 'Build it'), queued(5, waits), queued(9, notice('a1', 'completed', 'Agent "Build it" finished'))))).toEqual([['a1', 'finished', 'Build it', '']]);
   });
 
+  it('takes the newest word of an agent that waits twice, and no old one that is read after the end', () => {
+    const waits = (tookMs: number) => notice('a1', 'completed', 'Agent "Build it" is waiting on its own background work', undefined, tookMs);
+    const twice = logOf(agent(0, 'a1', 'Build it'), queued(5, waits(5)), read(6, waits(5), 5), queued(30, waits(30)));
+    expect(workItems(twice, SESSION, ms(-60))[0]).toMatchObject({ state: 'waiting', endedAt: ms(30) });
+    const done = notice('a1', 'completed', 'Agent "Build it" finished');
+    for (const late of [read(60, waits(5), 5), starts(60, waits(5))]) {
+      const log = logOf(agent(0, 'a1', 'Build it'), queued(5, waits(5)), queued(9, done), late);
+      expect(workItems(log, SESSION, ms(-60))[0]).toMatchObject({ state: 'finished', endedAt: ms(9) });
+    }
+    // Also when it stood in no queue: its time says that it is old.
+    const unseen = logOf(agent(0, 'a1', 'Build it'), queued(9, done), read(60, waits(5), 5));
+    expect(shown(unseen)).toEqual([['a1', 'finished', 'Build it', '']]);
+  });
+
   it('runs again after a message to it, and an old notice that is read only then does not end it', () => {
     const first = notice('a1', 'completed', 'Agent "Fix it" finished');
     const log = logOf(agent(0, 'a1', 'Fix it'), queued(5, first), again(6, 'a1', 'use-again'));
@@ -119,7 +134,7 @@ describe('the work of a session', () => {
   });
 
   it('leaves out what another session started, unless its end is here too', () => {
-    const copied = logOf(agent(0, 'a1', 'Of the other', OTHER), command(0, 'b1', OTHER), queued(4, notice('b1', 'completed', 'Background command "x" completed (exit code 0)')));
+    const copied = logOf(agent(0, 'a1', 'Of the other', OTHER), command(0, 'b1', OTHER), read(4, notice('b1', 'completed', 'Background command "x" completed (exit code 0)')));
     expect(shown(copied).map(([id]) => id)).toEqual(['b1']);
   });
 
@@ -142,8 +157,13 @@ describe('the work of a session', () => {
   });
 
   it('knows an end whose start was not read, by the words of the notice', () => {
-    const log = logOf(queued(3, notice('a9', 'completed', 'Agent "Count &lt;b&gt; tags" finished')));
+    const log = logOf(read(3, notice('a9', 'completed', 'Agent "Count &lt;b&gt; tags" finished')));
     expect(workItems(log, SESSION, ms(0))[0]).toMatchObject({ id: 'a9', kind: 'agent', what: 'Count <b> tags', state: 'finished', startedAt: null, endedAt: ms(3) });
+  });
+
+  it('leaves out the commands of its agents, whose notices pass by unread, and watchers', () => {
+    const log = logOf(queued(3, notice('b7', 'completed', 'Background command "Of an agent" completed (exit code 0)')), read(4, notice('b8', 'completed', 'Monitor "The log" stream ended')));
+    expect(shown(log)).toEqual([]);
   });
 
   it('takes neither an event of a watcher nor the words of the person for an end', () => {

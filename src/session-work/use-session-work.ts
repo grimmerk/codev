@@ -20,7 +20,7 @@ const readOpen = (list: WorkList): boolean => {
   }
 };
 
-const NOTHING: SessionWork = { work: [], handed: [], partial: false };
+const NOTHING: SessionWork = { work: [], handed: [], partial: false, more: false };
 
 export const useSessionWork = (
   sessionId: string,

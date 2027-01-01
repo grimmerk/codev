@@ -13,10 +13,13 @@
  * - **A new run** of an agent that had stopped is a SendMessage whose result
  *   has `resumedAgentId`.
  * - **An end** is a `<task-notification>` with the task's id and a status. It
- *   is written two or three times: when it comes (`queue-operation`) and when
- *   the session reads it (an `attachment`, or a `user` record), which can be
- *   after the same agent was sent on again. So an end counts for the run it
- *   names, or for the one that had begun by its time.
+ *   is written two or three times, each time with the same text: when it comes
+ *   (`queue-operation`) and when the session reads it (an `attachment`, or a
+ *   `user` record), which can be after a newer notice, or after the same agent
+ *   was sent on again. So a copy changes nothing, and an end counts for the
+ *   run it names, or for the one that had begun by its time.
+ * - The notices for the commands of an AGENT pass through the same queue, and
+ *   the session never reads them: they are not its work.
  * - **A stopped command** has no such notice: only the result of `TaskStop`.
  * - An agent that `is waiting on its own background work` has the status
  *   `completed` all the same. It is not done.
@@ -26,6 +29,8 @@
  *
  * Pure: no fs. `session-work-service.ts` reads the files.
  */
+import { createHash } from 'crypto';
+
 import { Named, namedIn } from './handed-over';
 import { piecesOfRecord, tagged, timeOfRecord } from './transcript-record';
 
@@ -60,6 +65,8 @@ interface Task extends WorkItem {
   owner: string | null;
   /** Where a command writes its output. */
   output: string | null;
+  /** The notices that were counted. */
+  seen: Set<string>;
 }
 
 export type WorkEvent =
@@ -68,7 +75,20 @@ export type WorkEvent =
   | { type: 'start'; kind: 'agent' | 'command'; id: string; use: string; what: string; at: number; output: string | null }
   | { type: 'again'; id: string; use: string; at: number }
   | { type: 'stop'; id: string; what: string; at: number }
-  | { type: 'end'; ids: string[]; use: string; at: number; state: 'waiting' | 'finished' | 'failed' | 'stopped'; why: string; kind: 'agent' | 'command'; what: string }
+  | {
+      type: 'end';
+      ids: string[];
+      use: string;
+      at: number;
+      state: 'waiting' | 'finished' | 'failed' | 'stopped';
+      why: string;
+      /** What the notice is about, in its words; null when it does not say. */
+      about: { kind: 'agent' | 'command'; what: string } | null;
+      /** The session has read it, so it is about its own work. */
+      isRead: boolean;
+      /** Tells its copies from another notice. */
+      mark: string;
+    }
   /** A pull request this session made: a link to it is a result, a link to another one is not. */
   | { type: 'made'; url: string }
   /** What a reply to the person names. */
@@ -121,7 +141,7 @@ const reasonOf = (summary: string): string => {
   return failed ? oneLine(failed[1]) : '';
 };
 
-const endOf = (text: string, at: number): WorkEvent[] => {
+const endOf = (text: string, at: number, isRead: boolean): WorkEvent[] => {
   const status = tagged(text, 'status');
   // Without a status it is a word on the way, not an end.
   if (!status) return [];
@@ -147,8 +167,9 @@ const endOf = (text: string, at: number): WorkEvent[] => {
       at,
       state,
       why: reasonOf(summary),
-      kind: said ? (said[1] === 'Agent' ? 'agent' : 'command') : ids[0].startsWith('a') ? 'agent' : 'command',
-      what: said ? oneLine(said[2]) : '',
+      about: said && { kind: said[1] === 'Agent' ? 'agent' : 'command', what: oneLine(said[2]) },
+      isRead,
+      mark: createHash('sha1').update(text.trim()).digest('hex'),
     },
   ];
 };
@@ -168,7 +189,7 @@ export const workEvents = (record: unknown): WorkEvent[] => {
   if (!r || typeof r !== 'object' || r.isSidechain) return [];
   const at = Date.parse(timeOfRecord(r)) || 0;
   const notice = noticeOf(r);
-  if (notice) return endOf(notice, at);
+  if (notice) return endOf(notice, at, r.type !== 'queue-operation');
 
   if (r.type === 'assistant') {
     const out: WorkEvent[] = [];
@@ -223,7 +244,7 @@ const MAX_CALLS = 200;
 const ownerOf = (output: string | null): string | null => /\/([0-9a-f-]{36})\/tasks\/[^/]+$/.exec(output ?? '')?.[1] ?? null;
 
 const unheard = (id: string, kind: 'agent' | 'command'): Task => ({
-  id, kind, what: '', state: 'running', startedAt: null, endedAt: null, why: '', runs: [], owner: null, output: null,
+  id, kind, what: '', state: 'running', startedAt: null, endedAt: null, why: '', runs: [], owner: null, output: null, seen: new Set(),
 });
 
 /** One more event, in the order of the file. Changes `log`. */
@@ -267,15 +288,17 @@ export const addWorkEvent = (log: WorkLog, e: WorkEvent): void => {
     }
     case 'end':
       for (const id of e.ids) {
-        const t = log.tasks.get(id) ?? { ...unheard(id, e.kind), what: e.what };
+        const t = log.tasks.get(id) ?? (e.isRead && e.about ? unheard(id, e.about.kind) : null);
+        if (!t || t.seen.has(e.mark)) continue;
         log.tasks.set(id, t);
+        t.seen.add(e.mark);
         // Of an earlier run, read only now: this one goes on.
         const run = t.runs.indexOf(e.use);
         if (run >= 0 && run < t.runs.length - 1) continue;
-        if (t.startedAt !== null && e.at < t.startedAt) continue;
-        // Said again, or stopped by a call before: when it ended stays.
-        if (t.state === e.state && t.endedAt !== null) continue;
-        Object.assign(t, { state: e.state, endedAt: e.at, why: e.why, what: t.what || e.what });
+        if (e.at < Math.max(t.startedAt ?? 0, t.endedAt ?? 0)) continue;
+        // Stopped by a call, which its notice only confirms: when it ended stays.
+        if (t.state === 'stopped' && e.state === 'stopped') continue;
+        Object.assign(t, { state: e.state, endedAt: e.at, why: e.why, what: t.what || e.about?.what || '' });
       }
   }
 };

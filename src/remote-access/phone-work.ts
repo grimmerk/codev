@@ -1,7 +1,8 @@
 /**
  * The background work of a session, as the phone page shows it. What must not
  * leave the Mac is dropped here, as in phone-items.ts: what a command printed,
- * the paths of files (a phone cannot open them), pages that only this Mac can
+ * what an agent said or searched for and where (`brief` has neither), the
+ * paths of files (a phone cannot open them), pages that only this Mac can
  * reach. Pure.
  */
 import { isLocalPage } from '../cli/handed-over';
@@ -33,7 +34,7 @@ export const phoneWork = ({ work, handed }: SessionWork): PhoneWork | null => {
       what: w.what || w.id,
       ...stateOf(w),
       running: w.state === 'running' || w.state === 'waiting',
-      last: w.kind === 'agent' ? (w.last?.text ?? '') : '',
+      last: w.last?.brief ?? '',
     })),
     links,
   };

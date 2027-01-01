@@ -61,6 +61,26 @@ describe('reading the day', () => {
     expect(await states(r)).toEqual(['b1 running', 'a1 finished']);
   });
 
+  it('does not read again what it has read: a change far above in the text goes unseen', async () => {
+    const r = reader();
+    const old = lines(agent(5, 'a1', 'the old words'), ...Array.from({ length: 40 }, () => reply(4, 'x'.repeat(300))));
+    fs.writeFileSync(file, old);
+    await r.read(SESSION, file, false);
+    const at = fs.openSync(file, 'r+');
+    fs.writeSync(at, old.replace('the old words', 'the new words'));
+    fs.closeSync(at);
+    fs.appendFileSync(file, lines(command(1, 'b1')));
+    expect((await r.read(SESSION, file, false)).work.map((w) => w.what)).toEqual(['the old words', '']);
+  });
+
+  it('reads a line that is longer than a slice, and goes on behind it', async () => {
+    const r = reader();
+    fs.writeFileSync(file, lines(agent(5, 'a1', 'x')));
+    await r.read(SESSION, file, false);
+    fs.appendFileSync(file, lines(reply(4, 'x'.repeat(5 * 1024 * 1024)), command(1, 'b1')));
+    expect(await states(r)).toEqual(['a1 running', 'b1 running']);
+  });
+
   it('does not read a file that did not change', async () => {
     const r = reader();
     const at = new Date(NOW - HOUR);
@@ -106,10 +126,25 @@ describe('what a running task did last', () => {
     ofAgent('a2', call(1, 'Edit', { file_path: '/Users/me/api/src/map.ts' }));
     const { work } = await reader().read(SESSION, file, true);
     expect(work.map((w) => w.last)).toEqual([
-      { text: 'Run the tests', at: NOW - HOUR },
-      { text: 'Edit map.ts', at: NOW - HOUR },
+      { text: 'Run the tests', brief: 'Run the tests', at: NOW - HOUR },
+      { text: 'Edit map.ts', brief: 'Edit map.ts', at: NOW - HOUR },
     ]);
     expect((await reader().read(SESSION, file, false)).work.every((w) => !w.last)).toBe(true);
+  });
+
+  it('has a part for the phone, without what was looked for, said or printed', async () => {
+    fs.writeFileSync(file, lines(agent(5, 'a1', '1'), agent(4, 'a2', '2'), agent(3, 'a3', '3'), command(2, 'b1')));
+    ofAgent('a1', call(1, 'Grep', { pattern: 'salary', path: '/Users/me/letters' }));
+    ofAgent('a2', call(1, 'Bash', { command: 'cat /Users/me/letters/a.txt' }));
+    ofAgent('a3', { ...reply(1, 'It is in /Users/me/letters') });
+    fs.writeFileSync(output('b1'), 'token=abc\n');
+    const { work } = await reader().read(SESSION, file, true);
+    expect(work.map((w) => [w.last?.text, w.last?.brief])).toEqual([
+      ['Grep salary in /Users/me/letters', 'Grep'],
+      ['Bash cat /Users/me/letters/a.txt', 'Bash'],
+      ['It is in /Users/me/letters', ''],
+      ['token=abc', ''],
+    ]);
   });
 
   it('is the last line a command wrote', async () => {
@@ -174,6 +209,23 @@ describe('what was handed over', () => {
     expect(handed[0]).toMatchObject({ about: 'Again', at: NOW - 2 * HOUR });
   });
 
+  it('says what a click does by the file itself: behind a link, with an execute bit, a program without the name of one', async () => {
+    fs.symlinkSync(put('run.command'), path.join(home, 'git', 'maps', 'notes.md'));
+    put('tool.md', 0o755);
+    fs.mkdirSync(path.join(home, 'git', 'maps', 'Game', 'Contents'), { recursive: true });
+    fs.writeFileSync(file, lines(reply(1, ['notes.md', 'tool.md', 'Game'].map((n) => `\`~/git/maps/${n}\``).join(' '))));
+    expect((await reader().read(SESSION, file, false)).handed.map((h) => h.click)).toEqual(['show', 'show', 'show']);
+  });
+
+  it('lists forty, says that there are more, and is not filled up by what is no file', async () => {
+    const files = Array.from({ length: 45 }, (_, i) => put(`${i}.md`));
+    fs.writeFileSync(file, lines(reply(2, files.join('\n')), reply(1, Array.from({ length: 90 }, (_, i) => `/api/v1/thing-${i}`).join('\n'))));
+    const got = await reader().read(SESSION, file, false);
+    expect([got.handed.length, got.more, got.handed[0].target]).toEqual([40, true, files[0]]);
+    fs.writeFileSync(file, lines(reply(2, files.slice(0, 40).join('\n'))));
+    expect(await reader().read(SESSION, file, false)).toMatchObject({ more: false });
+  });
+
   it('has a repository only when it was made in that day', async () => {
     fs.mkdirSync(path.join(home, 'git', 'maps', '.git'));
     const named = async (hoursFromNow: number) => {
@@ -190,10 +242,13 @@ describe('what was handed over', () => {
     await new Promise((done) => server.once('listening', done));
     const { port } = server.address() as net.AddressInfo;
     fs.writeFileSync(file, lines(reply(1, `Try http://127.0.0.1:${port}/game/`)));
+    let rings = 0;
+    server.on('connection', () => rings++);
     const r = reader();
-    expect((await r.read(SESSION, file, false)).handed).toMatchObject([{ kind: 'link', click: 'open' }]);
+    for (let i = 0; i < 3; i++) expect((await r.read(SESSION, file, false)).handed).toMatchObject([{ kind: 'link', click: 'open' }]);
     await new Promise((done) => server.close(done));
-    expect((await r.read(SESSION, file, false)).handed).toEqual([]);
+    expect(rings).toBe(1);
+    expect((await reader().read(SESSION, file, false)).handed).toEqual([]);
   });
 
   it('has the pull request that one of its agents made', async () => {
@@ -201,7 +256,13 @@ describe('what was handed over', () => {
     fs.writeFileSync(file, lines(agent(3, 'a1', 'Fix it'), reply(1, `Done: ${url}, like https://github.com/acme/api/pull/7`)));
     expect((await reader().read(SESSION, file, false)).handed).toEqual([]);
     ofAgent('a1', result(2, 'g', { stdout: url, gitOperation: { pr: { number: 12, url, action: 'created' } } }));
-    expect((await reader().read(SESSION, file, false)).handed.map((h) => h.target)).toEqual([url]);
+    const r = reader();
+    expect((await r.read(SESSION, file, false)).handed.map((h) => h.target)).toEqual([url]);
+    // It goes on and makes another one.
+    const next = 'https://github.com/acme/api/pull/13';
+    fs.appendFileSync(path.join(dir, SESSION, 'subagents', 'agent-a1.jsonl'), lines(result(1, 'h', { stdout: next, gitOperation: { pr: { number: 13, url: next, action: 'created' } } })));
+    fs.appendFileSync(file, lines(reply(0.5, `And ${next}`)));
+    expect((await r.read(SESSION, file, false)).handed.map((h) => h.target)).toEqual([next, url]);
   });
 
   it('opens a document, and shows a script or what has no program', async () => {
@@ -221,6 +282,20 @@ describe('what was handed over', () => {
     expect(await r.open(file, map, does('No application knows how to open it'))).toBe('shown');
     expect(await r.open(file, 'https://claude.ai/artifact/Ab12', does())).toBe('opened');
     expect(did.splice(0)).toEqual(['open map.png', 'show play.command', 'open map.png', 'show map.png', 'browse https://claude.ai/artifact/Ab12']);
+    // A Finder alias has any name, and opens what it points to. Old ones look empty.
+    fs.writeFileSync(map, 'book\0\0\0\0mark\0\0and then where it leads', 'latin1');
+    expect(await r.open(file, map, does())).toBe('shown');
+    fs.writeFileSync(map, '');
+    expect(await r.open(file, map, does())).toBe('shown');
+    // A link that leads somewhere else by now, and the file itself is what is opened.
+    fs.rmSync(map);
+    fs.symlinkSync(hidden, map);
+    expect((await r.read(SESSION, file, false)).handed[0]).toMatchObject({ target: map, click: 'open' });
+    expect(await r.open(file, map, does())).toBe('opened');
+    fs.rmSync(map);
+    fs.symlinkSync(run, map);
+    expect(await r.open(file, map, does())).toBe('shown');
+    expect(did.splice(0)).toEqual(['show map.png', 'show map.png', 'open other.png', 'show map.png']);
     // Nobody named it, or it went away since.
     expect(await r.open(file, hidden, does())).toBe('gone');
     fs.rmSync(map);

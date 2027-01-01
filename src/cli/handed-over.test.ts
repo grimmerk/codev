@@ -13,6 +13,7 @@ describe('what a reply names', () => {
     expect(targets('Run `open ~/game/play.html` now')).toEqual(['~/game/play.html']);
     expect(targets('```\nopen ~/art/a.png "/tmp/my art/b.png" ~/art/c\\ d.png\n```')).toEqual(['~/art/a.png', '/tmp/my art/b.png', '~/art/c d.png']);
     expect(targets('[film](file:///tmp/a%20b.mp4)')).toEqual(['/tmp/a b.mp4']);
+    expect(targets('[one](</tmp/x/a b.md>) and [two]( /tmp/x/c.md "The second" )')).toEqual(['/tmp/x/a b.md', '/tmp/x/c.md']);
   });
 
   it('leaves the line number and the end of the sentence out', () => {
@@ -57,11 +58,12 @@ describe('what a reply names', () => {
     const started = performance.now();
     for (const sign of ['[', '`~/', '"/', '(/a', ' /a', '[a](']) namedIn(sign.repeat(8_000));
     namedIn('see /a/b '.repeat(2_000));
+    namedIn(`${'[a](/b '.repeat(140)}${'\t'.repeat(1_000)}\n`.repeat(40));
     expect(performance.now() - started).toBeLessThan(1500);
   });
 });
 
-const FILE: FileKind = { isDirectory: false, isFile: true, isExecutable: false, isBundle: false, repositorySince: null };
+const FILE: FileKind = { isDirectory: false, isFile: true, isExecutable: false, isBundle: false, isAlias: false, repositorySince: null };
 const FOLDER: FileKind = { ...FILE, isDirectory: true, isFile: false };
 
 describe('opening it', () => {
@@ -74,6 +76,7 @@ describe('opening it', () => {
     for (const f of ['a.command', 'a.sh', 'a.py', 'a.js', 'a.app', 'a.pkg', 'a.dmg', 'a.webloc', 'a', 'a.xyz']) expect(howToOpen([`/tmp/x/${f}`], FILE)).toBe('show');
     expect(howToOpen(['/tmp/x/a.md'], { ...FILE, isExecutable: true })).toBe('show');
     expect(howToOpen(['/tmp/x/a.md'], { ...FILE, isFile: false })).toBe('show');
+    expect(howToOpen(['/tmp/x/a.md'], { ...FILE, isAlias: true })).toBe('show');
   });
 
   it('shows a folder that is a program', () => {

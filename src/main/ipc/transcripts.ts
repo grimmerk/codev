@@ -151,7 +151,7 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
       });
     } catch (error) {
       console.error('[session-work-open]', error);
-      return 'gone';
+      return 'failed';
     }
   });
 

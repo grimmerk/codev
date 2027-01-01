@@ -20,7 +20,7 @@ export interface Named {
 }
 
 const URL_RE = /https?:\/\/[^\s`"'<>|…，。、；：（）「」『』【】《》)\]]+/g;
-const MARKDOWN_LINK = /\[([^\]\n]*)\]\(\s*<?([^)\n>]+?)>?(?:\s+"[^"\n]*")?\s*\)/g;
+const MARKDOWN_LINK = /\[([^\]\n]*)\]\(([^)\n]*)\)/g;
 const CODE = /`([^`\n]+)`/g;
 const QUOTED = /(["'])((?:~\/|\/)[^"'\n]+)\1/g;
 /** Up to a space, or a sign that closes a sentence or a bracket; `\ ` is a space in a command. */
@@ -128,7 +128,9 @@ export const namedIn = (text: string): Named[] => {
       });
     };
     const path = (p: string | null): Omit<Named, 'about'> | null => (p ? { target: p, kind: 'path' } : null);
-    take(MARKDOWN_LINK, ([, label, to]) => {
+    take(MARKDOWN_LINK, ([, label, inside]) => {
+      // `(<path with spaces> "title")`
+      const to = inside.replace(/"[^"]*"\s*$/, '').trim().replace(/^<(.*)>$/, '$1');
       const named = /^https?:/.test(to) ? linkOf(to) : path(pathOf(to));
       return named && { named, label: wordsOf(label) };
     });
@@ -175,6 +177,8 @@ export interface FileKind {
   isExecutable: boolean;
   /** A folder that has `Contents` in it: a program or another bundle, whatever its name. */
   isBundle: boolean;
+  /** A file that is not what its name says: a Finder alias, which opens something else, or an empty one, as old aliases are. */
+  isAlias: boolean;
   /** When the folder was made, if it is a whole repository or worktree; else null. */
   repositorySince: number | null;
 }
@@ -193,7 +197,7 @@ const extensionOf = (p: string): string => /[^/.][^/]*\.([^./]+)\/*$/.exec(p)?.[
  */
 export const howToOpen = (names: readonly string[], kind: FileKind): 'open' | 'show' => {
   if (kind.isDirectory) return !kind.isBundle && names.every((n) => !/[a-z]/.test(extensionOf(n))) ? 'open' : 'show';
-  return kind.isFile && !kind.isExecutable && names.every((n) => DOCUMENTS.has(extensionOf(n))) ? 'open' : 'show';
+  return kind.isFile && !kind.isExecutable && !kind.isAlias && names.every((n) => DOCUMENTS.has(extensionOf(n))) ? 'open' : 'show';
 };
 
 /**

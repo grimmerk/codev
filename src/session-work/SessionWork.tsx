@@ -15,7 +15,7 @@ import { lastWords, nameOf, stateWords, tookWords, workCounts } from './work-wor
 
 const oneLine = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const;
 const plain = { background: 'transparent', border: 'none', padding: '1px 0', fontFamily: 'inherit', fontSize: FONT.sm, textAlign: 'left', cursor: 'pointer' } as const;
-const list = { listStyle: 'none', margin: '2px 0 3px', padding: '2px 0', maxHeight: '26vh', overflowY: 'auto', background: SURFACE.list, borderRadius: RADIUS.control } as const;
+const list = { listStyle: 'none', margin: '2px 0 3px', padding: '2px 0', overflowY: 'auto', background: SURFACE.list, borderRadius: RADIUS.control } as const;
 
 const COLOR: Record<ShownWork['state'], string> = {
   running: STATE.working.text,
@@ -39,7 +39,7 @@ const WorkRow: FC<{ item: ShownWork }> = ({ item }) => {
   const last = lastWords(item);
   const what = item.what || item.id;
   return (
-    <li style={{ padding: '2px 8px' }} title={[what, stateWords(item), tookWords(item), last && `Last: ${last}`].filter(Boolean).join('\n')}>
+    <li onMouseDown={keepFocus} style={{ padding: '2px 8px' }} title={[what, stateWords(item), tookWords(item), last && `Last: ${last}`].filter(Boolean).join('\n')}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
         <span style={{ color: HINT_TEXT_COLOR, width: '56px', flexShrink: 0 }}>{KINDS[item.kind]}</span>
         <span style={{ flex: 1, minWidth: 0, color: item.state === 'running' || item.state === 'waiting' ? TEXT.primary : TEXT.secondary, ...oneLine }}>{what}</span>
@@ -78,9 +78,11 @@ export const SessionWork: FC<{
   onFold: (list: WorkList) => void;
   onOpen: (item: HandedItem) => void;
 }> = ({ now, open, onFold, onOpen }) => {
-  const { work, handed, partial } = now;
+  const { work, handed, partial, more } = now;
   if (!work.length && !handed.length) return null;
   const counts = workCounts(work);
+  // Both at once share the room, or a small window has none left for the reply box.
+  const height = open.work && work.length && open.handed && handed.length ? '16vh' : '26vh';
   return (
     <div data-session-work style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '3px 10px', fontSize: FONT.sm, color: TEXT.secondary }}>
       <div style={{ display: 'flex', gap: '16px' }}>
@@ -94,12 +96,13 @@ export const SessionWork: FC<{
         {handed.length > 0 && (
           <button aria-expanded={open.handed} onMouseDown={keepFocus} onClick={() => onFold('handed')} title="Files, folders and links that its replies of the last day name as results" style={{ ...plain, color: TEXT.secondary, minWidth: 0, ...oneLine }}>
             {open.handed ? '▾' : '▸'} Handed over: {handed.length}
+            {more && '+'}
             {!open.handed && <span style={{ color: HINT_TEXT_COLOR }}> · {nameOf(handed[0].target)}</span>}
           </button>
         )}
       </div>
       {open.work && work.length > 0 && (
-        <ul style={list}>
+        <ul style={{ ...list, maxHeight: height }}>
           {work.map((w) => (
             <WorkRow key={w.id} item={w} />
           ))}
@@ -107,10 +110,11 @@ export const SessionWork: FC<{
         </ul>
       )}
       {open.handed && handed.length > 0 && (
-        <ul style={list}>
+        <ul style={{ ...list, maxHeight: height }}>
           {handed.map((h, i) => (
             <HandedRow key={h.target} item={h} n={i + 1} onOpen={onOpen} />
           ))}
+          {more && <li style={{ padding: '2px 8px', color: HINT_TEXT_COLOR }}>The newest ones. Its replies named more.</li>}
         </ul>
       )}
     </div>

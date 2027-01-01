@@ -865,8 +865,10 @@ export const SessionConversation: FC<{
   }, [workShown]);
   const openHanded = async (item: HandedItem) => {
     countUse('work.open');
-    const did = await window.electronAPI.openHandedOver(path ?? '', item.target).catch(() => 'gone' as const);
-    if (did === 'gone' && alive.current) setNotice('It is not there any more.');
+    const did = await window.electronAPI.openHandedOver(path ?? '', item.target).catch(() => 'failed' as const);
+    if (!alive.current) return;
+    if (did === 'gone') setNotice('It is not there any more.');
+    if (did === 'failed') setNotice('It could not be opened.');
   };
   // What stands under the list (the Working line, the work, the questions, a
   // growing reply) takes its height from it: whoever was at the end stays there.

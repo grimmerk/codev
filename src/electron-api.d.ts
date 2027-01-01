@@ -577,7 +577,7 @@ interface IElectronAPI {
   /** The background work of a session in the last day, and what it handed over; null when refused or failed. `steps`: also what each running task did last. */
   sessionWork: (sessionId: string, file: string, steps: boolean) => Promise<import('./session-work-service').SessionWork | null>;
   /** Open one thing of that list, or show it in the Finder when it is no document. */
-  openHandedOver: (file: string, target: string) => Promise<'opened' | 'shown' | 'gone'>;
+  openHandedOver: (file: string, target: string) => Promise<'opened' | 'shown' | 'gone' | 'failed'>;
   /** Where a pasted or dropped file is; empty when it is not a file on this Mac. */
   pathForFile: (file: File) => string;
   /** Save a picture from the clipboard for a reply that names it (reply-images/reply-image.ts). */

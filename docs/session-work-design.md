@@ -32,7 +32,8 @@ What runs stands first, the longest on top; then what ended, the newest first. O
 ④ stop    result of TaskStop    task_id                             → stopped; for a command no notice follows
 ```
 
-- **A notice is written two or three times**: when it comes, as a `queue-operation`, and when the session reads it, as an `attachment` or a `user` record. In between the session can have sent the agent on again. So an end counts for the run whose call it names, and never for one that began after it.
+- **A notice is written two or three times**, each time with the same text: when it comes, as a `queue-operation`, and when the session reads it, as an `attachment` or a `user` record. In between a newer notice can have come, or the session can have sent the agent on again. So a copy changes nothing, and an end counts for the run whose call it names, never for one that began after it.
+- **The notices for an agent's own commands pass through the same queue**, and the session never reads them. Without a start they are left out; only what the session reads is its own work.
 - **"Is waiting on its own background work" has the status `completed`.** It is told from a real end by these words alone. If Claude Code changes them, such an agent is shown as finished until it goes on.
 - An agent that waited and went on writes no notice about that. Its own transcript is newer than its last notice then, and that is what says it.
 - **A forked session begins with a copy of another one's records.** What was started there has an output file under the other session's id. Its end is written there too, so what is still open is left out here.
@@ -48,6 +49,7 @@ Over 14 days of real transcripts (Claude Code 2.1.35x, 2027-01-02, totals only):
 | Commands a session started | 2,670, of them 2,669 with an end |
 | The 17 without | open when their session's process ended; 15 of them waited for their own work |
 | Agents that wrote anything after the notice of their end | 0 of 583 |
+| Copies of one notice | the same text in 2,000 of 2,000; as an `attachment` also the time it came |
 | A first look at one day | median 5 ms, 90 % under 35 ms, 1.2 s for the busiest day (a transcript of 193 MB), in slices |
 
 A notice names the call of its run in two of three cases. For the others the time decides.
@@ -59,7 +61,9 @@ This part is a **guess**: a reply does not say "this is a result". The rules com
 - **Only replies that end a turn.** What a session says between two tool calls names temporary files.
 - **A path counts when it is written in full** (`/…` or `~/…`) and something is there. A short one, `src/main.ts` or `README.md`, is mostly part of an explanation, and can mean another file of that name.
 - **Not a result**: the home folder and the folders right in it, a program's own folders (`~/.tool/logs`), an installed program, a whole repository that is older than a day.
-- **Links: only pages made for the person.** Most links in a reply are references. What counts is an artifact on claude.ai, a page of this Mac (`http://localhost:…`) while something answers there, and a pull request that this session or one of its agents **made**, as Claude Code recorded it (`gitOperation`, `created`).
+- **Links: only pages made for the person.** Most links in a reply are references. What counts is an artifact on claude.ai, a page of this Mac (`http://localhost:…`) while something answers there, and a pull request that this session made in that day, or one of its agents, as Claude Code recorded it (`gitOperation`, `created`).
+
+At most 40 are listed, and the line says `40+` when there were more.
 
 Judged by hand on 64 things from replies that the rules had not been made with: 55 were results, or documents that the reply pointed to. Files were right in 47 of 49 cases. Folders are the weak part, about half: a reply also names a folder to say where something lies.
 
@@ -70,16 +74,16 @@ Left out: other links (a deployed site, a release), and files that only an agent
 Opening a file is an action on somebody's Mac, and the name of the file came out of a transcript. So:
 
 - Only on a click or the key, and only what is in the list that the main process made itself: the window sends a name back, not a path to open.
-- **Documents, pictures, films, sound and plain folders are opened. Everything else is shown in the Finder**, with the file selected: programs, scripts, a file that may be executed whatever its name, a folder that is a program (`.app`, or one with `Contents` in it), and any kind that is not on the list of documents. A link is judged by the file behind it as well.
-- It is looked at again at the moment of the click. What went away in between says so.
+- **Documents, pictures, films, sound and plain folders are opened. Everything else is shown in the Finder**, with the file selected: programs, scripts, a file that may be executed whatever its name, a folder that is a program (`.app`, or one with `Contents` in it), a Finder alias, an empty file, and any kind that is not on the list of documents. An HTML page is a document here: the browser shows it and runs what is in it, as with any page.
+- **Right before it is opened it is looked at once more**, now also at its first bytes, which tell an alias from a document. (Not for the list: reading in some folders makes macOS ask for leave.) A link is judged by its own name and by the file behind it, and the file behind it is what is opened. What went away in between says so.
 
 ## 6. Reading it again and again (`src/session-work-service.ts`)
 
-The view asks every 3 seconds while it is on screen. The first look goes back one day from the end, 2 MB at a time, and lets other work of the main process go between two slices; at most 96 MB, and the list says when that was not enough. After that only what was added is read, by the rule of `src/transcript-mark.ts`: an offset is valid only for the text that was read. A file that did not change is not opened a second time. What a task did last is read only while the list is open.
+The view asks every 3 seconds while it is on screen. The first look goes back one day from the end, 2 MB at a time, and lets other work of the main process go between two slices; at most 96 MB, and the list says when that was not enough. After that only what was added is read, by the rule of `src/transcript-mark.ts`: an offset is valid only for the text that was read. A file that did not change is not opened again. The same holds for the transcripts of its agents, which are read for the pull requests they made, and only when a reply names one that the session did not make itself. A page of this Mac is asked for at most every 20 seconds. What a running task did last is read while the list is open and for the phone; of an agent that waits, always, since only that says when it went on.
 
 ## 7. On the phone
 
-The same list, folded, under the messages. What must not leave the Mac stays out, as everywhere on that page: what a command printed, the paths of files, pages of this Mac. Links open in the phone's browser.
+The same list, folded, under the messages. What must not leave the Mac stays out, as everywhere on that page: what a command printed, what an agent said or searched for and where, the paths of files, pages of this Mac. Of an agent's last step only the description of its command, the name of the file it edits, or the name of the tool is shown. Links open in the phone's browser.
 
 ## 8. Not done
 

@@ -26,8 +26,8 @@ describe('the words of the work', () => {
   });
 
   it('says what it did last, and that a command has written nothing', () => {
-    expect(lastWords(work('running', { last: { text: 'Run the tests', at: at(3, 1) } }), day)).toBe(`Run the tests · ${clock(3, 1)}`);
-    expect(lastWords(work('running', { kind: 'command', last: { text: '', at: at(3, 1) } }), day)).toBe(`no output yet · ${clock(3, 1)}`);
+    expect(lastWords(work('running', { last: { text: 'Run the tests', brief: '', at: at(3, 1) } }), day)).toBe(`Run the tests · ${clock(3, 1)}`);
+    expect(lastWords(work('running', { kind: 'command', last: { text: '', brief: '', at: at(3, 1) } }), day)).toBe(`no output yet · ${clock(3, 1)}`);
     expect(lastWords(work('running'), day)).toBe('');
   });
 
