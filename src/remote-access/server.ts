@@ -15,6 +15,7 @@ import { isConfirmKey } from '../session-reply';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
 import type { PhoneItem } from './phone-items';
+import type { PhoneWork } from './phone-work';
 import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
 import type { RemoteSessionRow } from './session-rows';
 
@@ -33,6 +34,8 @@ export interface RemoteTranscript {
   items: PhoneItem[];
   /** False once nothing earlier can be reached: the start, or the reader's byte limit. */
   hasMore: boolean;
+  /** Its background work of the last day; null when there is none. */
+  work?: PhoneWork | null;
   /**
    * Not running, and the transcript is gone from every account and from
    * CodeV's archive (the Sessions tab's `expired`, #135): no reply box.

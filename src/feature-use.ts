@@ -23,6 +23,8 @@ export const FEATURES = [
   'reply.decide', // a reply sent from one of its cards
   'reply.file', // a picture pasted, or files dropped, into a reply
   'questions.list', // the list of open questions seen unfolded, once per conversation
+  'work.list', // the background work of a session seen unfolded, once per conversation
+  'work.open', // a file, folder or link opened that a session had handed over
   'conversation.open', // ⌘O
   'conversation.hit', // the conversation opened at a search hit
   'panel.session', // a session on screen in the side panel for three seconds

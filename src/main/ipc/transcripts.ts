@@ -6,7 +6,7 @@
  * (docs/refactor-split-plan.md §8, box 4). The handlers are unchanged;
  * main.ts calls this once, where they were registered before.
  */
-import { ipcMain } from 'electron';
+import { ipcMain, shell } from 'electron';
 import {
   getSessionIdentity,
   locateSessionTranscript,
@@ -19,6 +19,7 @@ import { isLiveTranscript } from '../../cli/session-identity';
 import { materializeForView, viewCacheDir } from '../../cli/transcript-archive';
 import { createQuestionsReader } from '../../open-questions-service';
 import { readTurnState } from '../../session-turn-service';
+import { sessionWork } from '../../session-work-service';
 import {
   isReadableTranscriptFile,
   PANEL_PAGE,
@@ -122,6 +123,35 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
     } catch (error) {
       console.error('[open-questions]', error);
       return null;
+    }
+  });
+
+  // The session's background work and what it handed over: asked every few
+  // seconds, answered from what was added to the transcript since.
+  ipcMain.handle('session-work', async (_event, sessionId: unknown, file: unknown, steps: unknown) => {
+    if (typeof sessionId !== 'string') return null;
+    if (!isReadableTranscriptFile(file, transcriptAccountDirs())) return null;
+    try {
+      return await sessionWork.read(sessionId, file, steps === true);
+    } catch (error) {
+      console.error('[session-work]', error);
+      return null;
+    }
+  });
+
+  // One of them, on the person's click. Only what the list above holds; a
+  // program or a script is shown in the Finder, never started.
+  ipcMain.handle('session-work-open', async (_event, file: unknown, target: unknown) => {
+    if (typeof target !== 'string' || !isReadableTranscriptFile(file, transcriptAccountDirs())) return 'gone';
+    try {
+      return await sessionWork.open(file, target, {
+        open: (f) => shell.openPath(f),
+        show: (f) => shell.showItemInFolder(f),
+        browse: (url) => shell.openExternal(url),
+      });
+    } catch (error) {
+      console.error('[session-work-open]', error);
+      return 'failed';
     }
   });
 

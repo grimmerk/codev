@@ -142,7 +142,7 @@ const textOf = (content: unknown): string => {
 };
 
 /** The text inside the first `<name>…</name>`, or null. */
-const tagged = (text: string, name: string): string | null =>
+export const tagged = (text: string, name: string): string | null =>
   findTag(text, name)?.inner.trim() ?? null;
 
 // eslint-disable-next-line no-control-regex

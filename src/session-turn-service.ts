@@ -36,10 +36,16 @@ const isRunning = async (reg: RegisteredStart): Promise<boolean> => {
   return check(reg);
 };
 
-export const readTurnState = async (sessionId: string, transcript: string): Promise<TurnState> => {
+/** The registrations of this session's processes that run now. */
+export const runningRegistrations = async (sessionId: string): Promise<ReturnType<typeof readAllRegistrations>> => {
   const mine = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
   const running = await Promise.all(mine.map(isRunning));
+  return mine.filter((_, i) => running[i]);
+};
+
+export const readTurnState = async (sessionId: string, transcript: string): Promise<TurnState> => {
+  const running = await runningRegistrations(sessionId);
   const entry = readStatus(sessionId);
   const hook = entry ? { working: dotStatus(entry) === 'working', atMs: entry.timestamp * 1000 } : null;
-  return turnState(mine.filter((_, i) => running[i]), hook, () => turnStart(transcript));
+  return turnState(running, hook, () => turnStart(transcript));
 };

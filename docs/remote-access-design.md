@@ -54,6 +54,7 @@ Files:
 | `src/remote-access/auth.ts` | `authorize()` — runs before every route ([§5](#5-authentication)) |
 | `src/remote-access/page.ts` | The page: HTML shell, CSS, script (plain DOM, no framework) |
 | `src/remote-access/phone-items.ts` | One session's conversation as small items, and the reader that polls use |
+| `src/remote-access/phone-work.ts` | The session's background work as the phone gets it ([session-work-design.md](session-work-design.md) § 7) |
 | `src/remote-access/session-rows.ts` | Shapes the list rows (pure) |
 | `src/remote-access/main-wiring.ts` | Fills the server with the Sessions tab's own producers; registers the Settings IPC |
 | `src/remote-access/controller.ts` | Turns it on/off: server, Serve entry, config |

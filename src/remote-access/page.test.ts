@@ -497,4 +497,21 @@ describe('the conversation', () => {
     expect(p.$('msgs').children[1]).not.toBe(tools);
     expect(p.$('msgs').children[1].all).toContain('3 tool calls');
   });
+
+  it('shows the work of the session under its messages, with its links, and hides it when there is none', async () => {
+    const at = new Date(2027, 0, 2, 2, 38).getTime();
+    const row = { id: 'a1', what: 'Draw the map', word: 'since', at, more: '', running: true, last: 'Edit map.ts' };
+    const links = [{ label: 'Your page', url: 'https://claude.ai/artifact/Ab12' }, { label: 'bad', url: 'javascript:alert(1)' }];
+    const p = loadPage(() => ({ status: 200, data: {} }), { items: [user], work: { summary: '1 running', rows: [row], links } });
+    await p.settle();
+    expect(p.$('work').hidden).toBe(false);
+    expect(p.$('workSum').textContent).toBe('Work: 1 running · 2 links handed over');
+    const [link, work, ...more] = p.$('workRows').children;
+    expect(more).toEqual([]);
+    expect(link.children[0]).toMatchObject({ textContent: 'Your page', href: 'https://claude.ai/artifact/Ab12', rel: 'noopener noreferrer' });
+    expect(work.all).toMatch(/^Draw the map \| since .*2:38.* · Edit map\.ts$/);
+    Object.assign(p.session, { key: 'k2', work: null });
+    await p.poll();
+    expect(p.$('work').hidden).toBe(true);
+  });
 });
